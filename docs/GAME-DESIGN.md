@@ -18,6 +18,8 @@ Decisions made with Lasse the same day:
 - The player is a bear (`BearGeneric`), with a helmet.
 - Our own multiplayer: a small Node server runs each room.
 - Timed rounds with respawns; the highest score wins.
+- The planet is "a miniature planet that was terraformed by skaters", much more skate than nature. Some nature
+  stays: it is what the skaters left over.
 
 Everything below is the first version's reading of that pitch. The numbers are starting points and all live in
 `src/shared/rules/`.
@@ -138,6 +140,31 @@ of land is too small or too broken up is rolled again, because the sea is out of
 - **Rocks, houses and tree trunks** are solid, and so is the middle of a fir. Leaves and bushes are not: a wood is a
   slalom, and forests are thinned so there is room to ride. Hit something solid hard and you bail.
 - **The sea** is out of bounds: ride in and you bail back to the shore.
+
+### Where it is going: terraformed by skaters
+
+The above is the first planet: a nature map with skate pieces on pads. It is being rebuilt (behind a switch in the
+shared world until it is ready) into a planet the skaters have poured and shaped:
+
+1. **From orbit** you can tell at a glance who owns it: a concrete line right round the planet, bowls sunk in like
+   craters, painted lines and coloured coping, one big landmark.
+2. **On the ground** you are never more than a few seconds from something to skate, and things link: a line can go
+   on for a whole lap.
+3. **The terrain itself is skate shapes**, poured concrete and shaped earth, not a landscape with furniture on it.
+4. **It is still a little planet**: a smaller sea, grass, groves of trees between the lines, the villages.
+
+What a planet gets, in the order it is being built:
+
+- **The Loop**: one closed line round the whole planet, graded smooth, its turns banked, with rollers to pump, gaps,
+  and curbs to grind for tens of metres; links from it to every district.
+- **Plazas** by the villages: flat squares with the rails, ledges, boxes and ramps set out in lines that work.
+- **Bowls** sunk in the ground: round, kidney, capsule, with coping to grind all the way round.
+- **Two or three specials**, different from planet to planet: a snake run down a hillside, a big half pipe the Loop
+  runs through, a volcano with a bowl for a crater, a quarter-pipe sea wall, a mega ramp off the highest hill, a
+  pump track.
+- **Set dressing**: floodlights at the bowls, flags, markings you can read from orbit, a shop shack.
+
+All of it is ground in the shared world: the room puts players, orbs and enemies on the same surface a board rides.
 
 ## What is on screen
 
