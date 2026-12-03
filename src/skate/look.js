@@ -1,3 +1,5 @@
+// PLANET: Shred Planet shows Featherless's current board, SneakySasquatch_Skateboard.fbx (0578d599d, 2026-12-02), with
+// its own deck: see PLANET_BOARD below. The rest of this header is upstream's, about the shop's drawn deck, which is off.
 // The board on screen: Featherless's skateboard (Assets/Art/Models/Vehicles/Skateboard.fbx) with the skate shop's
 // customization on it. The deck is rebuilt in code to the model's measurements (1.2 m popsicle, 2.5 cm thick, the grip
 // at 15 cm, the kicks rising 3 cm over the last 15 cm) so its grip and its bottom can carry pictures; the trucks, wheels,
@@ -251,11 +253,81 @@ function drawPlies(canvas, plies) {
 
 // ---- The board ----------------------------------------------------------------------------------------------------
 
+/**
+ * PLANET: the board model Shred Planet draws. Featherless's SneakySasquatch board: top-level `Board` (the whole deck:
+ * grip, wood, bottom ply, risers, bolts; origin at the deck centre) and `Trucks` (both trucks) with `Wheel_01` ..
+ * `Wheel_04` under it, each turning about its own centre on its local X (the axle). The file is in centimetres and
+ * about 1.25 times the old board: Featherless imports it at Scale Factor 0.8, so it is drawn at 0.01 x 0.8 here
+ * (1.20 m long, 0.27 m wide, the grip 0.179 m up, wheels of 4 cm radius standing on y = 0).
+ * Its materials are named after their colour (Blender's base colour as hex); the file stores that colour linear, so
+ * it is read back as linear here and comes out as the name. The skate shop's drawn deck is off (`drawnDeck`): the
+ * model's own deck shows, and a player's colours go on through setBoardColors (BOARD_PARTS).
+ */
+export const PLANET_BOARD = { file: 'models/SneakySasquatch_Skateboard.fbx', scale: 0.008, drawnDeck: false };
+
+/**
+ * PLANET: the parts a player's board can be recoloured by (setBoardColors). Each is a `node:material` of the model
+ * (`Wheel` stands for all four wheels).
+ */
+export const BOARD_PARTS = {
+	wheels: ['Wheel:C9C6A4'], // the urethane (cream)
+	hubs: ['Wheel:A74242'], // the wheel's inner ring (red)
+	bearings: ['Wheel:C9C6A4.001'], // the outer cap (tan)
+	trucks: ['Trucks:6E6E6E'],
+	grip: ['Board:2B3131'],
+	deck: ['Board:C4936C'], // the wood: the edge and the plies
+	deckAccent: ['Board:756696'], // the bottom ply (purple)
+	risers: ['Board:1A1E1E'],
+	bolts: ['Board:6E6E6E'],
+};
+
+/**
+ * PLANET: recolours one board (each board has its own materials, so no other player's changes). `colors` maps part
+ * names of BOARD_PARTS to any THREE.Color input ('#d33', 0xdd3333); parts left out keep theirs, `null` puts a part
+ * back to the model's colour. Example: setBoardColors(board, { wheels: '#3fa7ff', deckAccent: '#ffd23f' }).
+ */
+export function setBoardColors(board, colors) {
+	const parts = board.userData.parts ?? {};
+	for (const [part, color] of Object.entries(colors)) {
+		for (const key of BOARD_PARTS[part] ?? []) {
+			for (const m of parts[key] ?? []) m.color.set(color ?? m.userData.modelColor);
+		}
+	}
+}
+
+const WHEEL_SPIN_RUNDOWN = 1.2; // PLANET: seconds for a free wheel's spin to fall to 1/e (in the air, on a rail)
+
+/**
+ * PLANET: turns the four wheels for one frame. As Featherless's ActorVehicleWheelSpinModule: angle += speed / radius
+ * x dt about the axle, the speed being the board's signed speed along its nose (ActorVehicleData.ForwardSpeed), so a
+ * board sliding sideways does not spin them up and riding fakie turns them backwards. Unlike Featherless, which keeps
+ * them turning at the speed along the nose in the air too, a wheel off the ground (`grounded` false: in the air or
+ * grinding) keeps its spin and runs down (WHEEL_SPIN_RUNDOWN), and takes the ground speed again on touching down.
+ *
+ * Only the model, no physics: a board that is only drawn (another player's, posed from network packs) calls it the
+ * same way each frame: spinBoardWheels(board, state.forwardSpeed, frameDt, state.anyProbeGrounded && !state.isGrinding).
+ * Returns the wheels' angle (radians, unwrapped; + rolls toward the nose).
+ */
+export function spinBoardWheels(board, signedSpeed, dt, grounded = true) {
+	const w = board.userData.wheelSpin;
+	if (!w || !(dt > 0)) return w?.angle ?? 0;
+	const radius = w.radius * (w.sizeNode ? w.sizeNode.scale.x / w.sizeBase : 1);
+	const speed = Number.isFinite(signedSpeed) ? signedSpeed : 0;
+	w.rate = grounded ? speed / radius : w.rate * Math.exp(-dt / WHEEL_SPIN_RUNDOWN);
+	w.angle += w.rate * dt;
+	const q = _spinQ.setFromAxisAngle(_axle, w.angle % (Math.PI * 2));
+	for (let i = 0; i < w.wheels.length; i++) w.wheels[i].quaternion.copy(w.base[i]).multiply(q);
+	return w.angle;
+}
+const _spinQ = new THREE.Quaternion(), _axle = new THREE.Vector3(1, 0, 0); // PLANET: spinBoardWheels' scratch
+
 let template = null;
 
 /** Loads the board model once (models/Skateboard.fbx, in centimetres). */
 export async function loadBoardModel() {
-	template ??= loadFBX('models/Skateboard.fbx').then((src) => {
+	template ??= loadFBX(PLANET_BOARD.file).then((src) => { // PLANET: was 'models/Skateboard.fbx'
+		// PLANET: the names below are the old model's; with this one nothing matches and the defaults stay upstream's,
+		// which only the drawn deck (off) reads.
 		// The default board is the game's: its own grip, wood, truck and wheel colours.
 		const col = {};
 		src.traverse((o) => {
@@ -291,7 +363,7 @@ export function makeBoard(src, design = DEFAULT_DESIGN) {
 	const roll = new THREE.Group();
 	root.add(roll);
 	const model = src.clone(true);
-	model.scale.setScalar(0.01);
+	model.scale.setScalar(PLANET_BOARD.scale); // PLANET: was 0.01 (centimetres); Featherless's Scale Factor 0.8 on top
 	roll.add(model);
 	const recolor = {};
 	model.traverse((o) => {
@@ -301,10 +373,13 @@ export function makeBoard(src, design = DEFAULT_DESIGN) {
 		const mats = Array.isArray(o.material) ? o.material : [o.material];
 		const swapped = mats.map((m) => {
 			const t = toonMaterial({ color: '#' + (m.color?.getHexString(THREE.SRGBColorSpace) ?? 'cccccc') });
+			// PLANET: this model's colours are stored linear (see PLANET_BOARD): read back as linear, they are the names.
+			if (m.color) t.color.setRGB(...m.color.clone().convertLinearToSRGB().toArray(), THREE.LinearSRGBColorSpace);
+			t.userData.modelColor = t.color.clone(); // PLANET: for setBoardColors(board, { part: null })
 			t.name = m.name;
 			// The game's own deck (grip, wood) gives way to the drawn one; its bolts and baseplates stay.
-			if (o.name === 'Board' && /Warm Grey 10|Cool Brown/.test(m.name)) t.visible = false;
-			(recolor[`${o.name}:${m.name}`] ??= []).push(t);
+			if (PLANET_BOARD.drawnDeck && o.name === 'Board' && /Warm Grey 10|Cool Brown/.test(m.name)) t.visible = false; // PLANET: drawnDeck
+			(recolor[`${/^Wheel_/.test(o.name) ? 'Wheel' : o.name}:${m.name}`] ??= []).push(t); // PLANET: the four wheels as one part
 			return t;
 		});
 		o.material = Array.isArray(o.material) ? swapped : swapped[0];
@@ -338,8 +413,18 @@ export function makeBoard(src, design = DEFAULT_DESIGN) {
 		root.updateMatrixWorld(true);
 		fixed.attach(wheelParts); // keeps its world transform, wherever it sits under the model
 	}
+	// PLANET: the wheels turn (spinBoardWheels), each from its own rest pose about its local X. The radius is the
+	// wheel's in the board's metres (half its height at rest), growing with the design's wheel size.
+	const wheels = [1, 2, 3, 4].map((i) => root.getObjectByName(`Wheel_0${i}`)).filter(Boolean); // under TrucksFrame now
+	if (wheels.length) {
+		root.updateMatrixWorld(true);
+		const box = new THREE.Box3().setFromObject(wheels[0]).applyMatrix4(root.matrixWorld.clone().invert());
+		root.userData.wheelSpin = { wheels, base: wheels.map((w) => w.quaternion.clone()), radius: (box.max.y - box.min.y) / 2, angle: 0, rate: 0,
+			sizeNode: wheelParts, sizeBase: wheelParts ? wheelParts.scale.x : 1 };
+	}
 	const state = { shape: null, meshes: null, sprayImage: null, sprayUrl: null };
 	function build(shape) {
+		if (!PLANET_BOARD.drawnDeck) return; // PLANET: the model's own deck shows (no double deck)
 		if (state.shape === shape) return;
 		state.shape = shape;
 		deck.clear();
@@ -375,11 +460,13 @@ export function makeBoard(src, design = DEFAULT_DESIGN) {
 				img.src = d.paint.art;
 			}
 		}
+		if (PLANET_BOARD.drawnDeck) { // PLANET: no drawn deck to paint
 		paint();
 		drawTop(canvases.top, d);
 		mats.top.map.needsUpdate = true;
 		drawPlies(canvases.edge, d.plies);
 		mats.edge.map.needsUpdate = true;
+		} // PLANET: drawnDeck
 		for (const m of recolor['Trucks:Cool Grey 08'] ?? []) m.color.set(d.trucks);
 		for (const m of recolor['Board:Cool Grey 09'] ?? []) m.color.set(d.trucks);
 		const wheel = new THREE.Color(d.wheels.color);
@@ -392,6 +479,7 @@ export function makeBoard(src, design = DEFAULT_DESIGN) {
 		}
 	}
 	applyDesign(design);
-	root.userData = { rollNode: roll, model, deck, canvases, mats, applyDesign, get meshes() { return state.meshes; }, setSprayImage(img) { state.sprayImage = img; } };
+	root.userData = { ...root.userData, parts: recolor, // PLANET: wheelSpin (above) and the parts for setBoardColors
+		rollNode: roll, model, deck, canvases, mats, applyDesign, get meshes() { return state.meshes; }, setSprayImage(img) { state.sprayImage = img; } };
 	return root;
 }

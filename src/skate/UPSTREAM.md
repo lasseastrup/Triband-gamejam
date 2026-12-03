@@ -20,7 +20,7 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 | `drive.js` | `skateshop/src/skate/drive.js` | Featherless changes, see below |
 | `flips.js` | `skateshop/src/skate/flips.js` | none |
 | `grind.js` | `skateshop/src/skate/grind.js` | Featherless changes, see below |
-| `look.js` | `skateshop/src/skate/look.js` | Featherless changes, see below |
+| `look.js` | `skateshop/src/skate/look.js` | the board model (local change 3); Featherless changes, see below |
 | `ollie.js` | `skateshop/src/skate/ollie.js` | none |
 | `park.js` | `skateshop/src/skate/park.js` | none |
 | `pump.js` | `skateshop/src/skate/pump.js` | none |
@@ -38,6 +38,15 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
    `../../skateshop/src/skate/...`, because the file now sits next to the board instead of in the skatepark app.
 2. `mirror.js`, lines 13 to 15: `makeState`, `FLIPS` and `TRICKS` are imported from `./board.js`, `./flips.js` and
    `./tuning.js` instead of `../../../skateshop/src/skate/...`, for the same reason.
+3. `look.js`: the board is Featherless's current model, `public/models/SneakySasquatch_Skateboard.fbx` (0578d599d,
+   2026-12-02), not upstream's `Skateboard.fbx`. All of it hangs on `PLANET_BOARD` (file, scale 0.008 = centimetres
+   x Featherless's Scale Factor 0.8, `drawnDeck: false`): the model's own deck shows and the shop's drawn deck is not
+   built or painted; the colours are read back as linear (the file stores them so; they then match the material
+   names); the four `Wheel_0n` count as one part. New: `BOARD_PARTS` and `setBoardColors(board, colors)` (a player's
+   colours on wheels, hubs, bearings, trucks, grip, deck, deckAccent, risers, bolts), and `spinBoardWheels(board,
+   signedSpeed, dt, grounded)` (the wheels roll; `src/rider/SkaterRig.ts` calls it each frame, and a board drawn from
+   network packs calls it the same way). Each spot is marked `// PLANET:`. Upstream's shop (the drawn deck, designs)
+   is kept as it is, switched off.
 
 That is all. Everything else the game needs is done from outside the vendored files:
 
