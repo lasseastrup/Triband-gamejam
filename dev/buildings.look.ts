@@ -6,12 +6,22 @@
 import { add, normalize, scale, sub, type Vec3 } from '../src/shared/math';
 import type { CityPlan, DistrictKind } from '../src/shared/world/city/sphere';
 import { polarDir } from '../src/shared/world/city/sphere/frame';
-import { cityChart } from '../src/shared/world/city/chart';
 import { lotAxes, lotPoint } from '../src/shared/world/lots';
 
 export type LookView = { kind: 'orbit'; dir: Vec3; dist: number } | { kind: 'eye'; C: Vec3; T: Vec3; what: string };
 
-export const LOOKS = ['orbit-centre', 'orbit-edge', 'ring', 'oldtown', 'quay', 'homes', 'landmarks', 'square', 'market', 'park'] as const;
+export const LOOKS = ['orbit-centre', 'orbit-edge', 'ring', 'oldtown', 'quay', 'homes', 'landmarks', 'square', 'plaza', 'market', 'park', 'quayside'] as const;
+
+/** What a view reads of world.openGround. */
+export interface OpenGroundLike {
+  readonly kind: string;
+  readonly area: number;
+  readonly centre: Vec3;
+  readonly radius: number;
+  readonly axis: Vec3;
+  readonly length: number;
+  readonly width: number;
+}
 
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const at = (line: number[], i: number): Vec3 => [line[i * 3], line[i * 3 + 1], line[i * 3 + 2]];
@@ -26,8 +36,9 @@ const walk = (p: Vec3, t: Vec3, m: number, R: number): Vec3 => normalize(add(sca
  * The view `name` on `plan`, with `ground(dir)` the radius of the ground there. Null when the planet has nothing of
  * the kind (an old town, a quay).
  */
-export function lookAt(plan: CityPlan, name: string, ground: (d: Vec3) => number, R: number): LookView | null {
+export function lookAt(plan: CityPlan, name: string, ground: (d: Vec3) => number, R: number, open: readonly OpenGroundLike[] = []): LookView | null {
   const eye = (d: Vec3, h: number) => scale(d, ground(d) + h);
+  const toCentre = toCentreOf(plan);
   const roadIn = (pred: (cell: number, cls: string, role: string) => boolean) =>
     plan.roads.filter((r) => pred(r.cell, r.cls, r.role)).sort((a, b) => b.length - a.length)[0] ?? null;
   /** On road r, `frac` of the way along, on its right-hand carriageway, looking along it (or at `target`). */
@@ -37,10 +48,33 @@ export function lookAt(plan: CityPlan, name: string, ground: (d: Vec3) => number
     const id = plan.landmarks[Number(lm[1])];
     const lot = id === undefined ? null : plan.lots.find((l) => l.id === id);
     if (!lot) return null;
-    const C = eye(walk(lot.dir, lot.front, 75, R), 34);
-    return { kind: 'eye', C, T: eye(lot.dir, 24), what: `landmark ${lm[1]}` };
+    const C = eye(walk(lot.dir, lot.front, 45, R), 30);
+    return { kind: 'eye', C, T: eye(lot.dir, 12), what: `landmark ${lm[1]}` };
   }
+  // The open ground (world.openGround): the biggest of the kind, seen from 6 m up just outside its edge, across it.
+  const og = (kinds: string[]) => open.filter((o) => kinds.includes(o.kind)).sort((a, b) => b.area - a.area)[0];
+  const across = (o: OpenGroundLike | undefined, what: string, back = 4, up = 6): LookView | null => {
+    if (!o) return null;
+    const b = normalize([o.centre[1] * o.axis[2] - o.centre[2] * o.axis[1], o.centre[2] * o.axis[0] - o.centre[0] * o.axis[2], o.centre[0] * o.axis[1] - o.centre[1] * o.axis[0]]);
+    const C = walk(walk(o.centre, o.axis, -(o.length / 2 + back), R), b, o.width * 0.2, R);
+    return { kind: 'eye', C: eye(C, up), T: eye(o.centre, 0.5), what };
+  };
   switch (name) {
+    case 'square':
+      return across(og(['square']), 'a square: furniture round an empty middle');
+    case 'plaza':
+      return across(og(['bigPlaza', 'middle']), 'the big plaza', 6, 8);
+    case 'market':
+      return across(og(['market']), 'the market');
+    case 'park':
+      return across(og(['park']), 'the park', 6, 9);
+    case 'quayside': {
+      // The quay: from over the water, back at its edge.
+      const o = og(['quay']);
+      if (!o) return null;
+      const C = walk(o.centre, toCentre(o.centre), -(o.radius + 14), R);
+      return { kind: 'eye', C: eye(C, 7), T: eye(o.centre, 1), what: 'the quay from the water' };
+    }
     case 'orbit-centre':
       return { kind: 'orbit', dir: plan.frame.centre, dist: 2.8 };
     case 'orbit-edge': {
@@ -82,26 +116,6 @@ export function lookAt(plan: CityPlan, name: string, ground: (d: Vec3) => number
       const C = eye(walk(mid, scale(away, -1), R * 0.55, R), R * 0.7);
       return { kind: 'eye', C, T: eye(mid, 0), what: 'the landmarks from a low oblique' };
     }
-    case 'square':
-    case 'market':
-    case 'park': {
-      const blocks = plan.blocks.filter((b) =>
-        name === 'square' ? b.square : name === 'park' ? b.use === 'park' : plan.cells[b.cell]?.kind !== 'park' && b.use === 'plaza' && !b.square && !b.pocket,
-      );
-      const b = blocks.sort((x, y) => y.area - x.area)[0];
-      if (!b) return null;
-      const chart = chartOf(plan.cells[b.cell].chart);
-      const n = b.outline.length / 2;
-      let cx = 0;
-      let cz = 0;
-      for (let k = 0; k < n; k++) {
-        cx += b.outline[k * 2] / n;
-        cz += b.outline[k * 2 + 1] / n;
-      }
-      // From its first corner, pulled 25 % in, looking across to the middle.
-      const C = chart(b.outline[0] * 0.75 + cx * 0.25, b.outline[1] * 0.75 + cz * 0.25);
-      return { kind: 'eye', C: eye(C, 1.6), T: eye(chart(cx, cz), 1.0), what: name };
-    }
   }
   return null;
 }
@@ -127,7 +141,7 @@ function beforeRow(plan: CityPlan, k: DistrictKind, eye: (d: Vec3, h: number) =>
   return { kind: 'eye', C: eye(P(-lot.width / 2 - 9, out), 1.2), T: eye(P(lot.width / 2 + 12, lot.depth / 2 - 1), 4) };
 }
 
-function chartOf(data: Parameters<typeof cityChart>[0]): (x: number, z: number) => Vec3 {
-  const c = cityChart(data);
-  return (x, z) => c.toDir(x, z, [0, 0, 0]);
+function toCentreOf(plan: CityPlan): (p: Vec3) => Vec3 {
+  return (p) => tangentAlong(p, plan.frame.centre);
 }
+

@@ -799,6 +799,155 @@ function vending(): Template {
   return { solid: m.part, cloth: null, glows: [], colliders: [{ type: 'box', centre: [0, 0.9, 0], half: [0.45, 1.0, 0.36] }] };
 }
 
+/** Leaves: two greens, the darker under. */
+const LEAF = [0x4f9a45, 0x3d7d3a] as const;
+
+/**
+ * A street tree: a trunk (solid, a slim cylinder) and a crown of stacked, faceted cones (variant 0: a round lime, 1: a
+ * tall poplar). The crown starts at 2.4 m, over a skater's head.
+ */
+function tree(variant: number): Template {
+  const m = new Mesher(171 + variant);
+  m.ao = (p) => 0.6 + 0.4 * smooth(0, 3, p[1]);
+  m.colour(0x6b4a32);
+  m.cyl([0, -0.2, 0], [0, 2.8, 0], 0.17, 0.12, 6, false);
+  m.ao = (p) => 0.7 + 0.3 * smooth(2.4, 6, p[1]);
+  if (variant === 1) {
+    m.colour(LEAF[1]);
+    m.cyl([0, 2.2, 0], [0, 4.6, 0], 0.95, 0.8, 7, true, 0.3);
+    m.colour(LEAF[0]);
+    m.cyl([0, 4.6, 0], [0, 7.2, 0], 0.8, 0, 7, false, 0.3);
+  } else {
+    m.colour(LEAF[1]);
+    m.cyl([0, 2.4, 0], [0, 3.6, 0], 1.0, 1.9, 8, true, 0.2);
+    m.colour(LEAF[0]);
+    m.cyl([0, 3.6, 0], [0, 5.0, 0], 1.9, 1.3, 8, false, 0.2);
+    m.cyl([0, 5.0, 0], [0, 5.8, 0], 1.3, 0, 8, false, 0.2);
+  }
+  return { solid: m.part, cloth: null, glows: [], colliders: [{ type: 'cylinder', centre: [0, 1.3, 0], radius: 0.15, halfHeight: 1.3 }] };
+}
+
+/** Low planting: a knee-high clump of leaves, nothing to hit (not solid). */
+function shrub(): Template {
+  const m = new Mesher(181);
+  m.ao = (p) => 0.65 + 0.35 * smooth(0, 0.7, p[1]);
+  m.colour(LEAF[1]);
+  m.cyl([0, -0.05, 0], [0, 0.45, 0], 0.55, 0.6, 7, false, 0.4);
+  m.colour(LEAF[0]);
+  m.cyl([0, 0.45, 0], [0, 0.75, 0], 0.6, 0.2, 7, false, 0.4);
+  return { solid: m.part, cloth: null, glows: [], colliders: [] };
+}
+
+/**
+ * A market stall facing +z: a counter, four posts and a striped awning (colours A and B) sloping toward its front;
+ * a string of bulbs under the awning's edge lights it at night (variant 1 sells from crates).
+ */
+function stall(variant: number): Template {
+  const m = new Mesher(191 + variant);
+  m.ao = (p) => 0.7 + 0.3 * smooth(0, 1.2, p[1]);
+  m.colour(MATERIAL.wood);
+  m.block(-1.2, 1.2, 0, 0.95, -0.5, 0.45);
+  m.colour(MATERIAL.plank);
+  m.box(-1.25, 1.25, 0.95, 1.02, -0.55, 0.55);
+  if (variant === 1) {
+    m.colour(PAINT.orange);
+    for (const x of [-0.8, 0, 0.8]) m.box(x - 0.3, x + 0.3, 1.02, 1.3, -0.35, 0.25);
+  } else {
+    m.colour(PAINT.green);
+    for (const x of [-0.75, -0.25, 0.25, 0.75]) m.box(x - 0.18, x + 0.18, 1.02, 1.2, -0.3, 0.1);
+  }
+  m.ao = () => 1;
+  m.colour(MATERIAL.darkSteel);
+  for (const x of [-1.2, 1.2]) for (const z of [-0.5, 0.6]) m.box(x - 0.04, x + 0.04, 0, z > 0 ? 2.05 : 2.35, z - 0.04, z + 0.04);
+  // The awning: six stripes, alternately A and B, from 2.4 m at the back to 2.05 m at the front.
+  for (let k = 0; k < 6; k++) {
+    const x0 = -1.4 + (k * 2.8) / 6;
+    const x1 = x0 + 2.8 / 6;
+    m.colour(k % 2 ? 'B' : 'A');
+    m.quad([x0, 2.4, -0.65], [x0, 2.05, 0.85], [x1, 2.05, 0.85], [x1, 2.4, -0.65]);
+    m.quad([x1, 2.38, -0.65], [x1, 2.03, 0.85], [x0, 2.03, 0.85], [x0, 2.38, -0.65]);
+  }
+  m.colour(MATERIAL.lens);
+  m.emissive = 1;
+  for (let k = 0; k < 7; k++) m.box(-1.2 + k * 0.4 - 0.04, -1.2 + k * 0.4 + 0.04, 1.93, 2.0, 0.8, 0.88);
+  m.emissive = 0;
+  return {
+    solid: m.part,
+    cloth: null,
+    glows: [{ head: [0, 1.95, 0.85], size: 0.9, pool: { x: 0, z: 1.4, radius: 2.6 } }],
+    colliders: [{ type: 'box', centre: [0, 0.5, 0], half: [1.2, 0.5, 0.5] }],
+  };
+}
+
+/** A quay bollard: a short iron post with a cap, for mooring (solid). */
+function bollard(): Template {
+  const m = new Mesher(201);
+  m.ao = (p) => 0.7 + 0.3 * smooth(0, 0.7, p[1]);
+  m.colour(MATERIAL.darkSteel);
+  m.cyl([0, -0.1, 0], [0, 0.55, 0], 0.16, 0.13, 8, false);
+  m.cyl([0, 0.55, 0], [0, 0.7, 0], 0.2, 0.2, 8, true);
+  m.colour(PAINT.yellow);
+  m.cyl([0, 0.3, 0], [0, 0.4, 0], 0.15, 0.145, 8, false);
+  return { solid: m.part, cloth: null, glows: [], colliders: [{ type: 'cylinder', centre: [0, 0.35, 0], radius: 0.18, halfHeight: 0.35 }] };
+}
+
+/** Cargo on a quay: a stack of crates (variant 0) or a container end-on (variant 1), in colour A. */
+function crate(variant: number): Template {
+  const m = new Mesher(211 + variant);
+  m.ao = (p) => 0.65 + 0.35 * smooth(0, 1.5, p[1]);
+  if (variant === 1) {
+    m.colour('A');
+    m.block(-0.6, 0.6, 0, 1.3, -0.6, 0.6);
+    m.colour(MATERIAL.darkSteel);
+    for (const z of [-0.45, -0.15, 0.15, 0.45]) m.box(-0.62, 0.62, 0.1, 1.2, z - 0.03, z + 0.03);
+    return { solid: m.part, cloth: null, glows: [], colliders: [{ type: 'box', centre: [0, 0.65, 0], half: [0.6, 0.65, 0.6] }] };
+  }
+  m.colour(MATERIAL.wood);
+  m.block(-0.6, 0.0, 0, 0.6, -0.55, 0.05);
+  m.block(0.02, 0.6, 0, 0.6, -0.5, 0.1);
+  m.colour(MATERIAL.plank);
+  m.block(-0.35, 0.3, 0.6, 1.15, -0.4, 0.2);
+  return { solid: m.part, cloth: null, glows: [], colliders: [{ type: 'box', centre: [0, 0.55, -0.2], half: [0.6, 0.55, 0.38] }] };
+}
+
+/** A harbour crane: a painted (A) tower on a wide foot, a jib reaching over the water (+z) and a red light on top. */
+function crane(): Template {
+  const m = new Mesher(221);
+  const H = 11;
+  m.ao = (p) => 0.7 + 0.3 * smooth(0, 3, p[1]);
+  m.colour(MATERIAL.concrete);
+  m.block(-1.3, 1.3, -0.2, 0.5, -1.3, 1.3);
+  m.ao = () => 1;
+  m.colour('A');
+  for (const x of [-0.6, 0.6]) for (const z of [-0.6, 0.6]) m.box(x - 0.1, x + 0.1, 0.5, H, z - 0.1, z + 0.1);
+  for (let y = 1.5; y < H; y += 2) {
+    m.box(-0.6, 0.6, y, y + 0.1, -0.65, -0.55);
+    m.box(-0.6, 0.6, y, y + 0.1, 0.55, 0.65);
+    m.box(-0.65, -0.55, y, y + 0.1, -0.6, 0.6);
+    m.box(0.55, 0.65, y, y + 0.1, -0.6, 0.6);
+  }
+  m.colour('B');
+  m.block(-0.8, 0.8, H, H + 1.3, -1.2, 1.0);
+  m.colour('A');
+  m.box(-0.25, 0.25, H + 0.6, H + 1.0, 1.0, 9.0);
+  m.box(-0.25, 0.25, H + 0.6, H + 1.0, -4.0, -1.2);
+  m.colour(MATERIAL.darkConcrete);
+  m.block(-0.5, 0.5, H - 0.4, H + 0.6, -3.9, -2.6);
+  m.colour(MATERIAL.darkSteel);
+  m.box(-0.02, 0.02, H - 4, H + 0.6, 8.4, 8.44);
+  m.box(-0.2, 0.2, H - 4.4, H - 4, 8.22, 8.62);
+  m.colour(PAINT.red);
+  m.emissive = 1;
+  m.box(-0.12, 0.12, H + 1.3, H + 1.55, -0.12, 0.12);
+  m.emissive = 0;
+  return {
+    solid: m.part,
+    cloth: null,
+    glows: [{ head: [0, H + 1.45, 0], size: 0.9, pool: { x: 0, z: 0, radius: 0 } }],
+    colliders: [{ type: 'box', centre: [0, H / 2, 0], half: [0.75, H / 2, 0.75] }, { type: 'box', centre: [0, 0.15, 0], half: [1.3, 0.35, 1.3] }],
+  };
+}
+
 const cache = new Map<string, Template>();
 
 /** The template of a kind and variant, built once per page. */
@@ -919,6 +1068,24 @@ export function template(kind: DressingKind, variant: number): Template {
       break;
     case 'wallLamp':
       t = wallLamp();
+      break;
+    case 'tree':
+      t = tree(variant);
+      break;
+    case 'shrub':
+      t = shrub();
+      break;
+    case 'stall':
+      t = stall(variant);
+      break;
+    case 'bollard':
+      t = bollard();
+      break;
+    case 'crate':
+      t = crate(variant);
+      break;
+    case 'crane':
+      t = crane();
       break;
     case 'bunting':
       // Bunting is made per item (Dressing bakes its string between the two poles): no template.

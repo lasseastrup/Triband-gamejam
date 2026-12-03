@@ -527,7 +527,7 @@ async function planetPage(): Promise<void> {
     /** A named view of the city (buildings.look.ts LOOKS), by day or night: what it shows, or null if none. */
     look: (name: string, night = false) => {
       if (!world.city) return null;
-      const v = lookAt(world.city, name, (d) => world.groundRadius(d), R);
+      const v = lookAt(world.city, name, (d) => world.groundRadius(d), R, world.openGround);
       if (!v) return null;
       cam.night = night;
       cam.view = name;
@@ -543,6 +543,42 @@ async function planetPage(): Promise<void> {
       return v.what;
     },
     looks: LOOKS,
+    /**
+     * What a frame of this view costs the GPU: the scene drawn  times in a row, each finished (a one-pixel read)
+     * inside the timing; the least and the median, in ms.
+     */
+    frameMs: (n = 30) => {
+      const r = app.renderer;
+      const gl = r.getContext();
+      const px = new Uint8Array(4);
+      const t: number[] = [];
+      for (let k = 0; k < n; k++) {
+        const t0 = performance.now();
+        r.render(app.scene, app.camera);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        t.push(performance.now() - t0);
+      }
+      t.sort((x, y) => x - y);
+      return { least: round(t[0], 100), median: round(t[t.length >> 1], 100) };
+    },
+    /**
+     * What a frame of this view costs: the scene drawn `n` times in a row, each finished (a one-pixel read) inside
+     * the timing; the least and the median, in ms.
+     */
+    gpuFrame: (n = 30) => {
+      const r = app.renderer;
+      const gl = r.getContext();
+      const px = new Uint8Array(4);
+      const t: number[] = [];
+      for (let k = 0; k < n; k++) {
+        const t0 = performance.now();
+        r.render(app.scene, app.camera);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+        t.push(performance.now() - t0);
+      }
+      t.sort((x, y) => x - y);
+      return { least: round(t[0], 100), median: round(t[t.length >> 1], 100) };
+    },
     /** The dressing's numbers (null with ?dressing=0). */
     dressing: () => (dressing ? { stats: dressing.stats } : null),
     /**

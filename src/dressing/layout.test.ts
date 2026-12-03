@@ -5,6 +5,10 @@ import { buildGameWorld, type GameWorld } from '../shared/world';
 import { Dressing, bakeItems, itemsToDraw } from './Dressing';
 import { DRESSING_KINDS, KIND_INFO, RAIL_CLEAR, SPAWN_CLEAR, SPAWN_RUN, SPAWN_RUN_HALF, inSpotLane, layoutDressing, padDistance, type DressingItem } from './layout';
 import { template } from './models';
+import { BAND, PARK_FREE, QUAY_CLEAR, TRUNK_MOUTH } from './open';
+import { newHit } from '../shared/world/city/sphere';
+
+const hit = newHit();
 
 /** Each planet says which it is: the classic one (no landforms) or the poured one (terraformed), whatever the switch. */
 const PLANETS: { seed: number; poured: boolean }[] = [
@@ -29,6 +33,9 @@ function checkPoints(it: DressingItem): { p: Vec3; r: number }[] {
   }
   return out;
 }
+
+/** Where the city's own furniture says it stands (open.ts). */
+const CITY_AT = /^(middle|square|pocket|park|bigPlaza|market|plaza|quay|median) [0-9]+$/;
 
 describe('the dressing layout', () => {
   for (const planet of PLANETS) {
@@ -62,7 +69,9 @@ describe('the dressing layout', () => {
         expect(layout.items.filter((it) => it.kind === 'monument' || it.at.startsWith('village')).length).toBe(0);
         // Every bowl gets masts (floodlights and flags) round its rim.
         for (const lf of world.landforms.filter((l) => l.kind === 'bowl')) {
-          const masts = layout.items.filter((it) => it.at === `bowl ${lf.id}` && (it.kind === 'floodlight' || it.kind === 'flagpole'));
+          // A bowl dug into the park's mound is lit by the park's floodlights (open.ts), the wild ones by their own.
+          const park = world.openGround.find((o) => o.kind === 'park' && arcMetres(o.centre, lf.centre, R) < o.radius + 2);
+          const masts = layout.items.filter((it) => (it.at === `bowl ${lf.id}` || (park && it.at === `park ${park.id}`)) && (it.kind === 'floodlight' || it.kind === 'flagpole'));
           expect(masts.length, `bowl ${lf.id}`).toBeGreaterThanOrEqual(2);
         }
         // Masts along the Loop only beside its wild knots (from loopTown on), at least one per 80 m of wild Loop.
@@ -86,6 +95,71 @@ describe('the dressing layout', () => {
         // Nothing on a lot (the poured streets, kerbs and squares are checked with the rest of the poured ground).
         for (const it of layout.items) {
           for (const { p, r } of checkPoints(it)) expect(world.lotAt(normalize(p), r), `${it.kind} ${it.id} (${it.at}) on a lot`).toBeNull();
+        }
+      });
+
+      it(`${name}: a city planet's streets are lit, its squares furnished round an empty middle, its park free in the middle, its quay clear of the edge, its medians planted`, () => {
+        const plan = world.city!;
+        const index = world.cityIndex!;
+        const at = (prefix: string) => layout.items.filter((it) => it.at.startsWith(prefix + ' '));
+        const inside = (block: number, it: DressingItem) => -index.distanceTo(block, normalize(it.pos));
+        // Lamps: about one for every 40 m of road (both sides counted), and on every class of road the plan has.
+        const lamps = layout.items.filter((it) => it.kind === 'streetLamp' || it.kind === 'wallLamp');
+        const roadMetres = plan.roads.reduce((t, r) => t + r.length, 0);
+        expect(lamps.length, `${lamps.length} lamps for ${roadMetres.toFixed(0)} m of road`).toBeGreaterThan(roadMetres / 40);
+        // Squares: furniture in the band only (the middle empty for the pieces), clear of the mouths; most have some.
+        let furnished = 0;
+        const squares = world.openGround.filter((og) => og.kind === 'square' || og.kind === 'pocket' || og.kind === 'middle' || og.kind === 'bigPlaza' || og.kind === 'plaza');
+        for (const og of squares) {
+          const mine = at(`${og.kind} ${og.id}`.split(' ')[0]).filter((it) => it.at === `${og.kind} ${og.id}`);
+          if (mine.length) furnished++;
+          for (const it of mine) {
+            const d = inside(og.block, it);
+            expect(d, `${it.kind} ${it.id} (${it.at}) outside its square`).toBeGreaterThanOrEqual(it.radius - 0.05);
+            expect(d + it.radius, `${it.kind} ${it.id} (${it.at}) out of the band`).toBeLessThanOrEqual(BAND + 0.05);
+          }
+          // Nothing of any kind further in than the band.
+          for (const it of layout.items) {
+            if (arcMetres(normalize(it.pos), og.centre, R) > og.radius + BAND + 2) continue;
+            if (index.query(normalize(it.pos), hit), hit.block !== og.block) continue;
+            expect(inside(og.block, it) - it.radius, `${it.kind} ${it.id} (${it.at}) in the middle of ${og.kind} ${og.id}`).toBeLessThanOrEqual(BAND + 0.05);
+          }
+        }
+        if (squares.length) expect(furnished, `${furnished} of ${squares.length} squares furnished`).toBeGreaterThanOrEqual(squares.length / 2);
+        // The park: nothing in its middle two thirds; trees round it.
+        for (const og of world.openGround.filter((o) => o.kind === 'park')) {
+          const b = normalize([og.centre[1] * og.axis[2] - og.centre[2] * og.axis[1], og.centre[2] * og.axis[0] - og.centre[0] * og.axis[2], og.centre[0] * og.axis[1] - og.centre[1] * og.axis[0]]);
+          for (const it of layout.items) {
+            const d = normalize(it.pos);
+            if (arcMetres(d, og.centre, R) > Math.max(og.length, og.width)) continue;
+            const u = ((d[0] - og.centre[0]) * og.axis[0] + (d[1] - og.centre[1]) * og.axis[1] + (d[2] - og.centre[2]) * og.axis[2]) * R;
+            const v = ((d[0] - og.centre[0]) * b[0] + (d[1] - og.centre[1]) * b[1] + (d[2] - og.centre[2]) * b[2]) * R;
+            const e = (u / (og.length / 2)) ** 2 + (v / (og.width / 2)) ** 2;
+            expect(e, `${it.kind} ${it.id} (${it.at}) in the park's middle`).toBeGreaterThanOrEqual(PARK_FREE * PARK_FREE - 1e-6);
+          }
+          expect(at(`park`).filter((it) => it.at === `park ${og.id}` && it.kind === 'tree').length, `trees in park ${og.id}`).toBeGreaterThanOrEqual(3);
+        }
+        // The quay: every solid thing QUAY_CLEAR and more from the water's edge (land, above the sea, all round it).
+        for (const it of layout.items.filter((x) => x.at.startsWith('quay ') && KIND_INFO[x.kind].solid)) {
+          const d = normalize(it.pos);
+          const t = normalize([d[1], -d[0], 0].map((v, i) => v + (i === 2 ? 1e-9 : 0)) as Vec3);
+          const s = normalize([d[1] * t[2] - d[2] * t[1], d[2] * t[0] - d[0] * t[2], d[0] * t[1] - d[1] * t[0]]);
+          for (let k = 0; k < 12; k++) {
+            const a = (k / 12) * Math.PI * 2;
+            const m = (it.radius + QUAY_CLEAR - 0.05) / R;
+            const q = normalize([d[0] + (t[0] * Math.cos(a) + s[0] * Math.sin(a)) * m, d[1] + (t[1] * Math.cos(a) + s[1] * Math.sin(a)) * m, d[2] + (t[2] * Math.cos(a) + s[2] * Math.sin(a)) * m]);
+            expect(world.isLand(q) && world.groundRadius(q) > world.waterRadius, `${it.kind} ${it.id} (${it.at}) within ${QUAY_CLEAR} m of the water`).toBe(true);
+          }
+        }
+        // Medians: planted, and no trunk within TRUNK_MOUTH of a junction's mouth.
+        const medians = plan.roads.filter((r) => plan.classes[r.cls].median > 0);
+        if (medians.length) expect(at('median').filter((it) => it.kind === 'shrub').length).toBeGreaterThan(0);
+        for (const it of at('median').filter((x) => x.kind === 'tree')) {
+          for (const j of plan.junctions) {
+            let w = 0;
+            for (const a of j.arms) w = Math.max(w, plan.classes[plan.roads[a.road].cls].carriageway / 2 + plan.classes[plan.roads[a.road].cls].pavement);
+            expect(arcMetres(j.dir, normalize(it.pos), R) - w - it.radius, `tree ${it.id} by junction ${j.id}`).toBeGreaterThanOrEqual(TRUNK_MOUTH - 0.05);
+          }
         }
       });
     }
@@ -141,11 +215,13 @@ describe('the dressing layout', () => {
         for (const it of layout.items) {
           for (const { p, r } of checkPoints(it)) {
             const dir = normalize(p);
-            if (city && (it.kind === 'streetLamp' || it.kind === 'wallLamp')) {
-              // A street lamp stands on the city's own ground, on a pavement: no other poured ground, no lot, and a
-              // pole's footprint a metre and more from the kerb on the block's side (a wall lamp hangs, not solid).
+            if (city && (it.kind === 'streetLamp' || it.kind === 'wallLamp' || CITY_AT.test(it.at))) {
+              // The city's own things stand on its own ground: a street lamp on a pavement, furniture on the open
+              // ground and the medians. No other poured ground, no lot, and a solid footprint a metre and more from the
+              // kerb (a wall lamp hangs, not solid; a low plant only keeps off the carriageway).
               for (const lf of others) expect(Number.isNaN(lf.surface(dir)), `${it.kind} ${it.id} (${it.at}) on ${lf.kind}`).toBe(true);
-              if (it.kind === 'streetLamp') {
+              if (!KIND_INFO[it.kind].solid && it.kind !== 'wallLamp') expect(city.field(dir), `${it.kind} ${it.id} (${it.at}) on a carriageway`).toBeLessThan(0);
+              if (KIND_INFO[it.kind].solid) {
                 expect(city.field(dir), `${it.kind} ${it.id} (${it.at}) kerb`).toBeLessThanOrEqual(-(1 + r) + 1e-3);
                 expect(world.lotAt(dir, r), `${it.kind} ${it.id} (${it.at}) on a lot`).toBeNull();
               }
@@ -237,7 +313,7 @@ describe('the dressing models', () => {
       const ms = performance.now() - t0;
       const tris = (['solid', 'cloth', 'glow'] as const).map((k) => baked[k].getAttribute('position').count / 3);
       console.log(`bake: ${tris.join(' + ')} triangles in ${ms.toFixed(1)} ms`);
-      expect(tris[0] + tris[1] + tris[2]).toBeLessThan(60000);
+      expect(tris[0] + tris[1] + tris[2]).toBeLessThan(90000);
       for (const k of ['solid', 'cloth', 'glow'] as const) {
         const a = baked[k].getAttribute('position').array as Float32Array;
         expect(a.every(Number.isFinite)).toBe(true);

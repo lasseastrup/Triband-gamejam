@@ -976,6 +976,18 @@ class Builder {
       case 'tank':
         this.waterTower(top, cx, cz, y, c.height);
         break;
+      case 'disc':
+        this.disc(cx, cz, y, c.height);
+        break;
+      case 'board':
+        this.board(top, cx, cz, y, c.height);
+        break;
+      case 'drum':
+        this.drum(cx, cz, y, c.height);
+        break;
+      case 'twin':
+        this.twin(top, y, c.height);
+        break;
     }
   }
 
@@ -999,16 +1011,130 @@ class Builder {
   }
 
   /** An upright prism of `n` sides round (x, z), and optionally a cone over it. */
-  private prism(x: number, z: number, y0: number, y1: number, r: number, n: number, paint: Paint, lid: Paint | null, apex = 0): void {
+  private prism(x: number, z: number, y0: number, y1: number, r: number, n: number, paint: Paint, lid: Paint | null, apex = 0, solid = false, floor: Paint | null = null): void {
     for (let k = 0; k < n; k++) {
       const a0 = (k / n) * Math.PI * 2;
       const a1 = ((k + 1) / n) * Math.PI * 2;
       const p0: P3 = [x + Math.cos(a0) * r, y0, z - Math.sin(a0) * r];
       const p1: P3 = [x + Math.cos(a1) * r, y0, z - Math.sin(a1) * r];
-      this.m.quad(quad(p0, p1, [p1[0], y1, p1[2]], [p0[0], y1, p0[2]]), paint);
-      if (lid) this.m.tri([p0[0], y1, p0[2], p1[0], y1, p1[2], x, y1 + apex, z], lid);
+      this.m.quad(quad(p0, p1, [p1[0], y1, p1[2]], [p0[0], y1, p0[2]]), paint, null, solid);
+      if (lid) this.m.tri([p0[0], y1, p0[2], p1[0], y1, p1[2], x, y1 + apex, z], lid, null, solid);
+      // The underside (a disc seen from below), wound to face down.
+      if (floor) this.m.tri([p1[0], y0, p1[2], p0[0], y0, p0[2], x, y0, z], floor, null, solid);
     }
   }
+
+  /** Lit window bands round an upright prism (4 cm proud), every `step` metres from y0 to y1. */
+  private prismBands(x: number, z: number, y0: number, y1: number, r: number, n: number, step: number): void {
+    const glass = this.plain(0xfff1c8, 0.7);
+    for (let y = y0 + step * 0.45; y + 0.9 < y1; y += step) this.prism(x, z, y, y + 0.9, r + 0.04, n, glass, null);
+  }
+
+  /** Lit window bands on a box's four faces (4 cm proud), every `step` metres from y0 to y1. */
+  private boxBands(x0: number, x1: number, z0: number, z1: number, y0: number, y1: number, step: number): void {
+    const glass = this.plain(0xfff1c8, 0.7);
+    const e = 0.04;
+    for (let y = y0 + step * 0.45; y + 0.9 < y1; y += step) {
+      this.m.quad(quad([x0 + 0.3, y, z1 + e], [x1 - 0.3, y, z1 + e], [x1 - 0.3, y + 0.9, z1 + e], [x0 + 0.3, y + 0.9, z1 + e]), glass);
+      this.m.quad(quad([x1 - 0.3, y, z0 - e], [x0 + 0.3, y, z0 - e], [x0 + 0.3, y + 0.9, z0 - e], [x1 - 0.3, y + 0.9, z0 - e]), glass);
+      this.m.quad(quad([x1 + e, y, z1 - 0.3], [x1 + e, y, z0 + 0.3], [x1 + e, y + 0.9, z0 + 0.3], [x1 + e, y + 0.9, z1 - 0.3]), glass);
+      this.m.quad(quad([x0 - e, y, z0 + 0.3], [x0 - e, y, z1 - 0.3], [x0 - e, y + 0.9, z1 - 0.3], [x0 - e, y + 0.9, z0 + 0.3]), glass);
+    }
+  }
+
+  /** A red light at (x, y, z). */
+  private redLight(x: number, z: number, y: number): void {
+    this.box(x - 0.3, x + 0.3, z - 0.3, z + 0.3, y, y + 0.6, this.plain(0xff3a2a, 1));
+  }
+
+  /** The `spire` landmark: a wide disc round the shaft near its top, lit beneath, and a short mast over the roof. */
+  private disc(cx: number, cz: number, y: number, h: number): void {
+    const d = this.d;
+    const R0 = this.R0;
+    const r = Math.min(R0.x1 - R0.x0, R0.z1 - R0.z0) / 2 + 2.6;
+    const yd = y - 4.5;
+    const n = this.hi ? 20 : 14;
+    this.prism(cx, cz, yd, yd + 0.5, r - 0.6, n, this.plain(TRIM.darkSteel), null, 0, true, this.plain(0xfff1c8, 0.8));
+    this.prism(cx, cz, yd + 0.5, yd + 2.6, r, n, this.plain(d.accent), this.plain(mixColour(d.accent, 0xffffff, 0.3)), 0, true, this.plain(d.accent));
+    this.prismBands(cx, cz, yd + 0.5, yd + 2.6, r, n, 2.0);
+    this.mast(cx, cz, y, h, 0.3);
+  }
+
+  /** The `ramp` landmark: a skateboard as tall as a tower, stood on its nose on the lobby, wheels to the back. */
+  private board(top: Tier, cx: number, cz: number, y: number, h: number): void {
+    const d = this.d;
+    const bw = Math.min(6, Math.max(3, (top.x1 - top.x0) * 0.6));
+    const t = 0.45;
+    const kick = Math.min(3, h * 0.14);
+    const deck = this.plain(d.accent);
+    const grip = this.plain(0x24262b);
+    const x0 = cx - bw / 2;
+    const x1 = cx + bw / 2;
+    // The flat of the deck, its grip to the street (+z), bent at the ends by the kicks.
+    this.box(x0, x1, cz - t, cz + t, y + kick, y + h - kick, deck, deck, true);
+    this.m.quad(quad([x0 + 0.15, y + kick, cz + t + 0.02], [x1 - 0.15, y + kick, cz + t + 0.02], [x1 - 0.15, y + h - kick, cz + t + 0.02], [x0 + 0.15, y + h - kick, cz + t + 0.02]), grip);
+    // The kicks: the nose toward the street at the foot, the tail at the top.
+    const kicks: [number, number][] = [[y + kick, y + 0.2], [y + h - kick, y + h]];
+    for (const [ya, yb] of kicks) {
+      const zb = kick * 0.55;
+      const up = yb > ya;
+      const q = (a: P3, b: P3, c: P3, e: P3) => (up ? quad(a, b, c, e) : quad(b, a, e, c));
+      this.m.quad(q([x0, ya, cz + t], [x1, ya, cz + t], [x1, yb, cz + t + zb], [x0, yb, cz + t + zb]), grip, null, true);
+      this.m.quad(q([x1, ya, cz - t], [x0, ya, cz - t], [x0, yb, cz - t + zb], [x1, yb, cz - t + zb]), deck, null, true);
+      this.m.quad(q([x1, ya, cz + t], [x1, ya, cz - t], [x1, yb, cz - t + zb], [x1, yb, cz + t + zb]), deck, null, true);
+      this.m.quad(q([x0, ya, cz - t], [x0, ya, cz + t], [x0, yb, cz + t + zb], [x0, yb, cz - t + zb]), deck, null, true);
+    }
+    // Trucks and wheels behind it, in from each end, and a red light on the tail.
+    const steel = this.plain(TRIM.steel);
+    const wheel = this.plain(0xf2e6c8);
+    for (const yy of [y + kick + h * 0.12, y + h - kick - h * 0.12]) {
+      this.box(cx - bw * 0.32, cx + bw * 0.32, cz - t - 0.9, cz - t, yy - 0.35, yy + 0.35, steel, steel, true);
+      for (const sx of [-1, 1]) this.box(cx + sx * bw * 0.4 - 0.45, cx + sx * bw * 0.4 + 0.45, cz - t - 1.5, cz - t - 0.6, yy - 0.6, yy + 0.6, wheel, wheel, true);
+    }
+    this.redLight(cx, cz, y + h);
+    // Its edges lit at night: a strip up each side.
+    const lit = this.plain(0xfff1c8, 0.8);
+    this.m.quad(quad([x1 + 0.03, y + kick, cz + 0.2], [x1 + 0.03, y + kick, cz - 0.2], [x1 + 0.03, y + h - kick, cz - 0.2], [x1 + 0.03, y + h - kick, cz + 0.2]), lit);
+    this.m.quad(quad([x0 - 0.03, y + kick, cz - 0.2], [x0 - 0.03, y + kick, cz + 0.2], [x0 - 0.03, y + h - kick, cz + 0.2], [x0 - 0.03, y + h - kick, cz - 0.2]), lit);
+  }
+
+  /** The `tank` landmark: a drum wider than it is tall on the lobby, lit in bands, its rim lit and a light on top. */
+  private drum(cx: number, cz: number, y: number, h: number): void {
+    const d = this.d;
+    const R0 = this.R0;
+    const r = Math.min(R0.x1 - R0.x0, R0.z1 - R0.z0) / 2 - 0.3;
+    const n = this.hi ? 24 : 16;
+    this.prism(cx, cz, y, y + h, r, n, this.plain(d.wall), this.plain(mixColour(d.accent, 0x4a4f56, 0.4)), 0.6, true);
+    this.prismBands(cx, cz, y, y + h - 0.6, r, n, 2.2);
+    this.prism(cx, cz, y + h - 0.5, y + h, r + 0.12, n, this.plain(d.accent, 0.5), null);
+    this.redLight(cx, cz, y + h + 0.6);
+  }
+
+  /** The `antenna` landmark: twin towers on the podium joined high up by a bridge, red lights on both. */
+  private twin(top: Tier, y: number, h: number): void {
+    const d = this.d;
+    const wAll = top.x1 - top.x0;
+    const tw = Math.max(2.4, wAll * 0.32);
+    const z0 = top.z0 + 0.6;
+    const z1 = top.z1 - 0.6;
+    const wall = this.plain(d.wall);
+    const lid = this.plain(d.cap);
+    const towers: [number, number][] = [[top.x0 + 0.4, top.x0 + 0.4 + tw], [top.x1 - 0.4 - tw, top.x1 - 0.4]];
+    towers.forEach(([a, b], i) => {
+      const hh = i ? h : h * 0.86;
+      this.box(a, b, z0, z1, y, y + hh, wall, lid, true);
+      this.boxBands(a, b, z0, z1, y, y + hh, 3.2);
+      this.redLight((a + b) / 2, (z0 + z1) / 2, y + hh);
+    });
+    // The bridge, a storey deep, at two thirds of the lower tower, the sky under it.
+    const yb = y + h * 0.86 * 0.62;
+    const zc = (z0 + z1) / 2;
+    const paint = this.plain(d.accent);
+    this.box(towers[0][1], towers[1][0], zc - 1.6, zc + 1.6, yb, yb + 3.4, paint, paint, true);
+    this.m.quad(quad([towers[0][1], yb, zc + 1.6], [towers[0][1], yb, zc - 1.6], [towers[1][0], yb, zc - 1.6], [towers[1][0], yb, zc + 1.6]), paint, null, true);
+    this.boxBands(towers[0][1] - 0.2, towers[1][0] + 0.2, zc - 1.6, zc + 1.6, yb, yb + 3.4, 3.4);
+  }
+
 
   /** Paint bands round a tier's walls (4 cm proud), from y0 to y1. */
   private band(t: Tier, y0: number, y1: number, paint: Paint): void {

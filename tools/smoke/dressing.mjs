@@ -17,8 +17,12 @@ import { join } from 'node:path';
 import { OUT, checks, countPixels, log, open, pixelStats, shoot, waitFor } from './lib.mjs';
 
 const BUDGET = {
-  /** Triangles of the whole dressing on medium quality. */
-  triangles: 60000,
+  /**
+   * Triangles of the whole dressing on medium quality. A city planet carries its street lamps and its squares', park's,
+   * market's, quay's and medians' furniture (65k on the largest, seed 53); with its buildings (112k) that is well inside the
+   * 400k a planet may draw at medium.
+   */
+  triangles: 90000,
   /** Draw calls in the main pass (solid, cloth, light) and in the sun's shadow pass (solid, cloth). */
   mainCalls: 3,
   shadowCalls: 2,

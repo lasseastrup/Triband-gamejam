@@ -18,7 +18,8 @@ import { Rng, mixSeed } from '../core/rng';
 import { add, arcMetres, cross, dot, length, normalize, scale, sub, tangentToward, turnTangent, type Vec3 } from '../shared/math';
 import { SPOT_SHAPES, SPOT_SKIRT, spotAxes, type Spot, type SpotKind } from '../shared/world/spots';
 import { DISTRICT_PAINT, PAINT, TEAM_PAIRS } from './palette';
-import { cityLamps } from './city';
+import { KERB_CLEAR, cityLamps } from './city';
+import { cityOpenPlaces, type OpenGroundLike } from './open';
 import type { CityIndex } from '../shared/world/city/sphere';
 
 export type DressingKind =
@@ -40,12 +41,18 @@ export type DressingKind =
   | 'planter'
   | 'vending'
   | 'streetLamp'
-  | 'wallLamp';
+  | 'wallLamp'
+  | 'tree'
+  | 'shrub'
+  | 'stall'
+  | 'bollard'
+  | 'crate'
+  | 'crane';
 
 export const DRESSING_KINDS: readonly DressingKind[] = [
   'floodlight', 'flagpole', 'bunting', 'shop', 'monument', 'bleachers', 'barrier', 'speaker',
   'bench', 'picnicTable', 'cone', 'barrel', 'deckLean', 'arrowSign', 'wallBoard', 'planter', 'vending',
-  'streetLamp', 'wallLamp',
+  'streetLamp', 'wallLamp', 'tree', 'shrub', 'stall', 'bollard', 'crate', 'crane',
 ];
 
 export interface KindInfo {
@@ -83,6 +90,14 @@ export const KIND_INFO: Readonly<Record<DressingKind, KindInfo>> = {
   // from a building's front (not solid: it hangs over the pavement at 4 m).
   streetLamp: { radius: 0.14, solid: true, maxSlope: 0.3, detail: false, variants: 2 },
   wallLamp: { radius: 0, solid: false, maxSlope: Math.PI, detail: false, variants: 1 },
+  // The city's open ground (open.ts): street trees (a solid trunk; the crown is over head height) and low planting,
+  // market stalls, and the quay's bollards, cargo and crane.
+  tree: { radius: 0.2, solid: true, maxSlope: 0.4, detail: false, variants: 2 },
+  shrub: { radius: 0.6, solid: false, maxSlope: 0.5, detail: true, variants: 1 },
+  stall: { radius: 1.35, solid: true, maxSlope: 0.2, detail: false, variants: 2 },
+  bollard: { radius: 0.2, solid: true, maxSlope: 0.3, detail: false, variants: 1 },
+  crate: { radius: 0.85, solid: true, maxSlope: 0.25, detail: false, variants: 2 },
+  crane: { radius: 1.85, solid: true, maxSlope: 0.15, detail: false, variants: 1 },
 };
 
 /** Floodlight and flagpole heights (metres): bunting is strung at BUNTING_HEIGHT on both. */
@@ -157,7 +172,9 @@ export interface DressingWorld {
   /** The city's point query (GameWorld has it): made from the plan when not given. */
   readonly cityIndex?: CityIndex | null;
   /** The city's poured ground (one of `landforms`): its rails are kerbs, which a street lamp keeps KERB_CLEAR from. */
-  readonly cityGround?: object | null;
+  readonly cityGround?: { field(dir: Vec3): number } | null;
+  /** The city's open paved ground (squares, plazas, the park, the market, the quay), for open.ts. */
+  readonly openGround?: readonly OpenGroundLike[];
 }
 
 /** What the dressing reads of a landform (shared/world/landforms' Landform has it all). */
@@ -173,6 +190,8 @@ export interface DressingLandform {
   readonly rails: readonly { points: Vec3[]; closed: boolean }[];
   /** Metres outside its poured edge (`out.d`), or false beyond what it grades. */
   edge(dir: Vec3, out: { d: number; r: number; surface: number; sink: number }): boolean;
+  /** Its poured surface's radius at a direction (NaN off it), where the world gives it. */
+  surface?(dir: Vec3): number;
 }
 
 export interface DressingOptions {
@@ -371,7 +390,7 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
   // keeps RAIL_CLEAR from.
   const otherRails = new Grid<Vec3>();
   for (const lf of world.landforms ?? []) {
-    const city = !!world.cityGround && lf === world.cityGround;
+    const city = !!world.cityGround && (lf as unknown) === world.cityGround;
     for (const rail of lf.rails) {
       const n = rail.points.length;
       for (let i = 0; i < (rail.closed ? n : n - 1); i++) {
@@ -1029,11 +1048,9 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
   // spots' lanes, off any other poured ground (the Loop runs down the main street), RAIL_CLEAR from any rail that is
   // not a kerb, and apart from the items already placed.
   const edgeOut = { d: 0, r: 0, surface: 0, sink: 0 };
-  const others = (world.landforms ?? []).filter((lf) => !(world.cityGround && lf === world.cityGround));
-  const lampClear = (it: DressingItem): boolean => {
-    const dir = normalize(it.pos);
+  const others = (world.landforms ?? []).filter((lf) => !(world.cityGround && (lf as unknown) === world.cityGround));
+  const cityClear = (dir: Vec3, r: number): boolean => {
     const p = scale(dir, R);
-    const r = it.radius;
     for (const q of spawnPts) if (near(p, q[0], q[1], q[2], r + SPAWN_CLEAR)) return false;
     for (let i = 0; i < world.spots.length; i++) {
       const spot = world.spots[i];
@@ -1047,7 +1064,9 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
     for (const lf of others) {
       const c = lf.centre;
       if (Math.acos(Math.min(1, dir[0] * c[0] + dir[1] * c[1] + dir[2] * c[2])) > lf.reach + (r + 1) / R) continue;
-      if (lf.edge(dir, edgeOut) && edgeOut.d < r + 0.1) return false;
+      // Off it and its banks: half a metre and more outside its poured edge, and nowhere its surface reaches.
+      if (lf.edge(dir, edgeOut) && edgeOut.d < r + 0.5) return false;
+      if (lf.surface && !Number.isNaN(lf.surface(dir))) return false;
     }
     if (r > 0 && otherRails.some(p, (q) => near(p, q[0], q[1], q[2], r + RAIL_CLEAR))) return false;
     if (spawnRuns.some(p, (q) => near(p, q[0], q[1], q[2], r + SPAWN_RUN_HALF))) return false;
@@ -1055,9 +1074,38 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
     return true;
   };
   for (const it of cityLamps(world, seed, items.length)) {
-    if (!lampClear(it)) continue;
+    const dir = normalize(it.pos);
+    if (!cityClear(dir, it.radius)) continue;
     it.id = items.length;
     items.push(it);
+    if (it.radius > 0) footed.add(scale(dir, R), { x: dir[0] * R, y: dir[1] * R, z: dir[2] * R, r: it.radius });
+  }
+
+  // ---- The city's open ground and medians (open.ts): the same checks, and a solid footprint a metre and more from
+  // every kerb (a low plant only off the carriageway), off the lots, seated like any item.
+  for (const c of cityOpenPlaces(world, seed)) {
+    const info = KIND_INFO[c.kind];
+    const r = info.radius;
+    const why = (globalThis as { __why?: (a: string, w: string) => void }).__why;
+    if (!cityClear(c.dir, r)) { why?.(c.at, 'clear'); continue; }
+    if (world.lotAt?.(c.dir, r)) { why?.(c.at, 'lot'); continue; }
+    if (world.cityGround && world.cityGround.field(c.dir) > (info.solid ? -(KERB_CLEAR + r) : -0.3)) { why?.(c.at, 'kerb'); continue; }
+    if (!info.solid && footed.some(scale(c.dir, R), (f) => near(scale(c.dir, R), f.x, f.y, f.z, r + f.r))) continue;
+    const ground = seat(c.dir, r, info.maxSlope);
+    if (ground === null) { (globalThis as { __why?: (a: string, w: string) => void }).__why?.(c.at, 'seat'); continue; }
+    items.push({
+      id: items.length,
+      kind: c.kind,
+      pos: scale(c.dir, ground - 0.02),
+      up: c.dir,
+      forward: tangentOf(c.dir, c.forward),
+      scale: 1,
+      colours: c.colours,
+      variant: c.variant,
+      radius: r,
+      at: c.at,
+    });
+    footed.add(scale(c.dir, R), { x: c.dir[0] * R, y: c.dir[1] * R, z: c.dir[2] * R, r });
   }
 
   return { items, monument, ms: performance.now() - t0 };

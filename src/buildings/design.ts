@@ -41,14 +41,17 @@ export const STYLE = {
 export type RoofKind = 'flat' | 'hip' | 'gable' | 'shed';
 
 /**
- * The landmarks, each told from the others by its outline alone: the central one is the planet's own (a stepped
- * tower with a deck stood on its tail on the roof), the quay's a slim lighthouse; the rest take the others in turn.
+ * The landmarks, each told from the others by its body, not its hat: the central one is the planet's own (the tallest,
+ * a stepped tower with two decks crossed on its roof), the quay's a slim lighthouse; the rest take the others in turn:
+ * `spire` a slim shaft with a wide disc near its top, `ziggurat` a broad stepped pyramid, `ramp` a giant board stood
+ * on its nose, `tank` a drum wider than it is tall, `antenna` twin towers joined by a bridge you can ride under.
+ * (The names are kept from their first crowns, so plans and saves stay valid.)
  */
 export type LandmarkStyle = 'central' | 'lighthouse' | 'spire' | 'ziggurat' | 'ramp' | 'tank' | 'antenna';
 export const LANDMARK_STYLES: readonly LandmarkStyle[] = ['spire', 'ziggurat', 'ramp', 'tank', 'antenna'];
 
 /** What sits on a landmark's roof: its mark on the skyline, and the light it carries at night. */
-export type CrownKind = 'mast' | 'deck' | 'lantern' | 'finial' | 'beacon' | 'ramp' | 'tank';
+export type CrownKind = 'mast' | 'deck' | 'lantern' | 'finial' | 'beacon' | 'ramp' | 'tank' | 'disc' | 'board' | 'drum' | 'twin';
 
 /**
  * What a lot's building knows of the city round it (the plan gives it; a lot alone has none): its district's kind and
@@ -355,26 +358,31 @@ export function designBuilding(lot: Lot, ctx: DesignContext = {}): BuildingDesig
           crown = { kind: 'lantern', height: 4.6 };
           break;
         case 'spire':
-          roof = { kind: 'hip', pitch: 1.2, ridge: 'x', eave: 0.25, parapet: 0, colour: mixColour(0x3f7a6a, accent, 0.25) };
-          roofLogo = null;
-          crown = { kind: 'finial', height: 3.5 };
-          break;
-        case 'ziggurat':
           upperWindows = WINDOW.ribbon;
           winWidth = 0;
+          roof = { ...roof, parapet: 0.4 };
+          roofLogo = null;
+          crown = { kind: 'disc', height: 6 };
+          break;
+        case 'ziggurat':
+          wall = mixColour(0xd9c9a8, accent, 0.15);
+          upperWindows = WINDOW.ribbon;
+          winWidth = 0;
+          roofLogo = null;
           crown = { kind: 'beacon', height: 2.4 };
           break;
         case 'ramp':
           roofLogo = null;
-          crown = { kind: 'ramp', height: 4.2 };
+          crown = { kind: 'board', height: 20 };
           break;
         case 'tank':
           wall = 0xcfc6b5;
           roofLogo = null;
-          crown = { kind: 'tank', height: 8.5 };
+          crown = { kind: 'drum', height: 8 };
           break;
         case 'antenna':
-          crown = { kind: 'mast', height: 12 };
+          roofLogo = null;
+          crown = { kind: 'twin', height: 20 };
           break;
       }
       break;
@@ -464,24 +472,36 @@ export function designBuilding(lot: Lot, ctx: DesignContext = {}): BuildingDesig
         steps([[0, 3, 0], [3, s - 3, 2.4], [s - 3, s, 4.0]]);
         break;
       case 'lighthouse':
-      case 'ramp':
         steps([[0, s, 0]]);
         break;
       case 'spire':
-        steps([[0, 2, 0], [2, s, 1.4]]);
+        // A slim shaft, 40 % of the lot across, on a two-storey foot; the disc goes round it near the top.
+        steps([[0, 2, 0], [2, s, Math.max(1.4, (Math.min(w, d) * 0.6) / 2)]]);
         break;
       case 'ziggurat': {
-        const q = Math.max(1, Math.round(s / 4));
-        steps([[0, q, 0], [q, 2 * q, 1.0], [2 * q, 3 * q, 2.0], [3 * q, s, 3.0]]);
+        // Broad and low: five steps of a storey or two, each stepping in by a fifth of the way to a 3 m top.
+        const n = Math.min(s, 6);
+        const q = 1;
+        const k = Math.max(0.8, (Math.min(w, d) / 2 - 1.5) / 5);
+        steps([[0, q, 0], [q, 2 * q, k], [2 * q, 3 * q, 2 * k], [3 * q, 4 * q, 3 * k], [4 * q, Math.max(4 * q + 1, n), 4 * k]]);
         break;
       }
+      case 'ramp':
       case 'tank':
-        steps([[0, 2, 0], [2, s, 1.0]]);
+        // A one-storey lobby; the board (or the drum) on it is the body.
+        steps([[0, 1, 0]]);
         break;
       case 'antenna':
-        steps([[0, 3, 0], [3, s - 1, 1.6], [s - 1, s, 2.6]]);
+        // A two-storey podium; the twin towers and their bridge stand on it.
+        steps([[0, 2, 0]]);
         break;
     }
+    // The bodies the crown draws: their height over the tiers' top.
+    const topY = tiers[tiers.length - 1].y1;
+    const across = Math.min(w, d);
+    if (ctx.landmark === 'ramp') crown = { kind: 'board', height: Math.max(14, yAt(s) - topY + 3) };
+    if (ctx.landmark === 'tank') crown = { kind: 'drum', height: Math.max(4, (across - 0.6) * 0.62) };
+    if (ctx.landmark === 'antenna') crown = { kind: 'twin', height: Math.max(12, yAt(s) - topY) };
     setbackFrom = tiers.length > 1 ? Math.round((tiers[1].y0 - groundHeight) / storeyHeight) + 1 : 0;
   } else if (setback > 0 && setbackFrom > 0 && setbackFrom < storeys) {
     tier(0, setbackFrom, { x0, x1, z0, z1 }, windows);
