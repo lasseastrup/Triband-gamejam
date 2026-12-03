@@ -8,8 +8,8 @@
  * right after themselves, so later landforms keep clear of it. The Loop's features are laid out last, clear of the
  * junctions recorded here.
  */
-import { arcMetres, moveAlong, normalize, sub, tangentToward, type Vec3 } from '../../math';
-import { resample, Ribbon, type RibbonFeature } from './ribbon';
+import { arcMetres, moveAlong, normalize, tangentToward, type Vec3 } from '../../math';
+import { mouth, resample, Ribbon, type RibbonFeature } from './ribbon';
 import { clearOfHouses, pouredDistance } from './sites';
 import { EDGE, type LinkTarget, type PlanContext } from './types';
 
@@ -52,9 +52,13 @@ export function planLink(ctx: PlanContext, target: LinkTarget, why: LinkWhy = no
   if (!near) return null;
   const side: 1 | -1 = near.t >= 0 ? 1 : -1;
   const end = moveAlong(target.door, target.out, -LINK.overlap / R);
+  // Junctions are chosen in knot indices, never by flooring a float arc length: a projection that lands exactly on a
+  // knot (the outside of a turn) floors to the knot before it on one engine and to the knot itself on another, one
+  // last bit apart in Math.sin, and the whole plan after it moves (tmp/review/ulp.ts, plan.test.ts).
+  const i0 = near.u < 0.5 ? near.i : (near.i + 1) % loop.n;
+  const spacing = loop.length / loop.n;
   for (const shift of [0, 5, -5, 10, -10, 16, -16]) {
-    const s = (((near.s + shift) % loop.length) + loop.length) % loop.length;
-    const i = loop.knotAtS(s);
+    const i = (((i0 + Math.round(shift / spacing)) % loop.n) + loop.n) % loop.n;
     const start = loop.pointAt(i, side * (loop.halfWidth - LINK.overlap));
     const len = arcMetres(start, end, R);
     if (len < 3 && ++why.short) continue;
@@ -70,10 +74,10 @@ export function planLink(ctx: PlanContext, target: LinkTarget, why: LinkWhy = no
     // Clear of houses and of other concrete along the middle (its ends are meant to meet the Loop and the target).
     const mid = dirs.filter((_, k) => k * LINK.spacing > loop.halfWidth + 1 && k * LINK.spacing < len - 2);
     const across: Vec3[] = [];
-    mid.forEach((d, k) => {
-      const nxt = mid[Math.min(mid.length - 1, k + 1)];
-      const prv = mid[Math.max(0, k - 1)];
-      const fwd = normalize(sub(nxt, prv));
+    // Its sides: across the straight line from start to end (a neighbour difference is zero on a link of one or two
+    // middle knots, and normalize would quietly give a made-up direction).
+    mid.forEach((d) => {
+      const fwd = tangentToward(d, end) ?? t;
       const right = normalize([d[1] * fwd[2] - d[2] * fwd[1], d[2] * fwd[0] - d[0] * fwd[2], d[0] * fwd[1] - d[1] * fwd[0]]);
       across.push(moveAlong(d, right, LINK.halfWidth / R), moveAlong(d, right, -LINK.halfWidth / R));
     });
@@ -112,6 +116,6 @@ export function addLink(ctx: PlanContext, plan: LinkPlan): Ribbon {
     joinStart: loop,
   });
   ctx.landforms.push(link);
-  ctx.junctions.push({ s: plan.s, side: plan.side, halfWidth: LINK.halfWidth });
+  ctx.junctions.push(mouth(loop, link, plan.side) ?? { on: loop, s: plan.s, side: plan.side, halfWidth: LINK.halfWidth });
   return link;
 }

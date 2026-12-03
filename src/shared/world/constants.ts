@@ -12,7 +12,7 @@ export const MAX_PROPS = 3500;
 /**
  * The terraformed planet (src/shared/world/landforms): the Loop, plazas, bowls, links and lanes poured into the
  * terrain. Off until the game itself plays on it (the room's spawns and enemies, the game page's checks):
- * `new GameWorld(spec, { terraform })` and `buildGameWorld(seed, { terraform })` override it for tests and the dev
- * page (`?terraform=1`).
+ * `worldSpec(seed, attempt, terraform)` and `buildGameWorld(seed, { terraform })` override it for tests and the dev
+ * page (`?terraform=1`); a GameWorld pours exactly when its spec says so.
  */
 export const TERRAFORM = false;

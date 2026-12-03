@@ -207,7 +207,9 @@ function tubeMesh(spec: RailSpec): { positions: Float32Array; indices: Uint32Arr
     side.crossVectors(tangent, up).normalize();
     up.crossVectors(side, tangent).normalize();
     for (let k = 0; k < TUBE_SIDES; k++) {
-      const a = (k / TUBE_SIDES) * Math.PI * 2;
+      // Half a side round: a flat face toward either side and a corner up and down. With a corner pointing sideways,
+      // a bowl's coping stuck a downward ledge out over the wall for wheels coming up it to catch on.
+      const a = ((k + 0.5) / TUBE_SIDES) * Math.PI * 2;
       const x = Math.cos(a) * spec.radius;
       const y = Math.sin(a) * spec.radius;
       const v = (i * TUBE_SIDES + k) * 3;

@@ -31,14 +31,18 @@ export class TangentPlane {
     return out;
   }
 
-  /** The unit direction through local (x, z). */
-  toDir(x: number, z: number): Vec3 {
+  /** The unit direction through local (x, z), into `out` when given (the ground's height functions allocate nothing). */
+  toDir(x: number, z: number, out: Vec3 = [0, 0, 0]): Vec3 {
     const k = 1 / this.R;
-    return normalize([
-      this.up[0] + (this.right[0] * x + this.forward[0] * z) * k,
-      this.up[1] + (this.right[1] * x + this.forward[1] * z) * k,
-      this.up[2] + (this.right[2] * x + this.forward[2] * z) * k,
-    ]);
+    const a = this.up[0] + (this.right[0] * x + this.forward[0] * z) * k;
+    const b = this.up[1] + (this.right[1] * x + this.forward[1] * z) * k;
+    const c = this.up[2] + (this.right[2] * x + this.forward[2] * z) * k;
+    // (normalize's own arithmetic, so the directions are bit for bit what they were.)
+    const l = Math.hypot(a, b, c);
+    out[0] = a / l;
+    out[1] = b / l;
+    out[2] = c / l;
+    return out;
   }
 
   /** The point at local (x, z) and radius `r`, in planet metres. */

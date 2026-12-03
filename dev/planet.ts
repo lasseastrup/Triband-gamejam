@@ -162,18 +162,7 @@ async function main(): Promise<void> {
         recordTick();
         acc -= PHYSICS_DT;
       }
-      skater.render(acc / PHYSICS_DT, frameDt);
-      if (lookFrom) lookAtBoard(lookFrom);
-      if (orbitView) orbitCamera(orbitView.view, orbitView.distance);
-      if (!nearDetail) app.planet.uniforms.uNearDetail.value.y = 0;
-      if (riderStates[riderStates.length - 1]?.state !== rig.riderState) {
-        riderStates.push({ t: round(skater.time), state: rig.riderState });
-        if (riderStates.length > 60) riderStates.shift();
-        if (pauseOn === rig.riderState) {
-          paused = true;
-          pauseOn = null;
-        }
-      }
+      drawFrame(acc / PHYSICS_DT, frameDt);
       gameInput.render();
       hud.render(true);
       frameMs += (performance.now() - f0 - frameMs) * 0.1;
@@ -186,6 +175,41 @@ async function main(): Promise<void> {
       }
     },
   });
+
+  /** The frame's own part (the rider's animator, the camera, the rider-state log), drawn or not. */
+  function drawFrame(alpha: number, frameDt: number): void {
+    skater.render(alpha, frameDt);
+    if (lookFrom) lookAtBoard(lookFrom);
+    if (orbitView) orbitCamera(orbitView.view, orbitView.distance);
+    if (!nearDetail) app.planet.uniforms.uNearDetail.value.y = 0;
+    if (riderStates[riderStates.length - 1]?.state !== rig.riderState) {
+      riderStates.push({ t: round(skater.time), state: rig.riderState });
+      if (riderStates.length > 60) riderStates.shift();
+      if (pauseOn === rig.riderState) {
+        paused = true;
+        pauseOn = null;
+      }
+    }
+  }
+
+  /**
+   * Runs `seconds` of game time at once, tick by tick, each tick followed by the frame's own part (the rider's
+   * animator times the pushes) as dev/yard.ts's advance does, whatever the machine's load: the scripted rides of
+   * tools/smoke/planet.mjs must not depend on when a wall-clock poll comes back. Stops the clock first and leaves it
+   * stopped; returns state().
+   */
+  function advance(seconds: number) {
+    paused = true;
+    acc = 0;
+    const n = Math.round(seconds / PHYSICS_DT);
+    for (let i = 0; i < n; i++) {
+      skater.tick();
+      afterTick();
+      recordTick();
+      drawFrame(0, PHYSICS_DT);
+    }
+    return state();
+  }
 
   /** Tests: the camera in orbit (screenshots of the whole planet), or null. */
   let orbitView: { view: 'day' | 'terminator'; distance: number } | null = null;
@@ -721,7 +745,15 @@ async function main(): Promise<void> {
         wasOn = !!lf;
       }
       if (across ? edges !== 2 || wasOn : edges !== 1 || !wasOn) ok = false;
-      for (let m = 0; m <= metres && ok; m += 1) {
+      // The smoke rides on a little past the line (3.2 m, or 2.4 m on along the Loop): that ground too.
+      const tail = across ? 3.2 : 2.4;
+      for (let m = metres; m <= metres + tail && ok; m += 0.5) {
+        const d = moveAlong(start, hs, m / pw.R);
+        const lf = world.landformAt(d);
+        if (across ? !!lf : lf !== loop) ok = false;
+        else if (!world.isLand(d) || world.slope(d) > maxSlope) ok = false;
+      }
+      for (let m = 0; m <= metres + tail && ok; m += 1) {
         const d = moveAlong(start, hs, m / pw.R);
         // Chord distance is close enough at these few metres.
         if (solid.some((x) => (1 - dot(x.d, d)) * 2 * R0 * R0 < x.clear * x.clear)) ok = false;
@@ -874,6 +906,7 @@ async function main(): Promise<void> {
     pause: (on: boolean) => {
       paused = on;
     },
+    advance,
     pauseOn: (what: string | null) => {
       pauseOn = what;
     },

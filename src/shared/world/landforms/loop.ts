@@ -110,9 +110,10 @@ export const loopFeaturesKind: LandformKind = {
     const rng = new Rng(mixSeed(ctx.seed, 0x1009));
     const dirs = Array.from({ length: loop.n }, (_, i) => loop.knot(i));
     const kappa = smoothSeries(curvatures(dirs, loop.R), 8, true);
-    const features = planFeatures(rng, Array.from(loop.s), loop.length, kappa, Array.from(loop.levels), ctx.junctions);
+    const junctions = ctx.junctions.filter((j) => j.on === loop);
+    const features = planFeatures(rng, Array.from(loop.s), loop.length, kappa, Array.from(loop.levels), junctions);
     loop.setFeatures(features);
-    ctx.notes.push(`loop: ${features.length} features, ${ctx.junctions.length} junctions`);
+    ctx.notes.push(`loop: ${features.length} features, ${junctions.length} junctions`);
   },
 };
 
@@ -197,6 +198,10 @@ function planRoute(ctx: PlanContext): Vec3[] {
   const cost = new Float64Array(M * K);
   const level = new Float64Array(M * K);
   const clear = LOOP.halfWidth + 5;
+  // A cheap first look (a dot product) before the exact arc: only houses and villages that might be near enough get
+  // it, with a 1 mm margin so the answer is the arc's own (an arc for every house at every node was a third of the plan).
+  const houseCos = w.houses.map((h) => Math.cos(Math.min(Math.PI, (h.clear + clear + 1e-3) / R)));
+  const villageCos = w.villages.map((v) => Math.cos(Math.min(Math.PI, (v.radius + 20 + 1e-3) / R)));
   for (let m = 0; m < M; m++) {
     for (let k = 0; k < K; k++) {
       const d = at(m, k);
@@ -204,13 +209,17 @@ function planRoute(ctx: PlanContext): Vec3[] {
       level[m * K + k] = g;
       let c = 0.03 * Math.abs(k - mid);
       if (g < floor) c += 10;
-      for (const h of w.houses) {
+      for (let hi = 0; hi < w.houses.length; hi++) {
+        const h = w.houses[hi];
+        if (dot(h.dir, d) < houseCos[hi]) continue;
         if (arcMetres(h.dir, d, R) < h.clear + clear) {
           c += 1000;
           break;
         }
       }
-      for (const v of w.villages) {
+      for (let vi = 0; vi < w.villages.length; vi++) {
+        const v = w.villages[vi];
+        if (dot(v.dir, d) < villageCos[vi]) continue;
         const dist = arcMetres(v.dir, d, R);
         if (dist > v.radius + 3 && dist < v.radius + 20) c -= 1.2;
       }

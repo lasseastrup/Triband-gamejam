@@ -28,9 +28,28 @@ export const EDGE = {
   /** Coarse terrain under poured ground: this far under it near an edge, `sinkDeep` farther in. */
   sink: 0.1,
   sinkDeep: 0.4,
-  /** Within this many metres of a poured edge (inside) the coarse ground uses `sink`. */
-  sinkBand: 1.4,
+  /**
+   * Within this many metres of a poured edge (inside) the coarse ground uses `sink`: a coarse triangle (up to 3.6 m)
+   * reaching out past the edge from a vertex sunk deep came up under the feather's end and left it standing as a step
+   * (3 cm past a lane's end at 1.4 m). Curved concrete sinks more where it is curved (`Ribbon`'s featureDip).
+   */
+  sinkBand: 3.6,
 };
+
+/**
+ * Metres past the shoulder over which the ground beside an edge eases from the concrete's own slope (a banked turn's
+ * cross slope, carried on through the feather and the shoulder) to level: a 15° bank turned level within one coarse
+ * triangle would be the crease the feather no longer makes; over 4 m each 2.5 m coarse triangle turns under 10°.
+ */
+export const SLOPE_EASE = 4;
+
+/** How high the ground beside an edge stands over the edge's level at `x` metres out, carrying on its `slope`. */
+export function carried(slope: number, x: number): number {
+  const a = EDGE.shoulder;
+  if (x <= a) return slope * Math.max(0, x);
+  if (x >= a + SLOPE_EASE) return slope * (a + SLOPE_EASE / 2);
+  return slope * (x - ((x - a) * (x - a)) / (2 * SLOPE_EASE));
+}
 
 /** What paints a vertex of a poured mesh (the client turns these and the district into colours). */
 export const PAINT = {
@@ -93,6 +112,19 @@ export interface EdgeHit {
   surface: number;
   /** Inside: how far under the surface the coarse ground goes (EDGE.sink or sinkDeep, or more under curves). */
   sink: number;
+  /**
+   * Outside: the rise per metre of the poured surface going on out over the edge (a banked turn's cross slope, a
+   * lane's grade past its end; 0 for level edges). The ground beside it carries it on before easing off, so the
+   * board feels no crease at the edge. Every landform's edge() sets it; missing reads as 0.
+   */
+  slope?: number;
+  /**
+   * Outside: how far under the edge's level (less `grassDrop`) the ground beside it lies, where the concrete beside
+   * dips within a coarse triangle's reach (a bank's end taper): ground at the edge's own level there made a coarse
+   * chord stand over the concrete. Never more than the feather drops, so the feather's end never stands over the
+   * ground. Every landform's edge() sets it; missing reads as 0.
+   */
+  dip?: number;
 }
 
 export interface Landform {
@@ -115,8 +147,11 @@ export interface Landform {
    * is a hint from the spatial index (knot range of a line-like landform); others ignore it.
    */
   surface(dir: Vec3, lo?: number, hi?: number): number;
-  /** Fills `out` for `dir` and returns true, or false when `dir` is beyond what it grades. */
-  edge(dir: Vec3, out: EdgeHit): boolean;
+  /**
+   * Fills `out` for `dir` and returns true, or false when `dir` is beyond what it grades. `lo`..`hi` is a knot hint
+   * as for `surface` (lo > hi wraps round a closed ribbon's start); others ignore it.
+   */
+  edge(dir: Vec3, out: EdgeHit, lo?: number, hi?: number): boolean;
   /**
    * Calls `visit` with points (unit directions) no more than `step` metres apart covering the poured footprint and
    * its feather, with the knot index nearest each (or -1): the spatial index is built from these.
@@ -132,6 +167,11 @@ export interface Landform {
    * line: a plaza's corners and sides, round a bowl's deck. Empty for lines.
    */
   readonly rim: readonly Vec3[];
+  /**
+   * What was planned, as numbers in metres (directions times the planet's radius) for the world's fingerprint
+   * (fingerprint.ts rounds them to the millimetre): the same plan gives the same list on every machine.
+   */
+  signature(): number[];
 }
 
 /** A district: a village (or a field) with its colour; the Loop links to each. */
@@ -170,9 +210,22 @@ export interface PlanContext {
   readonly notes: string[];
   /** The Loop, once planned (links join it). */
   loop: import('./ribbon').Ribbon | null;
-  /** Where links leave the Loop (its features keep clear of these). */
-  readonly junctions: { s: number; side: 1 | -1; halfWidth: number }[];
+  /**
+   * Where a ribbon is joined from its side (a link or lane leaving it): the ribbon `on`, the junction's middle as its
+   * arc length, the side, and half the stretch along it the joining ribbon's mouth covers (metres). The Loop's
+   * features are planned clear of its junctions; every other ribbon's curbs, banks and kickers are cut at them once
+   * planning is done (a lane leaving another across its curb climbed the curb and ran into its rail).
+   */
+  readonly junctions: Junction[];
   nextId(): number;
+}
+
+/** See `PlanContext.junctions`. */
+export interface Junction {
+  on: Landform;
+  s: number;
+  side: 1 | -1;
+  halfWidth: number;
 }
 
 /** A place a link runs to: a point on its edge, the way out of it, and the level there. */

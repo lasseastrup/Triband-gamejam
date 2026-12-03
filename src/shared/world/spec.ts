@@ -19,6 +19,11 @@ export interface WorldSpec {
   label: string;
   /** Planet radius in metres: a typical tree is 4.5 m tall. */
   radius: number;
+  /**
+   * Terraformed (the Loop, plazas, bowls, links and lanes poured, the sea drained a little more): the GameWorld built
+   * from this spec is poured exactly when this says so, so one spec can never be built two ways.
+   */
+  terraform: boolean;
 }
 
 /** Height of a typical tree in metres; it sets the planet's scale. */
@@ -102,5 +107,6 @@ export function worldSpec(seed: number, attempt = 0, terraform = TERRAFORM): Wor
     params,
     label: `${env.label} pocket world · ${size.label}`,
     radius: TREE_METRES / propScale(params.size),
+    terraform,
   };
 }

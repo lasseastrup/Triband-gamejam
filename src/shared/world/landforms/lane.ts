@@ -12,7 +12,7 @@
  */
 import { Rng, mixSeed } from '../../../core/rng';
 import { cross, dot, moveAlong, normalize, tangentToward, type Vec3 } from '../../math';
-import { resample, Ribbon, type RibbonFeature } from './ribbon';
+import { mouth, resample, Ribbon, type RibbonFeature } from './ribbon';
 import { clearOfHouses, pouredDistance } from './sites';
 import { EDGE, type EdgeHit, type Landform, type LandformKind, type PlanContext } from './types';
 
@@ -228,9 +228,10 @@ function planLane(ctx: PlanContext, target: Sample, via: Sample, rng: Rng, why: 
     bank: LANE.bank,
     joinStart: from,
   });
-  if (from === ctx.loop) {
-    const p = ctx.loop.project(dirs[0], -1, -1, 10);
-    if (p) ctx.junctions.push({ s: p.s, side: p.t >= 0 ? 1 : -1, halfWidth: LANE.halfWidth });
+  if (from instanceof Ribbon) {
+    const p = from.project(dirs[0], -1, -1, 10);
+    const j = p && mouth(from, lane, p.t >= 0 ? 1 : -1);
+    if (j) ctx.junctions.push(j);
   }
   return lane;
 }

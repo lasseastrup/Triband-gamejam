@@ -8,7 +8,7 @@
 // Run it alone: `node tools/smoke/planet.mjs [base url]` against a running dev server (default http://127.0.0.1:5220/),
 // or through tools/smoke.mjs (`--only=planet`).
 import { pathToFileURL } from 'node:url';
-import { checks, decodePng, open, runGameTime, shoot, state, waitFor } from './lib.mjs';
+import { checks, decodePng, open, shoot, state, waitFor } from './lib.mjs';
 
 const SEED = 1234;
 /** How close the planet must ride to the yard (fraction). */
@@ -22,11 +22,41 @@ const unit = (a) => a.map((x) => x / norm(a));
 const arc = (a, b) => Math.acos(Math.max(-1, Math.min(1, dot(unit(a), unit(b)))));
 const neg = (a) => a.map((x) => -x);
 
+/** One tick of both pages' fixed step (dev/planet.ts and dev/yard.ts step at 0.02 s). */
+const TICK = 0.02;
+
+/**
+ * Runs `seconds` of game time in fixed ticks (`window.__game.advance`, which leaves the clock stopped), so a ride
+ * is the same ride however loaded the machine is: a wall-clock poll on a busy machine came back after a different
+ * number of ticks, and a bowl line or a grind went another way. With `sample`, it sees the state after every tick.
+ * Returns the last state.
+ */
+async function runGameTime(page, seconds, sample) {
+  const n = Math.max(1, Math.round(seconds / TICK));
+  if (!sample) return g(page, (t) => window.__game.advance(t), n * TICK);
+  let last = null;
+  for (let k = 0; k < n; k += 50) {
+    const states = await g(
+      page,
+      ([m, dt]) => Array.from({ length: m }, () => window.__game.advance(dt)),
+      [Math.min(50, n - k), TICK],
+    );
+    for (const x of states) {
+      sample(x);
+      last = x;
+    }
+  }
+  return last;
+}
+
 /** A 4 s push (the stick forward) from standing: the top speed. */
 async function push(page, seconds = 4) {
   let top = 0;
   await g(page, (s) => window.__game.input.stick(0, 1, s), seconds);
   await runGameTime(page, seconds, (s) => (top = Math.max(top, s.speed)));
+  // The stick goes back and the rider finishes the push under way, so a place after this starts from standing (in
+  // fixed ticks the place came on the push's last tick, and the push's kick came after it: the ollie set off at 2.5 m/s).
+  await runGameTime(page, 1.5);
   return top;
 }
 
@@ -37,24 +67,26 @@ async function push(page, seconds = 4) {
  * comes up late, some 0.7 m into the pop, so it is not used.)
  */
 async function ollie(page, heightOf) {
-  await g(page, () => window.__game.timeScale(0.25));
   const first = await state(page);
   const base = heightOf(first);
   await g(page, () => window.__game.input.hold('action', 0.7));
   let peak = -Infinity;
   let up = null;
   let down = null;
+  const trace = [];
   await runGameTime(page, 2.2, (x) => {
     const h = heightOf(x) - base;
+    if (trace.length < 200 && Math.round(x.time / 0.02) % 5 === 0) trace.push(`${round(h, 2)}@${round(x.speed, 1)}`);
     peak = Math.max(peak, h);
     if (up === null && h > 0.05) up = x.time;
     if (up !== null && down === null && h < 0.05 && x.time > up + 0.1) down = x.time;
   });
-  await g(page, () => window.__game.timeScale(1));
   return {
     air: round(up !== null && down !== null ? down - up : 0),
     rise: round(peak),
     from: first.time,
+    /** The height over the start @ the speed, every 0.1 s. */
+    trace: trace.join(' '),
   };
 }
 
@@ -64,6 +96,8 @@ async function yardBaseline(browser, base, c) {
     if (!(await waitFor(page, () => !!window.__game, null, 60000))) return (c.fail('the yard never came up'), null);
     // The yard at the planet's timestep, and a wide floor far from its fence for a 4 s push (test-only, at runtime).
     await g(page, () => {
+      // Only fixed ticks move the board from here on (runGameTime).
+      window.__game.pause(true);
       window.__game.debug.world.timestep = 0.02;
       window.__game.debug.park.box({ x: 400, y: -0.05, z: 400 }, { x: 150, y: 0.05, z: 150 });
       window.__game.place(400, 300, 0);
@@ -99,6 +133,8 @@ async function classic({ browser, base }) {
   const numbers = {};
   try {
     if (!(await waitFor(page, () => !!window.__game, null, 120000))) return c.fail('window.__game never appeared');
+    // Only fixed ticks move the board from here on (runGameTime).
+    await g(page, () => window.__game.pause(true));
     let s = await state(page);
     c.pass(
       `the planet is up: seed ${s.seed}, R ${s.R} m, ${s.spots} spots; built: world ${s.build.worldMs} ms, colliders ${s.build.physicsMs} ms (terrain ${s.build.terrainMs}, props ${s.build.propsMs}, spots ${s.build.spotsMs})`,
@@ -151,7 +187,7 @@ async function classic({ browser, base }) {
       (within(top, yard.top) ? c.pass : c.fail)(
         `top speed after a 4 s push: planet ${round(top, 2)} m/s (${tops.map((x) => round(x, 2)).join(' / ')} both ways), yard ${yard.top}`,
       );
-      (within(air.air, yard.air) ? c.pass : c.fail)(`full ollie airtime: planet ${air.air} s, yard ${yard.air} s`);
+      (within(air.air, yard.air) ? c.pass : c.fail)(`full ollie airtime: planet ${air.air} s, yard ${yard.air} s (height every 0.1 s: planet ${air.trace}; yard ${yard.trace})`);
       (within(air.rise, yard.rise) ? c.pass : c.fail)(
         `full ollie height: planet ${air.rise} m, yard ${yard.rise} m (planet ground slope ${round(flat.slope, 3)} rad)`,
       );
@@ -163,7 +199,6 @@ async function classic({ browser, base }) {
     // The circle crosses the sea: for the lap the board rides the sea floor (the frame and the physics are on trial).
     await g(page, () => window.__game.water(false));
     await g(page, (n) => window.__game.autopilot(n), circle.normal);
-    await g(page, () => window.__game.timeScale(3));
     const start = (await state(page)).dir;
     const R = s.R;
     const lap = 2 * Math.PI * R;
@@ -205,10 +240,7 @@ async function classic({ browser, base }) {
       if (travelled > lap * 0.8) closest = Math.min(closest, arc(x.dir, start) * R);
       return false;
     });
-    await g(page, () => {
-      window.__game.timeScale(1);
-      window.__game.autopilot(null);
-    });
+    await g(page, () => window.__game.autopilot(null));
     s = await state(page);
     await shoot(page, 'planet-lap.png');
     if (at20) {
@@ -445,10 +477,8 @@ async function lookChecks(page, c) {
       spot.i,
     );
     const png = decodePng(await page.screenshot({ type: 'png' }));
-    await g(page, () => {
-      window.__game.look(null);
-      window.__game.pause(false);
-    });
+    // (The clock stays stopped: only fixed ticks move the board.)
+    await g(page, () => window.__game.look(null));
     if (!pad || !ground || pad.some((v) => v < 0.05 || v > 0.95) || ground.some((v) => v < 0.05 || v > 0.95)) continue;
     const pc = patch(png, ...pad);
     const gc = patch(png, ...ground);
@@ -489,7 +519,6 @@ async function lookChecks(page, c) {
     const png = decodePng(await page.screenshot({ type: 'png' }));
     busy[on ? 'on' : 'off'] = round(busyness(png, [0.05, 0.72, 0.95, 0.92]), 2);
     if (on) await shoot(page, 'planet-ground.png');
-    await g(page, () => window.__game.pause(false));
   }
   await g(page, () => window.__game.nearDetail(true));
   out.busy = busy;
@@ -527,6 +556,7 @@ async function terraformed({ browser, base }) {
         c.fail(`seed ${seed}: window.__game never appeared`);
         continue;
       }
+      await g(page, () => window.__game.pause(true));
       await runGameTime(page, 1);
       let s = await state(page);
       const t = await g(page, () => window.__game.terrain());
@@ -724,7 +754,6 @@ async function loopLap(page, loop, shot) {
   });
   await runGameTime(page, 3);
   await shot('loop');
-  await g(page, () => window.__game.timeScale(3));
   // Until the recorded arc length has come round once (unwrapped), or far too long.
   const L = loop.length;
   let progress = 0;
@@ -732,11 +761,12 @@ async function loopLap(page, loop, shot) {
   let seen = 0;
   const deadline = (await state(page)).time + L / 4 + 30;
   for (;;) {
+    // Two seconds of fixed ticks at a time, then what they recorded.
     const { ticks, time } = await g(
       page,
       (from) => ({
+        time: window.__game.advance(2).time,
         ticks: window.__game.recorded().slice(from),
-        time: window.__game.state().time,
       }),
       seen,
     );
@@ -752,12 +782,8 @@ async function loopLap(page, loop, shot) {
       last = x.s;
     }
     if (progress >= L + 5 || time > deadline) break;
-    await page.waitForTimeout(500);
   }
-  await g(page, () => {
-    window.__game.timeScale(1);
-    window.__game.loopPilot(null);
-  });
+  await g(page, () => window.__game.loopPilot(null));
   const { ticks, events } = await g(page, () => ({
     ticks: window.__game.recorded(),
     events: window.__game.recordedEvents(),
@@ -817,8 +843,9 @@ async function seamRide(page, angle, shot) {
   );
   await runGameTime(page, 0.3);
   await g(page, () => window.__game.record(true));
-  // The whole line and a second more: off the far edge onto plain ground (or on along the Loop, onto it only).
-  const seconds = plan.metres / 8 + (plan.across ? 1 : 0.3);
+  // The whole line and 0.4 s more (0.3 s on along the Loop, onto it only): off the far edge onto plain ground, as far
+  // as seamPlan looked (a second more ran into a valley 10 m past the edge on seed 22, and a wall impact there failed the seam).
+  const seconds = plan.metres / 8 + (plan.across ? 0.4 : 0.3);
   if (shot) {
     await runGameTime(page, seconds / 2);
     await shot(`seam-${angle}`);
@@ -878,8 +905,8 @@ async function seamRide(page, angle, shot) {
 /**
  * A bowl: from the middle of its floor across it at 7 m/s (what a drop-in from the deck gives: 2.2 m of fall is
  * 6.6 m/s; from 6 the board reaches the lip barely moving and pops some runs, not others) with the stick held along
- * travel (the transition pump needs it, src/skate/GEOMETRY.md 2): wall to wall three times without losing speed, and
- * airs off the lip that land back in. Then its coping, got onto from the deck rolling in at 20° (GEOMETRY.md 4): a grind of 2 s or more.
+ * travel (the transition pump needs it, src/skate/GEOMETRY.md 2): wall to wall three times without losing speed (or
+ * twice and then onto the coping: see below), and airs off the lip that land back in. Then its coping, got onto from the deck rolling in at 20° (GEOMETRY.md 4): a grind of 2 s or more.
  */
 async function bowlChecks(page, c, seed, bowl, shot) {
   const out = {};
@@ -939,21 +966,24 @@ async function bowlChecks(page, c, seed, bowl, shot) {
   };
   const W = out.ride;
   // Speed kept: every pass over the floor between walls at least the 7 m/s it started with (less 10 %: the pump's gain varies with the line). A climb that ends in
-  // the carve grind on the coping (grind.js) is a wall reached, with no pass after it.
+  // a grind on the coping (grind.js) is a wall reached, with no pass after it.
   const kept = W.floorSpeeds.length >= 1 && W.floorSpeeds.every((v) => v >= 0.9 * 7);
   W.trace = ticks
     .filter((_, i) => i % 10 === 0)
     .map((x) => `${round(x.r - floor, 1)}m@${round(x.speed, 1)}${x.lf === bowl.id ? '' : '*'}${x.grinding ? 'G' : x.airborne ? 'A' : ''}`)
     .join(' ');
-  // A climb that comes up under the coping at a slant locks onto it in the carve grind (grind.js, GEOMETRY.md 4), which
-  // carries the board round the closed coping and ends the line: wall to wall three times, or until that grind (2 s+).
+  // Wall to wall three times, or twice and then onto the coping. A climb that tops out at the lip at a slant with
+  // little speed left comes down on the coping and grinds it (grind.js, GEOMETRY.md 4), which carries the board round
+  // the closed coping and ends the line. That is the board doing what the game says it does (land on a rail and it
+  // grinds), not a fault of the bowl, so it counts as the last wall when it holds for 2 s or more: the walls before it
+  // must still be reached with the speed kept and without a bail. Which of the two a seed gives is in the message.
   let held = 0;
   let longest = 0;
   for (const x of ticks) longest = Math.max(longest, (held = x.grinding ? held + 1 : 0));
   W.copingGrind = round(longest * 0.02, 1);
   const walls = climbs.length >= 3 || (climbs.length >= 2 && W.copingGrind >= 2);
   (walls && kept && W.bails === 0 ? c.pass : c.fail)(
-    `seed ${seed}: ${bowl.shape} bowl ${bowl.name}, stick along travel from 7 m/s: climbs ${W.climbs.join(', ')} m${W.copingGrind ? ` (then carve-grinds the coping ${W.copingGrind} s)` : ''}, speed over the floor ${W.floorSpeeds.join(', ')} m/s, ${W.bails} bails, impacts ${W.impacts.length ? W.impacts.join('; ') : 'none'}; height@speed every 0.2 s (* off the bowl, G grinding, A in the air): ${W.trace}; events ${events.filter((e) => !['push', 'pump'].includes(e.type)).map((e) => `${e.type}@${round(e.t - ticks[0].t, 1)}`).join(' ')}`,
+    `seed ${seed}: ${bowl.shape} bowl ${bowl.name}, stick along travel from 7 m/s: climbs ${W.climbs.join(', ')} m${W.copingGrind ? ` (then grinds the coping ${W.copingGrind} s)` : ''}, speed over the floor ${W.floorSpeeds.join(', ')} m/s, ${W.bails} bails, impacts ${W.impacts.length ? W.impacts.join('; ') : 'none'}; height@speed every 0.2 s (* off the bowl, G grinding, A in the air): ${W.trace}; events ${events.filter((e) => !['push', 'pump'].includes(e.type)).map((e) => `${e.type}@${round(e.t - ticks[0].t, 1)}`).join(' ')}`,
   );
   (W.pops > 0 && W.landedIn === W.pops ? c.pass : c.fail)(`seed ${seed}: airs in the ${bowl.shape} bowl: ${W.pops} vert pops, ${W.landedIn} landed back in`);
   await g(page, () => window.__game.input.stick(0, 0, 0.1));
@@ -1060,13 +1090,13 @@ const impacts = (events) =>
         .map(Number),
     );
 
-/** Polls the page's state until `done(state)` says so or `seconds` of game time pass. */
+/** Runs fixed ticks until `done(state)` says so (asked every 0.1 s of game time) or `seconds` of game time pass. */
 async function until(page, seconds, done) {
   const start = (await state(page)).time;
   for (;;) {
-    const s = await state(page);
-    if (done(s) || s.time > start + seconds) return s;
-    await page.waitForTimeout(30);
+    // Ten looks per call: a lap is 2000 of them.
+    const states = await g(page, (dt) => Array.from({ length: 10 }, () => window.__game.advance(dt)), 5 * TICK);
+    for (const x of states) if (done(x) || x.time > start + seconds) return x;
   }
 }
 

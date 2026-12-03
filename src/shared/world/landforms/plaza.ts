@@ -54,6 +54,13 @@ export class Plaza implements Landform {
   readonly plane: TangentPlane;
   private readonly pieces: Piece[] = [];
   private readonly loc: [number, number] = [0, 0];
+  /** Scratch for the edge point under a feather (surface and edge run for every ground query near it). */
+  private readonly ed: Vec3 = [0, 0, 0];
+
+  signature(): number[] {
+    const P = this.plane;
+    return [...scale(P.up, P.R), ...scale(P.forward, P.R), this.hw, this.hl, this.level, this.spots.length];
+  }
 
   constructor(
     readonly id: number,
@@ -119,7 +126,8 @@ export class Plaza implements Landform {
   surface(dir: Vec3): number {
     const l = this.plane.toLocal(dir, this.loc);
     if (!l) return NaN;
-    const [x, z] = l;
+    const x = l[0];
+    const z = l[1];
     const ax = Math.abs(x) - this.hw;
     const az = Math.abs(z) - this.hl;
     const out = Math.max(ax, az);
@@ -128,20 +136,23 @@ export class Plaza implements Landform {
     if (out <= 0) return this.top(dir, x, z);
     const ex = clamp(x, -this.hw, this.hw);
     const ez = clamp(z, -this.hl, this.hl);
-    return this.top(this.plane.toDir(ex, ez), ex, ez) - EDGE.featherDrop * Math.min(1, out / EDGE.featherWidth);
+    return this.top(this.plane.toDir(ex, ez, this.ed), ex, ez) - EDGE.featherDrop * Math.min(1, out / EDGE.featherWidth);
   }
 
   edge(dir: Vec3, out: EdgeHit): boolean {
     const l = this.plane.toLocal(dir, this.loc);
     if (!l) return false;
-    const [x, z] = l;
+    const x = l[0];
+    const z = l[1];
     const ax = Math.abs(x) - this.hw;
     const az = Math.abs(z) - this.hl;
     out.d = ax > 0 || az > 0 ? Math.hypot(Math.max(0, ax), Math.max(0, az)) : Math.max(ax, az);
+    out.slope = 0;
+    out.dip = 0;
     if (out.d > EDGE.shoulder + this.shapeWidth + 25) return false;
     const ex = clamp(x, -this.hw, this.hw);
     const ez = clamp(z, -this.hl, this.hl);
-    out.r = this.top(this.plane.toDir(ex, ez), ex, ez);
+    out.r = this.top(this.plane.toDir(ex, ez, this.ed), ex, ez);
     if (out.d < 0) {
       out.surface = this.top(dir, x, z);
       out.sink = -out.d < EDGE.sinkBand ? EDGE.sink : EDGE.sinkDeep;
@@ -164,8 +175,15 @@ export class Plaza implements Landform {
   }
 
   mesh(): LandformMesh {
-    const xs = gridLine(this.hw);
-    const zs = gridLine(this.hl);
+    // Where the ground under a piece blends back to the plaza's level (a tangent plane up to 0.4 m over it, eased over
+    // PLAZA.blend), lines every 12.5 cm: the 0.75 m grid cut that bend 10 cm under the function, a 25 cm one 3 cm.
+    const bands = (c: number, h: number) => {
+      const out: number[] = [];
+      for (const sg of [-1, 1]) for (let k = 0; k <= PLAZA.blend / 0.125; k++) out.push(c + sg * (h + 0.5 + k * 0.125));
+      return out;
+    };
+    const xs = gridLine(this.hw, this.pieces.flatMap((p) => bands(p.x, p.hx)));
+    const zs = gridLine(this.hl, this.pieces.flatMap((p) => bands(p.z, p.hz)));
     const X = xs.length;
     const Z = zs.length;
     const positions = new Float32Array(X * Z * 3);
@@ -180,7 +198,7 @@ export class Plaza implements Landform {
         paint[v] = this.paintAt(xs[i], zs[j]);
       }
     }
-    return { positions, paint, district, parts: [{ tag: { name: `plaza ${this.id}`, transition: null, topRadius: null }, indices: gridIndices(X, Z) }] };
+    return { positions, paint, district, parts: [{ tag: { name: `plaza ${this.id}`, transition: null, topRadius: null }, indices: gridIndices(X, Z, (i, j) => (i === 0 && j === 0) || (i === X - 2 && j === Z - 2)) }] };
   }
 
   private paintAt(x: number, z: number): Paint {
@@ -194,23 +212,39 @@ export class Plaza implements Landform {
 }
 
 /** Grid coordinates from -h - feather to h + feather: the edge, the painted line and the feather get their own. */
-function gridLine(h: number): number[] {
+function gridLine(h: number, extra: readonly number[] = []): number[] {
   const set = new Set<number>();
   const add = (v: number) => set.add(Math.round(v * 1000) / 1000);
+  for (const v of extra) if (Math.abs(v) < h) add(v);
   for (const sg of [-1, 1]) for (const v of [h + EDGE.featherWidth, h, h - LINES.out, h - LINES.in]) add(sg * v);
   for (let v = -h + PLAZA.step; v < h - LINES.in - 0.2; v += PLAZA.step) add(v);
   const out = [...set].sort((a, b) => a - b);
   return out.filter((v, i) => i === 0 || v - out[i - 1] > 0.02);
 }
 
-/** Triangles of an X by Z grid (row-major, rows along z), facing up. */
-export function gridIndices(X: number, Z: number): Uint32Array {
+/**
+ * Triangles of an X by Z grid (row-major, rows along z), facing up. Cells `flip` says split along the other diagonal:
+ * a plaza's feather corners, whose square feather (the edge's height less the drop times the larger of the two
+ * distances out) is two planes meeting on the diagonal out from the concrete's corner, held exactly only when the
+ * triangles split there (the other diagonal folded it 7.8 cm under the function). Its default diagonal already runs
+ * that way in two corners and not in the other two.
+ */
+export function gridIndices(X: number, Z: number, flip: (i: number, j: number) => boolean = () => false): Uint32Array {
   const idx = new Uint32Array((X - 1) * (Z - 1) * 6);
   let k = 0;
   for (let j = 0; j < Z - 1; j++) {
     for (let i = 0; i < X - 1; i++) {
       const a = j * X + i;
       const b = a + X;
+      if (flip(i, j)) {
+        idx[k++] = a;
+        idx[k++] = b + 1;
+        idx[k++] = a + 1;
+        idx[k++] = a;
+        idx[k++] = b;
+        idx[k++] = b + 1;
+        continue;
+      }
       idx[k++] = a;
       idx[k++] = b;
       idx[k++] = a + 1;

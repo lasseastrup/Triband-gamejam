@@ -153,8 +153,12 @@ and the room build the same one, because a rail has to be in the same place on e
   `groundRadius` answers the top poured surface where there is one (found through a cube-map index, `field.ts`),
   otherwise the coarse terrain, which is graded under and around the concrete. Renderer and colliders are built from
   the same functions (`world/landformMeshes.ts`), and tags on the surfaces give the board its transitions. Props on
-  concrete are cleared, spawn points stand on the Loop facing along it, and `levelDesign()` measures coverage,
-  reach, overlaps and wet concrete. `dev/planet.html?terraform=1` shows it.
+  concrete are cleared, spawn points stand on the Loop facing along it (`world.spawnHeading`), and `levelDesign()`
+  measures coverage, reach, overlaps and wet concrete. `dev/planet.html?terraform=1` shows it. A world is poured
+  exactly when its spec says so (`WorldSpec.terraform`), and `world.fingerprint` hashes what was planned to the
+  millimetre, so two machines can tell whether they built the same planet. Planning must come out the same on a
+  phone and on the server, whose maths differ in the last bit: no choice in it may rest on a float landing exactly
+  on a boundary (`plan.test.ts` nudges every Math call and requires the same plan).
 - **Lots** (`shared/world/lots.ts`) are the plots buildings stand on: level rectangles designed flat and bent onto
   the planet by `lotPoint`, so floors are shells of one radius and walls stand along radii. The world does not lay
   any out yet: `src/buildings` builds what stands on them, and `dev/buildings.html` invents provisional ones.

@@ -11,7 +11,7 @@ import { placeProps, sampleSurface, type PropPlacement, type PropSet, type Surfa
 import { arcMetres, cross, dot, normalize, scale, sub, tangentToward, type Vec3 } from '../math';
 import { anyTangent } from '../frame';
 import { MAX_PROPS, TERRAFORM, TERRAIN_FREQUENCY } from './constants';
-import { LandformField, planLandforms, type District, type Landform, type PlanWorld, type Ribbon } from './landforms';
+import { Fingerprint, LandformField, planLandforms, type District, type Landform, type PlanWorld, type Ribbon } from './landforms';
 import { worldSpec, type WorldSpec } from './spec';
 import { layoutSpots, SPOT_SHAPES, SPOT_SKIRT, type Spot } from './spots';
 
@@ -64,10 +64,43 @@ export interface Shore {
   heading: Vec3;
 }
 
-/** Options for building a world; the defaults are the game's. */
+/** Options for `buildGameWorld`; the defaults are the game's. */
 export interface WorldOptions {
-  /** Pour the landforms (the Loop, plazas, bowls, links); default: the TERRAFORM switch. */
+  /** Pour the landforms (the spec's `terraform`); default: the TERRAFORM switch. */
   terraform?: boolean;
+}
+
+/** A spec's untouched terrain and its landmass: what `buildGameWorld` judges an attempt by, before anything is poured. */
+interface Untouched {
+  terrain: TerrainResult;
+  dirs: Float32Array;
+  neighbors: Int32Array;
+  land: ReturnType<typeof findLand>;
+}
+
+/**
+ * Untouched terrain `buildGameWorld` already built for a spec while judging it, handed to that spec's GameWorld so the
+ * kept attempt does not generate it twice. Keyed by the spec object, so nothing else can reach it.
+ */
+const UNTOUCHED = new WeakMap<WorldSpec, Untouched>();
+
+function untouched(spec: WorldSpec): Untouched {
+  const terrain = generateTerrain(shapeParamsOf(spec.params, TERRAIN_FREQUENCY));
+  const mesh = terrain.mesh;
+  if (!mesh.indices) throw new Error('GameWorld needs an indexed terrain mesh (lowPoly is off for Pocket worlds)');
+  const V = mesh.positions.length / 3;
+  const dirs = new Float32Array(V * 3);
+  for (let v = 0; v < V; v++) {
+    const x = mesh.positions[v * 3];
+    const y = mesh.positions[v * 3 + 1];
+    const z = mesh.positions[v * 3 + 2];
+    const l = Math.hypot(x, y, z);
+    dirs[v * 3] = x / l;
+    dirs[v * 3 + 1] = y / l;
+    dirs[v * 3 + 2] = z / l;
+  }
+  const neighbors = buildNeighbors(V, mesh.indices);
+  return { terrain, dirs, neighbors, land: findLand(mesh.data, neighbors, spec.params.seaLevel) };
 }
 
 /** Props that stand back from poured ground (metres from its edge): a trunk next to concrete is a slam. */
@@ -127,32 +160,25 @@ export class GameWorld {
   private pouredHit = false;
   private readonly cellVertex: Int32Array;
   private readonly hit: SurfaceHit = { radius: 0, height: 0, nx: 0, ny: 1, nz: 0 };
+  private fingerprintValue: number | null = null;
 
-  constructor(spec: WorldSpec, options: WorldOptions = {}) {
+  /** Builds the world a spec describes: poured exactly when `spec.terraform` says so. */
+  constructor(spec: WorldSpec) {
     const t0 = performance.now();
     this.spec = spec;
     this.radius = spec.radius;
     this.seaLevel = spec.params.seaLevel;
-    this.terrain = generateTerrain(shapeParamsOf(spec.params, TERRAIN_FREQUENCY));
+    const base = UNTOUCHED.get(spec) ?? untouched(spec);
+    UNTOUCHED.delete(spec);
+    this.terrain = base.terrain;
+    this.dirs = base.dirs;
+    this.neighbors = base.neighbors;
     this.props = placeProps(this.terrain.mesh, spec.params, MAX_PROPS);
     this.buildMs = performance.now() - t0;
 
     const mesh = this.terrain.mesh;
-    if (!mesh.indices) throw new Error('GameWorld needs an indexed terrain mesh (lowPoly is off for Pocket worlds)');
     const V = mesh.positions.length / 3;
-    this.dirs = new Float32Array(V * 3);
-    for (let v = 0; v < V; v++) {
-      const x = mesh.positions[v * 3];
-      const y = mesh.positions[v * 3 + 1];
-      const z = mesh.positions[v * 3 + 2];
-      const l = Math.hypot(x, y, z);
-      this.dirs[v * 3] = x / l;
-      this.dirs[v * 3 + 1] = y / l;
-      this.dirs[v * 3 + 2] = z / l;
-    }
-    this.neighbors = buildNeighbors(V, mesh.indices);
-
-    const land = this.findLand(mesh.data);
+    const land = base.land;
     this.mainland = land.mainland;
     this.landShare = land.landShare;
     this.mainlandShare = land.mainlandShare;
@@ -171,7 +197,7 @@ export class GameWorld {
     this.relief = relief;
     this.waterRadius = this.radius * (1 + this.seaLevel * relief);
 
-    if (options.terraform ?? TERRAFORM) {
+    if (spec.terraform) {
       const t1 = performance.now();
       const plan = planLandforms(this.planWorld(), spec.params.seed);
       this.landforms = plan.landforms;
@@ -268,7 +294,7 @@ export class GameWorld {
       }
       removeProps(set, gone);
     });
-    const land = this.findLand(data);
+    const land = findLand(data, this.neighbors, this.seaLevel);
     (this as { mainland: Uint8Array }).mainland = land.mainland;
     (this as { landShare: number }).landShare = land.landShare;
     (this as { mainlandShare: number }).mainlandShare = land.mainlandShare;
@@ -277,26 +303,6 @@ export class GameWorld {
     let shapedMain = 0;
     for (const v of land.mainVerts) shapedMain += shaped[v];
     return shapedMain / Math.max(1, land.mainVerts.length);
-  }
-
-  /** The main landmass, its share and its coast, from per-vertex heights. */
-  private findLand(data: Float32Array) {
-    const V = data.length / 4;
-    const { mainland, landCount, mainCount } = largestLandmass(V, this.neighbors, data, this.seaLevel);
-    const mainVerts: number[] = [];
-    const coast: number[] = [];
-    for (let v = 0; v < V; v++) {
-      if (!mainland[v]) continue;
-      mainVerts.push(v);
-      for (let k = 0; k < 6; k++) {
-        const n = this.neighbors[v * 6 + k];
-        if (n >= 0 && !mainland[n]) {
-          coast.push(v);
-          break;
-        }
-      }
-    }
-    return { mainland, landShare: landCount / V, mainlandShare: mainCount / V, mainVerts: Int32Array.from(mainVerts), coast: Int32Array.from(coast) };
   }
 
   /** Spawn points on the Loop's centre line about 12 m apart, clear of its features and junctions, heading along it. */
@@ -318,6 +324,42 @@ export class GameWorld {
       headings.push(anyTangent(loop.knot(0)));
     }
     return { points, headings };
+  }
+
+  /**
+   * A 32-bit hash of what this world planned, rounded to the millimetre (landforms/fingerprint.ts): the spec (seed,
+   * attempt, the switch, the radius), every landform (kind, name, district, knots, levels, cross slopes, features; a
+   * plaza's or bowl's centre, axes, size and level), every spot (kind, centre, heading) and every spawn point and
+   * heading. Two machines that built the same world agree on it; one that built anything else almost surely does not.
+   */
+  get fingerprint(): number {
+    if (this.fingerprintValue === null) {
+      const f = new Fingerprint().int(this.spec.seed).int(this.spec.attempt).int(this.spec.terraform ? 1 : 0).mm(this.radius);
+      f.landforms(this.landforms);
+      const R = this.radius;
+      f.int(this.spots.length);
+      for (const s of this.spots) f.text(s.kind).mms([s.dir[0] * R, s.dir[1] * R, s.dir[2] * R, ...s.heading]);
+      f.int(this.spawnPoints.length);
+      this.spawnPoints.forEach((p, i) => {
+        f.mms([p[0] * R, p[1] * R, p[2] * R]);
+        const h = this.spawnHeadings[i];
+        if (h) f.mms(h);
+      });
+      this.fingerprintValue = f.value;
+    }
+    return this.fingerprintValue;
+  }
+
+  /**
+   * The heading along the concrete for one of `spawnPoints` (the very array element, as `farthestSpawn` returns it, or
+   * the same direction): a unit tangent along the Loop there. Null on a world that is not poured, or for any other
+   * direction.
+   */
+  spawnHeading(dir: Vec3): Vec3 | null {
+    if (!this.spawnHeadings.length) return null;
+    let i = this.spawnPoints.indexOf(dir);
+    if (i < 0) i = this.spawnPoints.findIndex((p) => p[0] === dir[0] && p[1] === dir[1] && p[2] === dir[2]);
+    return i >= 0 ? this.spawnHeadings[i] : null;
   }
 
   /** Metres from a direction to the nearest poured edge (negative on poured ground; Infinity beyond `max` or when off). */
@@ -581,15 +623,43 @@ export class GameWorld {
   }
 }
 
-/** Builds the round's world from its seed, re-rolling (deterministically) while the main landmass is too poor. */
+/**
+ * Builds the round's world from its seed, re-rolling (deterministically) while the main landmass is too poor. Each
+ * attempt is judged on its untouched terrain; only the one kept is built in full and poured.
+ */
 export function buildGameWorld(seed: number, options: WorldOptions = {}): GameWorld {
-  let best: GameWorld | null = null;
+  const terraform = options.terraform ?? TERRAFORM;
+  let best: { spec: WorldSpec; base: Untouched } | null = null;
   for (let attempt = 0; attempt < LANDMASS.maxAttempts; attempt++) {
-    const w = new GameWorld(worldSpec(seed, attempt, options.terraform ?? TERRAFORM), options);
-    if (w.mainlandShare >= LANDMASS.minShare && w.mainlandShare >= LANDMASS.minOfLand * w.landShare) return w;
-    if (!best || w.mainlandShare > best.mainlandShare) best = w;
+    const spec = worldSpec(seed, attempt, terraform);
+    const base = untouched(spec);
+    const { mainlandShare, landShare } = base.land;
+    const ok = mainlandShare >= LANDMASS.minShare && mainlandShare >= LANDMASS.minOfLand * landShare;
+    if (ok || !best || mainlandShare > best.base.land.mainlandShare) best = { spec, base };
+    if (ok) break;
   }
-  return best!;
+  UNTOUCHED.set(best!.spec, best!.base);
+  return new GameWorld(best!.spec);
+}
+
+/** The main landmass, its share and its coast, from per-vertex heights. */
+function findLand(data: Float32Array, neighbors: Int32Array, seaLevel: number) {
+  const V = data.length / 4;
+  const { mainland, landCount, mainCount } = largestLandmass(V, neighbors, data, seaLevel);
+  const mainVerts: number[] = [];
+  const coast: number[] = [];
+  for (let v = 0; v < V; v++) {
+    if (!mainland[v]) continue;
+    mainVerts.push(v);
+    for (let k = 0; k < 6; k++) {
+      const n = neighbors[v * 6 + k];
+      if (n >= 0 && !mainland[n]) {
+        coast.push(v);
+        break;
+      }
+    }
+  }
+  return { mainland, landShare: landCount / V, mainlandShare: mainCount / V, mainVerts: Int32Array.from(mainVerts), coast: Int32Array.from(coast) };
 }
 
 function largestLandmass(V: number, nb: Int32Array, data: Float32Array, seaLevel: number) {

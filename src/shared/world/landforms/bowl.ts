@@ -31,10 +31,15 @@ export const BOWL = {
   deck: 3,
   shapeWidth: 4,
   bank: 0.36,
-  /** Coping: tube radius, centre under the deck, and how far over it the board rides. */
+  /**
+   * Coping: tube radius, centre under the deck, and how far over it the board rides. The tube lies back on the deck
+   * by its radius, its inner face over the lip: centred on the lip it overhung the 75° wall by 4.7 cm just under
+   * the deck, a ledge facing down for wheels coming up the wall.
+   */
   coping: { radius: 0.05, drop: 0.01, surfaceOffset: 0.08 },
-  /** Coarse ground under the bowl sinks this far under its surface. */
+  /** Coarse ground under the bowl sinks this far under its surface, and under the deck too except this near its edge. */
   sink: 0.6,
+  shallowBand: 1.4,
   /** Mesh: spacing round the outline, rings across the transition and over the floor. */
   step: 0.3,
   wallRings: 22,
@@ -62,6 +67,11 @@ export class Bowl implements Landform {
   private readonly rho: Float64Array;
   readonly maxRho: number;
   private readonly loc: [number, number] = [0, 0];
+
+  signature(): number[] {
+    const P = this.plane;
+    return [...scale(P.up, this.R), ...scale(P.forward, this.R), ['round', 'peanut', 'capsule'].indexOf(this.shape), this.level, this.maxRho];
+  }
 
   constructor(
     readonly id: number,
@@ -185,13 +195,15 @@ export class Bowl implements Landform {
     const dist = Math.hypot(x, z);
     const e = dist - this.lipAt(Math.atan2(x, z));
     out.d = e - BOWL.deck;
+    out.slope = 0;
+    out.dip = 0;
     if (out.d > EDGE.shoulder + this.shapeWidth + 25) return false;
     out.r = this.level;
     if (out.d < 0) {
       out.surface = e >= 0 ? this.level : this.at(x, z);
       // The coarse ground under the hole lies below the floor, and under the deck near the lip deep too: a coarse
       // triangle's straight chord across the concave wall would otherwise stand above it.
-      out.sink = e >= 0 ? (e < BOWL.deck - EDGE.sinkBand ? BOWL.sink : EDGE.sink) : out.surface - (this.level - BOWL_DEPTH - BOWL.sink);
+      out.sink = e >= 0 ? (e < BOWL.deck - BOWL.shallowBand ? BOWL.sink : EDGE.sink) : out.surface - (this.level - BOWL_DEPTH - BOWL.sink);
     }
     return true;
   }
@@ -247,9 +259,14 @@ export class Bowl implements Landform {
       const cz = Math.cos(phi);
       const rho = this.lipAt(phi);
       const ext = this.reachIn(phi) + 0.4;
+      const rt = this.transitionRadius(phi);
+      const lip = Math.asin(Math.min(1, this.reachIn(phi) / rt));
       for (let j = 0; j < inner; j++) {
         let dist: number;
-        if (j <= BOWL.wallRings) dist = rho - (ext * j) / BOWL.wallRings;
+        // The wall's rings evenly spaced in angle round the transition (then one on the floor 0.4 m past it): spaced
+        // evenly across, one step near the lip covered 0.6 m of the 75° wall and its chord stood 3.9 cm off it.
+        if (j < BOWL.wallRings) dist = rho - (this.reachIn(phi) - rt * Math.sin(lip * (1 - j / (BOWL.wallRings - 1))));
+        else if (j === BOWL.wallRings) dist = rho - ext;
         else dist = (rho - ext) * (1 - (j - BOWL.wallRings) / (BOWL.floorRings + 1));
         const x = sx * dist;
         const z = cz * dist;
@@ -313,7 +330,7 @@ export class Bowl implements Landform {
     const angles = this.outlineAngles(1);
     const points = angles.map((phi) => {
       const rho = this.lipAt(phi);
-      return this.plane.point(Math.sin(phi) * rho, Math.cos(phi) * rho, this.level - C.drop);
+      return this.plane.point(Math.sin(phi) * (rho + C.radius), Math.cos(phi) * (rho + C.radius), this.level - C.drop);
     });
     this.rails.push({ name: `coping ${this.id}`, points, closed: true, radius: C.radius, surfaceOffset: C.surfaceOffset, district: this.district });
   }

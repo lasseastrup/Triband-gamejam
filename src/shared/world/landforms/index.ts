@@ -8,7 +8,7 @@ import { laneKind } from './lane';
 import { planDistricts } from './districts';
 import { loopFeaturesKind, loopKind } from './loop';
 import { plazaKind } from './plaza';
-import type { Ribbon } from './ribbon';
+import { Ribbon } from './ribbon';
 import type { District, Landform, LandformKind, PlanContext, PlanWorld } from './types';
 
 export const LANDFORM_KINDS: readonly LandformKind[] = [loopKind, plazaKind, bowlKind, laneKind, loopFeaturesKind];
@@ -34,6 +34,8 @@ export function planLandforms(world: PlanWorld, seed: number): LandformPlan {
     nextId: () => id++,
   };
   for (const kind of LANDFORM_KINDS) kind.plan(ctx);
+  // Every ribbon's curbs, banks and kickers stop short of the ribbons leaving it (the Loop planned its own clear).
+  for (const lf of ctx.landforms) if (lf instanceof Ribbon) lf.cutAt(ctx.junctions.filter((j) => j.on === lf));
   return { landforms: ctx.landforms, districts: ctx.districts, loop: ctx.loop, notes: ctx.notes };
 }
 
@@ -41,6 +43,7 @@ export { BOWL, BOWL_DEPTH, Bowl, type BowlShape } from './bowl';
 export { levelDesign, type LevelDesign } from './checks';
 export { DISTRICT_COLOURS } from './districts';
 export { LandformField } from './field';
+export { Fingerprint, planFingerprint } from './fingerprint';
 export { LANE } from './lane';
 export { LINK } from './link';
 export { LOOP } from './loop';
