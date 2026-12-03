@@ -27,6 +27,25 @@ const NAMES = [
 const MIN_DISTRICTS = 3;
 const MAX_DISTRICTS = 5;
 
+/**
+ * On a planet with a city the wild quarter is one district, the countryside, centred on the dry point farthest into
+ * it of a few tried (`depth` says how far a point lies past the city's outline); the city paints its own districts.
+ */
+export function wildDistrict(world: PlanWorld, seed: number, depth: (d: Vec3) => number): District[] {
+  const rng = new Rng(mixSeed(seed, 0xd157));
+  let best = world.randomDry(rng);
+  let bestD = depth(best);
+  for (let k = 0; k < 48; k++) {
+    const d = world.randomDry(rng);
+    const m = depth(d);
+    if (m > bestD) {
+      bestD = m;
+      best = d;
+    }
+  }
+  return [{ id: 0, name: NAMES[Math.floor(rng.next() * NAMES.length)], dir: best, village: -1, colour: Math.floor(rng.next() * DISTRICT_COLOURS) }];
+}
+
 export function planDistricts(world: PlanWorld, seed: number): District[] {
   const rng = new Rng(mixSeed(seed, 0xd157));
   const names = NAMES.slice();

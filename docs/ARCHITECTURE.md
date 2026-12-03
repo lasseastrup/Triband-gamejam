@@ -44,7 +44,9 @@ src/
     rules/                      numbers and pure functions: tricks, XP curve, upgrades, damage, enemies, rounds
     room/                       the authoritative room simulation (Room), transport-agnostic
     world/                      what a world is: seed -> params, radius in metres, spawn points, skate spots layout;
-                                landforms/: the poured ground (the Loop, plazas, bowls, lanes); lots.ts: building plots
+                                city/sphere/: the city plan (roads, blocks, squares, lots, districts, landmarks);
+                                landforms/: the poured ground (the city's streets and kerbs, the Loop, bowls, lanes);
+                                lots.ts: building plots
   net/                          the client's side: Connection (WebSocket or in-page loopback), Session, snapshots
   world/                        the planet as a skate world on the client: PlanetWorld (colliders, spots), LocalSkater
                                 (the rolling frame, camera, sun, water), FrameGroup
@@ -147,22 +149,42 @@ and the room build the same one, because a rail has to be in the same place on e
   a great circle on flat mainland, and a funbox with one big piece in each village. Each spot is a pad fitted to the
   ground, and the trees and rocks that stood on it are taken out of the world's props before anyone draws or collides
   with them. Spawn points keep clear of spots.
+- **The city plan** (`shared/world/city/sphere`, `planCity`): on a poured planet everything within 120 degrees of
+  the city's centre is city, three quarters of the surface. The plan is data and nothing else: ring roads and radial
+  avenues by class (`plan.roads`, `plan.classes`), the cells between them, each cell cut into blocks with a square
+  set into a corner, about one cell in six left open (a park, a big plaza, a market), lots along every street front
+  (180 to 440 a planet), 8 to 12 districts, 5 to 7 landmark lots, and `plan.mainLine`, the Loop's way through
+  town. `CityIndex` answers which block and which lot lie under a direction. `tools/city/planet.mjs <seeds>` draws
+  a plan.
 - **Poured ground** (`shared/world/landforms`, behind the `TERRAFORM` switch in `shared/world/constants.ts`, which
   is on: the game plays on it, and `?terraform=0` is the planet as it was): after the terrain and props, the world
-  plans landforms from the seed: the Loop
-  right round the planet, plazas, bowls, links and lanes. Each is a height function over its footprint.
-  `groundRadius` answers the top poured surface where there is one (found through a cube-map index, `field.ts`),
-  otherwise the coarse terrain, which is graded under and around the concrete. Renderer and colliders are built from
-  the same functions (`world/landformMeshes.ts`), and tags on the surfaces give the board its transitions. Props on
-  concrete are cleared, spawn points stand on the Loop facing along it (`world.spawnHeading`), and `levelDesign()`
-  measures coverage, reach, overlaps and wet concrete. `dev/planet.html?terraform=1` shows it. A world is poured
-  exactly when its spec says so (`WorldSpec.terraform`), and `world.fingerprint` hashes what was planned to the
-  millimetre, so two machines can tell whether they built the same planet. Planning must come out the same on a
-  phone and on the server, whose maths differ in the last bit: no choice in it may rest on a float landing exactly
-  on a boundary (`plan.test.ts` nudges every Math call and requires the same plan).
+  plans landforms from the seed. Each is a height function over its footprint. The first is the city's ground
+  (`cityGround.ts`, `world.cityGround`): pavements, squares, medians and quays on one level, the sea plus 1 m;
+  carriageways 8 cm lower; a kerb between the two all the way, with a grind rail traced along it from the blocks'
+  outlines. The Loop (`cityLoop.ts`, `world.loop`) is one closed line round the planet: its first
+  `world.loopTown` knots are the plan's main line, a lane of the main street with nothing poured, and the rest is a
+  poured ribbon round the wild quarter from one city gate to the other. Bowls, links and lanes stand in the wild
+  quarter. `groundRadius` answers the top poured surface where there is one (found through a cube-map index,
+  `field.ts`), otherwise the coarse terrain, which is graded under and around the concrete. Tags on the surfaces
+  give the board its transitions. Props on concrete are cleared, spawn points stand in the right-hand lane of the
+  town's streets and on the wild Loop, facing along (`world.spawnHeading`), and `levelDesign()` measures coverage,
+  reach, overlaps and wet concrete. `world.walkable(dir)` is the one rule for where something can stand: never on
+  a lot, anywhere on poured ground, otherwise on dry natural ground of the city's landmass. `world.streets` names
+  the streets. `dev/planet.html` shows it all. A world is poured exactly when its spec says so
+  (`WorldSpec.terraform`), and `world.fingerprint` hashes what was planned to the millimetre, so two machines can
+  tell whether they built the same planet. Planning must come out the same on a phone and on the server, whose
+  maths differ in the last bit: no choice in it may rest on a float landing exactly on a boundary (`plan.test.ts`
+  nudges every Math call and requires the same plan).
+- **The city on the client** (`world/landformMeshes.ts`, `PlanetWorld`): renderer and colliders are built from the
+  same height functions. The city's ground is built in tiles of about 24 m (`CityTiles`): every tile within 40 m of
+  the board at once whenever the frame is set, so a spawn has its streets before the first tick, then one more
+  tile a tick, nearest first (`CITY_BUILD`). That is a count and never a clock: what is solid must not depend on
+  how busy the machine is. `liveLandformResources()` counts what is built and not yet disposed, and is 0 once the
+  last `PlanetWorld` is disposed.
 - **Lots** (`shared/world/lots.ts`) are the plots buildings stand on: level rectangles designed flat and bent onto
-  the planet by `lotPoint`, so floors are shells of one radius and walls stand along radii. The world does not lay
-  any out yet: `src/buildings` builds what stands on them, and `dev/buildings.html` invents provisional ones.
+  the planet by `lotPoint`, so floors are shells of one radius and walls stand along radii. A poured world's lots
+  are the plan's (`world.lots`; `world.lotAt(dir, margin)` finds the one under a direction), and `src/buildings`
+  builds what stands on them.
 - **The renderer does not make a world of its own.** The game creates the `App` with `externalWorld` and hands it
   the GameWorld's terrain and props with `app.showWorld`; only the moons still come from the App's generator.
 - **What is solid** (`world/propColliders.ts`): the terrain, rocks, cacti, houses and towers (their hulls), the foot

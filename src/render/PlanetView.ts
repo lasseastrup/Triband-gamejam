@@ -277,9 +277,10 @@ export class PlanetView {
   }
 
   /** Swap in a freshly generated terrain mesh. */
-  setTerrain(result: TerrainResult, heightScale: number, lowPoly: boolean): void {
+  /** `indices`, when given, are the triangles to draw (a world drawing only the terrain outside its city). */
+  setTerrain(result: TerrainResult, heightScale: number, lowPoly: boolean, indices?: Uint32Array): void {
     const old = this.terrain.geometry;
-    const g = meshToGeometry(result.mesh);
+    const g = meshToGeometry(indices ? { ...result.mesh, indices } : result.mesh);
     this.terrain.geometry = g;
     this.ocean.geometry = g;
     old.dispose();

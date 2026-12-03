@@ -14,9 +14,11 @@ import type { BoardEvent } from '../src/rider/SkaterRig';
 import { anyTangent, dirToPlanet, planetHeading, toFlat, toPlanet } from '../src/shared/frame';
 import { cross, dot, length, moveAlong, normalize, turnTangent, type Vec3 } from '../src/shared/math';
 import { buildGameWorld, spotAxes, SPOT_SHAPES, SPOT_SKIRT, type GameWorld } from '../src/shared/world';
+import { KERB } from '../src/shared/world/landforms';
 import { LocalSkater, type BailEvent } from '../src/world/LocalSkater';
 import { PlanetWorld, PHYSICS_DT } from '../src/world/PlanetWorld';
 import { makePieceTemplates } from '../src/world/spotPieces';
+import { Buildings } from '../src/buildings/Buildings';
 
 /**
  * The planet: one skater alone on a round's world (src/shared/world), no rules. What the yard is for the board, this is
@@ -65,9 +67,18 @@ async function main(): Promise<void> {
   t0 = performance.now();
   const pw = new PlanetWorld(RAPIER, world, templates);
   const physicsBuildMs = performance.now() - t0;
+  // The city as the game builds it: the streets round the first spawn point at once (the first frame's cost), then,
+  // on this inspection page, the rest at once too (the game spreads it over frames).
+  t0 = performance.now();
+  pw.ensureCity(world.spawnPoints[0] ?? [0, 1, 0], 40, 0);
+  const cityFirstMs = performance.now() - t0;
+  const cityFirstTiles = pw.landforms.city?.built ?? 0;
+  t0 = performance.now();
+  pw.ensureCity([0, 1, 0], Infinity, Infinity);
+  const cityRestMs = performance.now() - t0;
 
   const app = new App(document.getElementById('viewport')!, world.spec.params, qualityFrom(params.get('quality')), { externalWorld: true });
-  app.showWorld(world.spec.params, world.terrain, world.props);
+  app.showWorld(world.spec.params, world.terrain, world.props, world.openTerrainIndices());
 
   const gameInput = new GameInput();
   const input = new SteerableInput(gameInput);
@@ -78,6 +89,10 @@ async function main(): Promise<void> {
     rider: params.get('rider') === 'headless' ? 'headless' : 'bear',
     helmet: playerColor(0),
   });
+  // The city's buildings on the plan's lots (src/buildings/Buildings.ts), drawn and collided as the game will.
+  const buildings = new Buildings({ world, quality: qualityFrom(params.get('quality')), light: app.planet.uniforms });
+  pw.visuals.add(buildings.group);
+  buildings.addColliders(RAPIER, pw.physics, pw.planetBody, pw.park);
   const rig = skater.rig;
   const hud = new TrickHud(rig.scorer);
 
@@ -261,7 +276,12 @@ async function main(): Promise<void> {
       physicsMs: round(skater.physicsMs),
       drawn,
       planetLinvel,
-      build: { worldMs: Math.round(worldMs), physicsMs: Math.round(physicsBuildMs), ...mapRound(pw.buildMs) },
+      build: {
+        worldMs: Math.round(worldMs),
+        physicsMs: Math.round(physicsBuildMs),
+        ...mapRound(pw.buildMs),
+        city: { firstMs: Math.round(cityFirstMs), firstTiles: cityFirstTiles, restMs: Math.round(cityRestMs), tiles: pw.landforms.city?.total ?? 0 },
+      },
       R: round(pw.R),
       waterRadius: round(world.waterRadius),
       pm: skater.boardPM.map(round),
@@ -569,6 +589,215 @@ async function main(): Promise<void> {
     };
   }
 
+  // ---- The city (`?terraform=1` on a planet with one): a pilot down any line, the Ring, kerbs to meet and to grind.
+
+  /** The line pilot's line (offset into its lane), its metres, where it is on it and how far it has come. */
+  let pilot: { pts: Vec3[]; cum: number[]; closed: boolean; i: number; progress: number } | null = null;
+
+  /**
+   * Rides a line of unit directions `right` metres to the right of it (the right-hand lane), steering for a point
+   * `ahead` metres on and pushing while slower than `speed`; null gives the stick back. `linePilotProgress()` says
+   * how far along it the board has come.
+   */
+  function linePilot(o: { line: Vec3[]; closed?: boolean; right?: number; speed?: number; ahead?: number } | null): void {
+    if (!o) {
+      input.override = null;
+      pilot = null;
+      return;
+    }
+    const R = pw.R;
+    const n = o.line.length;
+    const pts: Vec3[] = o.line.map((p, k) => {
+      const a = o.line[Math.max(0, k - 1)];
+      const b = o.line[Math.min(n - 1, k + 1)];
+      const fwd = normalize(sub3(b, a));
+      const right = normalize(cross(fwd, p));
+      return normalize(add3(p, scale3(right, (o.right ?? 0) / R)));
+    });
+    const cum = [0];
+    for (let k = 1; k < n; k++) cum.push(cum[k - 1] + Math.acos(Math.min(1, dot(pts[k - 1], pts[k]))) * R);
+    const total = cum[n - 1] + (o.closed ? Math.acos(Math.min(1, dot(pts[n - 1], pts[0]))) * R : 0);
+    let i = 0;
+    let best = -2;
+    for (let k = 0; k < n; k++) {
+      const c = dot(pts[k], skater.dir);
+      if (c > best) {
+        best = c;
+        i = k;
+      }
+    }
+    const p = (pilot = { pts, cum, closed: !!o.closed, i, progress: 0 });
+    const want = o.speed ?? 7;
+    const at = (m: number): Vec3 => {
+      let mm = o.closed ? ((m % total) + total) % total : Math.min(m, cum[n - 1]);
+      let k = 0;
+      while (k + 1 < n && cum[k + 1] <= mm) k++;
+      if (k + 1 >= n) return pts[o.closed ? 0 : n - 1];
+      mm = (mm - cum[k]) / (cum[k + 1] - cum[k] || 1);
+      return normalize(add3(scale3(pts[k], 1 - mm), scale3(pts[k + 1], mm)));
+    };
+    input.override = () => {
+      const pu = skater.dir;
+      // The nearest knot a little behind to well ahead of the last one.
+      let bi = p.i;
+      let bc = -2;
+      for (let d = -5; d <= 60; d++) {
+        let k = p.i + d;
+        if (o.closed) k = ((k % n) + n) % n;
+        else if (k < 0 || k >= n) continue;
+        const c = dot(pts[k], pu);
+        if (c > bc) {
+          bc = c;
+          bi = k;
+        }
+      }
+      let ds = cum[bi] - cum[p.i];
+      if (o.closed && ds < -total / 2) ds += total;
+      if (o.closed && ds > total / 2) ds -= total;
+      p.progress += ds;
+      p.i = bi;
+      const target = at(cum[bi] + (o.ahead ?? 6));
+      const toward = normalize(sub3(target, scale3(pu, dot(target, pu))));
+      const cur = headingPM();
+      const ang = Math.atan2(dot(cross(cur, toward), pu), dot(cur, toward));
+      const x = Math.max(-1, Math.min(1, -2.5 * ang));
+      return { move: { x, y: skater.speed < want ? 1 : 0 }, action: false };
+    };
+  }
+
+  /** The Ring (its roads chained end to end, unit directions) and its right-hand lane's offset; null without a city. */
+  function cityRing(): { line: Vec3[]; right: number; length: number } | null {
+    const plan = world.city;
+    if (!plan) return null;
+    const R = plan.level;
+    const lines = plan.roads
+      .filter((r) => r.role === 'ring')
+      .map((r) => {
+        const out: Vec3[] = [];
+        for (let k = 0; k < r.line.length; k += 3) out.push([r.line[k], r.line[k + 1], r.line[k + 2]]);
+        return out;
+      });
+    if (!lines.length) return null;
+    const cls = plan.classes[plan.roads.find((r) => r.role === 'ring')!.cls];
+    const near = (a: Vec3, b: Vec3) => Math.acos(Math.min(1, dot(a, b))) * R < 1;
+    const line = lines.shift()!;
+    while (lines.length) {
+      const end = line[line.length - 1];
+      const k = lines.findIndex((l) => near(l[0], end) || near(l[l.length - 1], end));
+      if (k < 0) break;
+      const l = lines.splice(k, 1)[0];
+      if (!near(l[0], end)) l.reverse();
+      line.push(...l.slice(1));
+    }
+    if (near(line[0], line[line.length - 1])) line.pop();
+    let length = 0;
+    for (let k = 0; k < line.length; k++) length += Math.acos(Math.min(1, dot(line[k], line[(k + 1) % line.length]))) * R;
+    return { line, right: (cls.median / 2 + cls.carriageway / 2) / 2, length: round(length) };
+  }
+
+  /** The city's kerb rails (all groups), traced once. */
+  let kerbRails: { points: Vec3[]; closed: boolean; name: string }[] | null = null;
+  function kerbs() {
+    if (!kerbRails) kerbRails = world.cityGround ? world.cityGround.rails.map((r) => ({ points: r.points, closed: r.closed, name: r.name })) : [];
+    return kerbRails;
+  }
+
+  /**
+   * A kerb to meet: a straight stretch of kerb (10 m of it within 3° of straight) with the carriageway on one side and
+   * pavement on the other (1.5 m of it across the ride, no lot within 0.2 m of the line). The ride crosses it at `angle` degrees, `up` (carriageway to
+   * pavement) or down, starting `back` metres before it: the start, heading and great circle's normal; the `nth`
+   * such stretch (0: the first), null if none.
+   */
+  function kerbPlan(angle: number, up: boolean, back = 2, nth = 0) {
+    const city = world.cityGround;
+    if (!city) return null;
+    const R = pw.R;
+    const theta = (angle * Math.PI) / 180;
+    let found = 0;
+    for (const rail of kerbs()) {
+      const P = rail.points;
+      // Knots are only where the kerb bends: sample it by metres.
+      const cum = [0];
+      for (let k = 1; k < P.length; k++) cum.push(cum[k - 1] + length(sub3(P[k], P[k - 1])));
+      const at = (x: number): Vec3 => {
+        let k = 0;
+        while (k + 2 < P.length && cum[k + 1] < x) k++;
+        const u = Math.max(0, Math.min(1, (x - cum[k]) / (cum[k + 1] - cum[k] || 1)));
+        return normalize(add3(scale3(P[k], 1 - u), scale3(P[k + 1], u)));
+      };
+      for (let x0 = 6; x0 + 6 < cum[P.length - 1]; x0 += 3) {
+        const a = at(x0 - 5);
+        const m = at(x0);
+        const b = at(x0 + 5);
+        // Along the ground (a great circle bends in space by its metres over the planet's radius).
+        const t1 = normalize(sub3(sub3(m, a), scale3(m, dot(sub3(m, a), m))));
+        const t2 = normalize(sub3(sub3(b, m), scale3(m, dot(sub3(b, m), m))));
+        if (dot(t1, t2) < Math.cos((3 * Math.PI) / 180)) continue;
+        const T = normalize(sub3(t2, scale3(m, dot(t2, m))));
+        const N = normalize(cross(m, T));
+        // The carriageway's side: the higher field.
+        const fa = city.field(moveAlong(m, N, 1.5 / R));
+        const fb = city.field(moveAlong(m, N, -1.5 / R));
+        const toPave = fa > fb ? scale3(N, -1) : N;
+        // Across: toward the pavement (up) or the carriageway (down), turned off the kerb's line by `angle`.
+        const sideways = up ? toPave : scale3(toPave, -1);
+        const h = normalize(add3(scale3(T, Math.cos(theta)), scale3(sideways, Math.sin(theta))));
+        const start = moveAlong(m, h, -back / R);
+        let ok = true;
+        // Before the kerb: its own side; after it, 2 m of the other (laterally); no lot near, the city's ground all along.
+        const after = Math.min(5, 1.5 / Math.max(0.2, Math.sin(theta)));
+        for (let x = -back; x <= after && ok; x += 0.25) {
+          const d = moveAlong(m, h, x / R);
+          if (world.landformAt(d) !== city || world.lotAt(d, 0.2)) ok = false;
+          const f = city.field(d);
+          const onCarriageway = f > KERB.face + 0.1;
+          const onPavement = f < -0.1;
+          if (Math.abs(x) < 0.6) continue;
+          if ((x < 0) === up ? !onCarriageway : !onPavement) ok = false;
+        }
+        if (!ok) continue;
+        if (found++ < nth) continue;
+        return { rail: rail.name, start, heading: h, normal: normalize(cross(start, h)), kerb: m, metres: back + after };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * A kerb corner to grind round: a point on a kerb rail with at least `before` metres of it behind and `after` ahead,
+   * turning 45° or more in the 6 m after `before` (a block's corner). Where to drop on (PM, `lead` metres before the
+   * corner) and the rail's heading there; the rail's metres from there on; null if none.
+   */
+  function kerbCorner(before = 8, after = 12) {
+    for (const rail of kerbs()) {
+      const P = rail.points;
+      const cum = [0];
+      for (let k = 1; k < P.length; k++) cum.push(cum[k - 1] + length(sub3(P[k], P[k - 1])));
+      for (let k = 1; k + 1 < P.length; k++) {
+        if (cum[k] < before || cum[P.length - 1] - cum[k] < after) continue;
+        // The turn over the next 6 m.
+        let e = k;
+        while (e + 1 < P.length && cum[e] - cum[k] < 6) e++;
+        const t0 = normalize(sub3(P[k], P[k - 1]));
+        const t1 = normalize(sub3(P[e], P[e - 1]));
+        if (dot(t0, t1) > Math.cos(Math.PI / 4)) continue;
+        // Its straight run-in: within 5° over the `before` metres.
+        let s = k;
+        while (s > 0 && cum[k] - cum[s] < before) s--;
+        const tin = normalize(sub3(P[s + 1], P[s]));
+        if (dot(tin, t0) < Math.cos((5 * Math.PI) / 180)) continue;
+        return {
+          rail: rail.name,
+          at: P[s],
+          tangent: normalize(sub3(P[s + 1], P[s])),
+          turn: round((Math.acos(Math.max(-1, Math.min(1, dot(t0, t1)))) * 180) / Math.PI),
+          metres: round(cum[P.length - 1] - cum[s]),
+        };
+      }
+    }
+    return null;
+  }
+
   /** The landforms: kind, name, district, centre, and the kind's own numbers. */
   function landformList() {
     return world.landforms.map((lf) => {
@@ -586,7 +815,7 @@ async function main(): Promise<void> {
         /** A bowl's lip: metres from its centre along local +x. */
         lipX: typeof any.lipAt === 'function' ? round((any.lipAt as (phi: number) => number)(Math.PI / 2)) : null,
         length: typeof any.length === 'number' ? round(any.length) : null,
-        features: lf === world.loop ? world.loop.features.map((f) => ({ ...f, s0: round(f.s0), s1: round(f.s1) })) : undefined,
+        features: lf.kind === 'loop' && world.loop ? world.loop.features.map((f) => ({ ...f, s0: round(f.s0), s1: round(f.s1) })) : undefined,
       };
     });
   }
@@ -696,6 +925,8 @@ async function main(): Promise<void> {
   function seamPlan(angle: number, maxSlope = 0.25, before = 8, across = true) {
     const loop = world.loop;
     if (!loop) return null;
+    // The poured Loop (with a city, the line's wild stretch; in town the line is the city's street, never crossed here).
+    const poured = world.landforms.find((l) => l.kind === 'loop') ?? loop;
     const theta = (angle * Math.PI) / 180;
     const hw = loop.halfWidth;
     // Props the board would hit within 1.5 m of the line: a house's walls reach 0.8 of its scale, a rock's 0.5, a tree's
@@ -726,6 +957,8 @@ async function main(): Promise<void> {
         return (s >= a && s <= b) || (s + loop.length >= a && s + loop.length <= b) || (s - loop.length >= a && s - loop.length <= b);
       });
       if (near) continue;
+      // With a city: not in town (the main street), nor within 20 m of where the Loop leaves it (the gates' leads).
+      if (world.loopTown > 0 && (s < loop.s[world.loopTown] + 20 || s > loop.length - 20)) continue;
       // The line through the Loop's centre at s, turned `angle` degrees right (or left) of it; it starts `metres / 2` back.
       const { dir: mid, heading: along } = loopPoint(s, 0);
       const h = turnTangent(mid, along, turn);
@@ -734,23 +967,27 @@ async function main(): Promise<void> {
       let ok = true;
       // Onto the Loop once and off it once (a bend can keep the line on it, or bring it back).
       let edges = 0;
+      let firstEdge = Infinity;
       let wasOn = !!world.landformAt(start);
       if (wasOn) ok = false;
       for (let m = 0; m <= metres && ok; m += 0.5) {
         const d = moveAlong(start, hs, m / pw.R);
         const lf = world.landformAt(d);
-        if (lf && lf !== loop) ok = false;
+        if (lf && lf !== poured) ok = false;
         else if (!world.isLand(d) || world.slope(d) > maxSlope) ok = false;
-        if (!!lf !== wasOn) edges++;
+        if (!!lf !== wasOn && !edges++) firstEdge = m;
         wasOn = !!lf;
       }
       if (across ? edges !== 2 || wasOn : edges !== 1 || !wasOn) ok = false;
+      // The smoke records from 0.3 s in (2.4 m at 8 m/s): the first edge well after that (a bend toward the line can
+      // bring it nearer than `before`).
+      if (firstEdge < 3.5) ok = false;
       // The smoke rides on a little past the line (3.2 m, or 2.4 m on along the Loop): that ground too.
       const tail = across ? 3.2 : 2.4;
       for (let m = metres; m <= metres + tail && ok; m += 0.5) {
         const d = moveAlong(start, hs, m / pw.R);
         const lf = world.landformAt(d);
-        if (across ? !!lf : lf !== loop) ok = false;
+        if (across ? !!lf : lf !== poured) ok = false;
         else if (!world.isLand(d) || world.slope(d) > maxSlope) ok = false;
       }
       for (let m = 0; m <= metres + tail && ok; m += 1) {
@@ -788,6 +1025,12 @@ async function main(): Promise<void> {
   }
 
   window.__game = {
+    /** Builds the shared world again and says how long it took (the smoke takes the least of three builds). */
+    rebuildWorldMs: () => {
+      const t = performance.now();
+      buildGameWorld(seed, params.has('terraform') ? { terraform: params.get('terraform') !== '0' } : {});
+      return Math.round(performance.now() - t);
+    },
     state,
     input: scriptedInput(gameInput),
     /** Put the board at a planet direction, facing a planet tangent (null: any), on the ground and still. */
@@ -839,6 +1082,16 @@ async function main(): Promise<void> {
     groundRays,
     groundSpeed,
     seamPlan,
+    linePilot,
+    /** The board on the ground at a unit direction, heading along a tangent there, rolling at `speed`. */
+    placeOn: (dir: Vec3, heading: Vec3, speed = 0) => {
+      const h = normalize(sub3(heading, scale3(dir, dot(heading, dir))));
+      skater.placeAt(scale3(dir, world.groundRadius(dir) + 0.05), h, speed);
+    },
+    linePilotProgress: () => (pilot ? round(pilot.progress) : null),
+    cityRing,
+    kerbPlan,
+    kerbCorner,
     /**
      * The camera out in orbit, `distance` planet radii from the centre: on the sun's side ('day') or looking at the
      * terminator ('terminator'); null: back to the skate camera.
@@ -862,7 +1115,15 @@ async function main(): Promise<void> {
       spawns: world.spawnPoints.length,
       spawnsPoured: world.spawnPoints.filter((p) => world.nearPoured(p, 0)).length,
       triangles: pw.landforms.triangles,
-      loop: world.loop ? { length: round(world.loop.length), features: world.loop.features.length } : null,
+      loop: world.loop
+        ? {
+            length: round(world.loop.length),
+            features: world.loop.features.length,
+            /** With a city: the line's first `town` knots (`townMetres` of it) are the main street. */
+            town: world.loopTown,
+            townMetres: round(world.loop.s[world.loopTown] ?? 0),
+          }
+        : null,
     }),
     propNear,
     seaNear,
@@ -941,6 +1202,7 @@ function describe(e: BoardEvent): string | undefined {
 }
 
 const sub3 = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add3 = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
 const scale3 = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
 const round = (v: number): number => Math.round(v * 1000) / 1000;
 const round6 = (v: number): number => Math.round(v * 1e6) / 1e6;

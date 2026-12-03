@@ -14,7 +14,9 @@ import { anyTangent } from '../../frame';
 import { nearestDistrict } from './districts';
 import { clamp } from './plane';
 import { FEATURE, limitGrade, resample, Ribbon, smoothPath, smoothSeries, type RibbonFeature } from './ribbon';
-import type { LandformKind, PlanContext } from './types';
+import { EDGE, type LandformKind, type PlanContext } from './types';
+import { CityGround } from './cityGround';
+import { planCityLoop } from './cityLoop';
 
 export const LOOP = {
   halfWidth: 3,
@@ -47,6 +49,19 @@ export const loopKind: LandformKind = {
   plan(ctx: PlanContext): void {
     const w = ctx.world;
     const R = w.radius;
+    // With a city: the main street in town and a poured ribbon round the wild quarter (cityLoop.ts).
+    const city = ctx.landforms.find((lf): lf is CityGround => lf instanceof CityGround);
+    if (city && w.city) {
+      const cl = planCityLoop(ctx, city, w.city, LOOP, curvatures);
+      if (cl) {
+        ctx.loop = cl.wild;
+        ctx.line = cl.line;
+        ctx.lineTown = cl.townKnots;
+        ctx.loopFree = cl.free;
+        ctx.landforms.push(cl.wild);
+        return;
+      }
+    }
     const route = planRoute(ctx);
     // Knots, smoothed until the tightest turn is wide enough.
     let dirs = resample(route, true, LOOP.spacing, R);
@@ -109,23 +124,27 @@ export const loopFeaturesKind: LandformKind = {
     if (!loop) return;
     const rng = new Rng(mixSeed(ctx.seed, 0x1009));
     const dirs = Array.from({ length: loop.n }, (_, i) => loop.knot(i));
-    const kappa = smoothSeries(curvatures(dirs, loop.R), 8, true);
+    const kappa = smoothSeries(curvatures(dirs, loop.R, loop.closed), 8, loop.closed);
     const junctions = ctx.junctions.filter((j) => j.on === loop);
-    const features = planFeatures(rng, Array.from(loop.s), loop.length, kappa, Array.from(loop.levels), junctions);
+    // An open Loop (the wild quarter's stretch) keeps its features off its pinned ends at the gates.
+    const [from, to] = ctx.loopFree ?? [0, loop.length];
+    const features = planFeatures(rng, Array.from(loop.s), loop.length, kappa, Array.from(loop.levels), junctions, from, to);
     loop.setFeatures(features);
     ctx.notes.push(`loop: ${features.length} features, ${junctions.length} junctions`);
   },
 };
 
 /** Signed geodesic curvature per knot (1/m, + turning toward the knot's right), from tangents 3 m apart. */
-export function curvatures(dirs: readonly Vec3[], R: number): number[] {
+export function curvatures(dirs: readonly Vec3[], R: number, closed = true): number[] {
   const n = dirs.length;
   const k = 6;
   const out = new Array<number>(n);
   for (let i = 0; i < n; i++) {
-    const a = dirs[(i - k + n) % n];
-    const c = dirs[i];
-    const b = dirs[(i + k) % n];
+    // An open line's ends read the curvature a little way in.
+    const ic = closed ? i : Math.min(n - 1 - k, Math.max(k, i));
+    const a = dirs[closed ? (i - k + n) % n : ic - k];
+    const c = dirs[closed ? i : ic];
+    const b = dirs[closed ? (i + k) % n : ic + k];
     const t1 = normalize(sub(c, a));
     const t2 = normalize(sub(b, c));
     const fwd = normalize(sub(b, a));
@@ -146,7 +165,10 @@ function planRoute(ctx: PlanContext): Vec3[] {
   const dTheta = LOOP.levelStep / R;
   const floor = w.waterRadius + 0.4;
 
-  // The best great circle: dry, gentle, and close to the villages' edges.
+  // The best great circle: dry, gentle, close to the villages' edges, and clear of the city (poured before the Loop:
+  // a circle within the city's cap pays as if it ran through the sea).
+  const city = ctx.landforms.find((lf) => lf.kind === 'city');
+  const cityCos = city ? Math.cos(Math.min(Math.PI, city.reach - (EDGE.shoulder + city.shapeWidth + 25 - LOOP.halfWidth - 8) / R)) : 2;
   let axis: Vec3 = [0, 1, 0];
   let bestScore = -Infinity;
   const tries = 300;
@@ -166,6 +188,7 @@ function planRoute(ctx: PlanContext): Vec3[] {
       const d = normalize([e1[0] * Math.cos(f) + e2[0] * Math.sin(f), e1[1] * Math.cos(f) + e2[1] * Math.sin(f), e1[2] * Math.cos(f) + e2[2] * Math.sin(f)]);
       const g = w.naturalRadius(d);
       score += g > floor ? 1 : -1.5;
+      if (city && dot(d, city.centre) > cityCos) score -= 4;
       if (!Number.isNaN(prev)) score -= Math.abs(g - prev) * 0.4;
       prev = g;
     }
@@ -309,12 +332,12 @@ function planRoute(ctx: PlanContext): Vec3[] {
 }
 
 /** Features along the Loop, one after another with clear ground between, not across its start. */
-function planFeatures(rng: Rng, s: number[], total: number, kappa: number[], levels: number[], junctions: PlanContext['junctions']): RibbonFeature[] {
+function planFeatures(rng: Rng, s: number[], total: number, kappa: number[], levels: number[], junctions: PlanContext['junctions'], from = 0, to = total): RibbonFeature[] {
   const out: RibbonFeature[] = [];
   const n = s.length;
   const knot = (x: number) => Math.min(n - 1, Math.max(0, Math.round(x / LOOP.spacing)));
-  const straight = (a: number, b: number) => {
-    for (let i = knot(a); i <= knot(b); i++) if (Math.abs(kappa[i]) > 0.02) return false;
+  const straight = (a: number, b: number, k = 0.02) => {
+    for (let i = knot(a); i <= knot(b); i++) if (Math.abs(kappa[i]) > k) return false;
     return true;
   };
   const flat = (a: number, b: number) => {
@@ -322,9 +345,9 @@ function planFeatures(rng: Rng, s: number[], total: number, kappa: number[], lev
     return g < 0.04;
   };
   const T = FEATURE.table;
-  let at = 8 + rng.range(0, 10);
+  let at = from + 8 + rng.range(0, 10);
   const order: RibbonFeature['kind'][] = [];
-  while (at < total - 20) {
+  while (at < to - 20) {
     if (order.length === 0) order.push(...shuffle<RibbonFeature['kind']>(rng, ['curb', 'curb', 'rollers', 'table', 'bank']));
     const kind = order.shift()!;
     let side: 1 | -1 = rng.next() < 0.5 ? 1 : -1;
@@ -334,7 +357,7 @@ function planFeatures(rng: Rng, s: number[], total: number, kappa: number[], lev
     else if (kind === 'table') len = T.up + T.top + T.down;
     else len = rng.range(10, 14);
     const s1 = at + len;
-    if (s1 > total - 10) break;
+    if (s1 > to - 10) break;
     // Clear of the junctions on its side (rollers span the width and are no bother).
     const clashOn = (sd: number) => kind !== 'rollers' && junctions.find((j) => j.side === sd && s1 > j.s - j.halfWidth - 4 && at < j.s + j.halfWidth + 4);
     // A junction on its side: the other side, if that one is clear.
@@ -345,7 +368,9 @@ function planFeatures(rng: Rng, s: number[], total: number, kappa: number[], lev
       at = clash.s + clash.halfWidth + 4.5;
       continue;
     }
-    if (kind === 'table' && (!straight(at - 4, s1 + 4) || !flat(at - 4, s1 + 4))) {
+    // A table wants a straight, flat run; rollers no bank under them (a roller across a banked turn's kink was a
+    // surface its mesh could not follow).
+    if ((kind === 'table' && (!straight(at - 4, s1 + 4) || !flat(at - 4, s1 + 4))) || (kind === 'rollers' && !straight(at - 2, s1 + 2, 0.008))) {
       at += 6;
       continue;
     }

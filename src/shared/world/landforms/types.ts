@@ -198,6 +198,8 @@ export interface PlanWorld {
   readonly houses: readonly { dir: Vec3; clear: number }[];
   /** A random dry mainland direction. */
   randomDry(rng: Rng): Vec3;
+  /** The city's plan, poured first (null or missing: no city). */
+  readonly city?: import('../city/sphere').CityPlan | null;
 }
 
 /** The shared state of a planning pass: kinds add landforms in turn and see what the earlier kinds placed. */
@@ -208,8 +210,15 @@ export interface PlanContext {
   readonly landforms: Landform[];
   /** Notes on choices made while planning (for debugging and the dev page). */
   readonly notes: string[];
-  /** The Loop, once planned (links join it). */
+  /** The Loop, once planned (links join it): with a city, its poured stretch round the wild quarter. */
   loop: import('./ribbon').Ribbon | null;
+  /**
+   * With a city: the whole closed line (never poured; the main street's knots first, `lineTown` of them) and the
+   * stretch of the poured Loop its features may use (clear of its ends at the gates).
+   */
+  line?: import('./ribbon').Ribbon | null;
+  lineTown?: number;
+  loopFree?: [number, number];
   /**
    * Where a ribbon is joined from its side (a link or lane leaving it): the ribbon `on`, the junction's middle as its
    * arc length, the side, and half the stretch along it the joining ribbon's mouth covers (metres). The Loop's

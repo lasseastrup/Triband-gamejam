@@ -2,6 +2,7 @@ import type RAPIER_NS from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { GROUND_GROUPS } from '../skate/chassis.js';
 import type { Frame } from '../shared/frame';
+import { quatConj, rotate, type Vec3 } from '../shared/math';
 import type { GameWorld } from '../shared/world';
 import { PlanetPark } from './PlanetPark';
 import { addPropColliders } from './propColliders';
@@ -17,6 +18,15 @@ type Rapier = typeof RAPIER_NS;
  * nowhere else in the planet's code.
  */
 export const PHYSICS_DT = 0.02;
+
+export { liveLandformResources } from './landformMeshes';
+
+/**
+ * The city is built round the board (CityTiles): every tile within `near` metres at once whenever the frame is set
+ * (a spawn builds the streets round it before the first tick), then the rest nearest first, `perTick` of them a
+ * tick (a count, not a clock).
+ */
+export const CITY_BUILD = { near: 40, perTick: 1 };
 
 /**
  * The round's world on the client, for one local skater: the shared GameWorld (terrain, props, spots, all from the
@@ -68,7 +78,8 @@ export class PlanetWorld {
     const verts = new Float32Array(mesh.positions.length);
     for (let i = 0; i < verts.length; i++) verts[i] = mesh.positions[i] * this.R;
     this.terrainCollider = this.physics.createCollider(
-      RAPIER.ColliderDesc.trimesh(verts, mesh.indices!).setCollisionGroups(GROUND_GROUPS).setFriction(0.6),
+      // Not what lies wholly under the city: the street pieces are the ground there.
+      RAPIER.ColliderDesc.trimesh(verts, world.openTerrainIndices()).setCollisionGroups(GROUND_GROUPS).setFriction(0.6),
       this.planetBody,
     );
     this.park.addGround(this.terrainCollider, 'terrain');
@@ -86,10 +97,24 @@ export class PlanetWorld {
     this.visuals.add(this.spots.group);
     const spotsMs = performance.now() - t0;
     t0 = performance.now();
-    this.landforms = buildLandforms(RAPIER, this.physics, this.planetBody, world.landforms, this.park);
+    this.landforms = buildLandforms(RAPIER, this.physics, this.planetBody, world.landforms, this.park, { lazyCity: true });
     this.visuals.add(this.landforms.group);
     this.buildMs = { terrain: terrainMs, props: propsMs, spots: spotsMs, landforms: performance.now() - t0 };
     this.setFrame(this.frame);
+    this.ready = true;
+  }
+
+  /** The constructor's own setFrame (at the identity, not where anyone stands) builds no city. */
+  private ready = false;
+  private readonly up: Vec3 = [0, 0, 0];
+
+  /**
+   * Builds the city's tiles and kerbs within `metres` of a direction at once, then `most` more, nearest first (a
+   * count, never a clock: what is solid after a tick is the same on any machine). setFrame calls it for the board
+   * every tick; tools call `ensureCity(dir, Infinity, Infinity)`.
+   */
+  ensureCity(dir: readonly number[], metres = CITY_BUILD.near, most = CITY_BUILD.perTick): number {
+    return this.landforms.city ? this.landforms.city.ensure(dir, metres, Infinity, most) : 0;
   }
 
   /**
@@ -103,6 +128,15 @@ export class PlanetWorld {
     this.planetBody.setRotation({ x: qx, y: qy, z: qz, w: qw }, true);
     // The board's probes ray-cast before the next step: let them see the planet where it now is.
     this.physics.propagateModifiedBodyPositionsToColliders();
+    // The board stands straight above the planet's centre in F: its direction is q's inverse applied to F's up.
+    if (this.ready && this.landforms.city && !this.landforms.city.complete) {
+      const u = rotate(quatConj(frame.q), [0, 1, 0]);
+      this.up[0] = u[0];
+      this.up[1] = u[1];
+      this.up[2] = u[2];
+      this.ensureCity(this.up);
+      this.physics.propagateModifiedBodyPositionsToColliders();
+    }
   }
 
   /** Tests and tuning: switch every collider but the terrain off (false) or back on: a bare planet to ride round. */

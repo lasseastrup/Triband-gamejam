@@ -102,6 +102,7 @@ describe('the terraformed planet', () => {
       expect(x.loop?.closed).toBe(true);
       expect(x.loop!.closingGap).toBeLessThan(1);
       expect(x.unreachedDistricts).toEqual([]);
+      // Everything poured hangs together from the Loop, the city included (the Loop leaves town over its kerb).
       expect(x.reached).toBe(world(seed).landforms.length);
     }, 60000);
 
@@ -117,7 +118,8 @@ describe('the terraformed planet', () => {
       // shoulders and banks beside the concrete).
       const x = get();
       expect(x.shapedShare).toBeGreaterThan(1 / 3);
-      expect(x.shapedShare).toBeLessThan(2 / 3);
+      // With a city its ground (filled, cut and graded to one level) is most of the mainland.
+      expect(x.shapedShare).toBeLessThan(world(seed).city ? 0.95 : 2 / 3);
     });
 
     it('overlaps nothing it should not: no landform on another, on a house or in the sea', () => {

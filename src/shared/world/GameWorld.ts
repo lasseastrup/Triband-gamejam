@@ -11,7 +11,10 @@ import { placeProps, sampleSurface, type PropPlacement, type PropSet, type Surfa
 import { arcMetres, cross, dot, normalize, scale, sub, tangentToward, type Vec3 } from '../math';
 import { anyTangent } from '../frame';
 import { MAX_PROPS, TERRAFORM, TERRAIN_FREQUENCY } from './constants';
-import { Fingerprint, LandformField, planLandforms, type District, type Landform, type PlanWorld, type Ribbon } from './landforms';
+import { CityIndex, planCity, type CityPlan, type CitySite, type RoadClass, type SphereRoadRole } from './city/sphere';
+import { CityGround, Fingerprint, KERB, LandformField, planLandforms, type District, type Landform, type PlanWorld, type Ribbon } from './landforms';
+import { lotAxes, lotContains, lotPoint, type Lot, type LotAxes } from './lots';
+import { cubeCell } from './landforms/field';
 import { worldSpec, type WorldSpec } from './spec';
 import { layoutSpots, SPOT_SHAPES, SPOT_SKIRT, type Spot } from './spots';
 
@@ -25,8 +28,17 @@ export const LANDMASS = {
   maxAttempts: 6,
 };
 
+const BOUNDARY = { d: 0, shore: false, side: 0 };
+/** Metres past the city's outline props are cleared to (the feather, the shoulder and the bank's first metres). */
+const CITY_PROP_CLEAR = 6;
+
+/** Metres round a lot `lotAt` answers fast for (its index grows every footprint by this much). */
+const LOT_MARGIN = 2;
+
 /** Spawn points: on the main landmass, fairly flat, clear of props, spread out. */
 const SPAWN = {
+  /** Metres a spawn point or dry spot keeps off every lot. */
+  clearOfLots: 1,
   count: 48,
   spacing: 12,
   maxSlope: 0.2,
@@ -36,6 +48,24 @@ const SPAWN = {
   clearOfSpots: 3,
   tries: 1500,
 };
+
+/** Walkers (walkable): natural ground counts as dry this far over the sea (metres). */
+const WALK = { dry: 0.05 };
+
+/** Spawn points in town (citySpawns): along each street this far apart, clear of junctions and kerbs, at most. */
+const TOWN_SPAWN = { spacing: 30, clearOfJunctions: 12, clearOfKerbs: 0.6, most: 160 };
+
+/** What traffic and street lights will need of a street: plain data from the city's plan. */
+export interface Street {
+  id: number;
+  name: string;
+  cls: RoadClass;
+  role: SphereRoadRole;
+  /** Centre line: unit directions [x0, y0, z0, x1, ...], 2 m apart or less. */
+  line: readonly number[];
+  /** True metres end to end. */
+  length: number;
+}
 
 /** Cube-map cells per face edge for the direction-to-vertex lookup. */
 const CELLS = 32;
@@ -114,6 +144,22 @@ const CLEAR_OF_POURED: Partial<Record<string, number>> = {
   bush: 1,
 };
 
+/** The site a GameWorld offers before anything is poured: its natural ground, and dry means the main landmass. */
+export function siteOf(world: {
+  radius: number;
+  waterRadius: number;
+  groundRadius(dir: Vec3): number;
+  isLand(dir: Vec3): boolean;
+  onMainland(dir: Vec3): boolean;
+}): CitySite {
+  return {
+    radius: world.radius,
+    seaRadius: world.waterRadius,
+    groundRadius: (d) => world.groundRadius(d),
+    isLand: (d) => world.isLand(d) && world.onMainland(d),
+  };
+}
+
 export class GameWorld {
   readonly spec: WorldSpec;
   /** Planet radius in metres (R in "Frames"). */
@@ -127,6 +173,7 @@ export class GameWorld {
   readonly landShare: number;
   readonly mainlandShare: number;
   readonly spawnPoints: readonly Vec3[];
+  /** The villages (none on a planet with a city: the city replaces them). */
   readonly villages: readonly Village[];
   /** The skate spots (spots.ts); spawn points keep clear of them. */
   readonly spots: readonly Spot[];
@@ -138,8 +185,16 @@ export class GameWorld {
   readonly landforms: readonly Landform[] = [];
   /** The districts (villages and fields) the landforms are painted and linked by (empty when off). */
   readonly districts: readonly District[] = [];
-  /** The Loop: the closed line round the planet (its centre line is `loop.knot(i)` for i < `loop.n`), or null. */
+  /**
+   * The Loop: the closed line round the planet (its centre line is `loop.knot(i)` for i < `loop.n`), or null. On a
+   * planet with a city its first `loopTown` knots run down the main street's right-hand carriageway (the city's own
+   * ground: nothing is poured there, and only |t| up to `LOOP_TOWN_HALF` of `pointAt(i, t)` is carriageway); the rest is
+   * the poured Loop round the wild quarter (the landform named "The Loop"), knot for knot.
+   */
   readonly loop: Ribbon | null = null;
+  readonly loopTown: number = 0;
+  /** The city's streets (empty without a city): per road its centre line, class, role and name. */
+  readonly streets: readonly Street[] = [];
   /** Per spawn point: a heading along the concrete it stands on (unit tangent), when terraformed. */
   readonly spawnHeadings: readonly Vec3[] = [];
   /** Share of the main landmass's vertices that are poured over or shaped (0 when not terraformed). */
@@ -149,6 +204,18 @@ export class GameWorld {
   readonly terraformNotes: readonly string[] = [];
   /** The landforms' spatial index (null when off). */
   readonly field: LandformField | null = null;
+  /** The city's plan (null: no city, or not terraformed), and its point query. */
+  readonly city: CityPlan | null = null;
+  readonly cityIndex: CityIndex | null = null;
+  /** The city's poured ground (one of `landforms`), or null. */
+  readonly cityGround: CityGround | null = null;
+  /** The plots buildings stand on (the city's), and milliseconds the city's plan took. */
+  readonly lots: readonly Lot[] = [];
+  readonly cityMs: number = 0;
+  /** Per lot, its axes; and a cube-map index of the lots (cells of LOT_CELLS per face edge). */
+  private lotAxesList: LotAxes[] = [];
+  private lotStart: Int32Array = new Int32Array(1);
+  private lotItems: Int32Array = new Int32Array(0);
 
   private readonly dirs: Float32Array;
   private readonly neighbors: Int32Array;
@@ -199,10 +266,24 @@ export class GameWorld {
 
     if (spec.terraform) {
       const t1 = performance.now();
-      const plan = planLandforms(this.planWorld(), spec.params.seed);
+      // The city is planned first, on the natural ground; the landforms pour it and keep out of it.
+      const tc = performance.now();
+      const city = planCity(siteOf(this), spec.params.seed);
+      this.cityMs = performance.now() - tc;
+      if (city) {
+        this.city = city;
+        this.cityIndex = new CityIndex(city);
+        this.lots = city.lots;
+        this.indexLots();
+      }
+      const plan = planLandforms({ ...this.planWorld(), city }, spec.params.seed);
       this.landforms = plan.landforms;
+      this.cityGround = (plan.landforms.find((lf) => lf instanceof CityGround) as CityGround | undefined) ?? null;
       this.districts = plan.districts;
       this.loop = plan.loop;
+      this.loopTown = plan.loopTown;
+      // The city replaces the villages: their houses and towers go with them (grade() takes them out of the props).
+      if (city) this.villages = [];
       this.terraformNotes = plan.notes;
       this.field = new LandformField(plan.landforms, this.radius);
       this.shapedShare = this.grade(this.field);
@@ -221,10 +302,56 @@ export class GameWorld {
     // The trees and rocks that stood where the spots are go, before anyone draws or collides with them.
     for (const [si, gone] of layout.cleared) removeProps(this.props.sets[si], gone);
     if (this.loop) {
-      const sp = this.loopSpawns(this.loop);
-      this.spawnPoints = sp.points;
-      this.spawnHeadings = sp.headings;
+      // With a city: on the carriageways all over town, and on the Loop round the wild quarter.
+      const town = this.city && this.cityGround ? this.citySpawns(this.city, this.cityGround) : { points: [], headings: [] };
+      const sp = this.loopSpawns(this.loop, this.loopTown);
+      this.spawnPoints = [...town.points, ...sp.points];
+      this.spawnHeadings = [...town.headings, ...sp.headings];
     } else this.spawnPoints = this.findSpawnPoints();
+    if (this.city) {
+      this.streets = this.city.roads.map((r) => ({ id: r.id, name: r.name, cls: r.cls, role: r.role, line: r.line, length: r.length }));
+    }
+  }
+
+  /**
+   * Spawn points in town: down the middle of the right-hand lane of every street about `TOWN_SPAWN.spacing` apart,
+   * heading along it, clear of junction mouths, of the kerbs, of the lots and of the Loop where it leaves town.
+   */
+  private citySpawns(plan: CityPlan, city: CityGround): { points: Vec3[]; headings: Vec3[] } {
+    const points: Vec3[] = [];
+    const headings: Vec3[] = [];
+    const R = plan.level;
+    for (const road of plan.roads) {
+      const cls = plan.classes[road.cls];
+      // The right-hand lane's middle: halfway between the median's edge (or the centre line) and the kerb.
+      const off = (cls.median / 2 + cls.carriageway / 2) / 2;
+      const L = road.line;
+      const n = L.length / 3;
+      if (n < 2) continue;
+      const ends = road.junctions.map((j) => plan.junctions[j].dir);
+      let along = TOWN_SPAWN.spacing / 2;
+      let walked = 0;
+      for (let i = 0; i + 1 < n && points.length < TOWN_SPAWN.most; i++) {
+        const a: Vec3 = [L[i * 3], L[i * 3 + 1], L[i * 3 + 2]];
+        const b: Vec3 = [L[i * 3 + 3], L[i * 3 + 4], L[i * 3 + 5]];
+        walked += arcMetres(a, b, R);
+        if (walked < along) continue;
+        along += TOWN_SPAWN.spacing;
+        if (ends.some((e) => arcMetres(e, a, R) < TOWN_SPAWN.clearOfJunctions)) continue;
+        const fwd = tangentToward(a, b);
+        if (!fwd) continue;
+        const right = normalize(cross(fwd, a));
+        const k = off / R;
+        const d = normalize([a[0] + right[0] * k, a[1] + right[1] * k, a[2] + right[2] * k]);
+        // On the carriageway, well off the kerb, the city on top, no lot near.
+        if (city.field(d) < KERB.face + TOWN_SPAWN.clearOfKerbs) continue;
+        if (this.landformAt(d) !== city) continue;
+        if (this.lotAt(d, SPAWN.clearOfLots)) continue;
+        points.push(d);
+        headings.push(tangentToward(d, normalize([d[0] + fwd[0] * 1e-4, d[1] + fwd[1] * 1e-4, d[2] + fwd[2] * 1e-4])) ?? fwd);
+      }
+    }
+    return { points, headings };
   }
 
   /** What the planners see: the natural ground, before anything is poured. */
@@ -280,6 +407,10 @@ export class GameWorld {
       for (let i = 0; i < set.count; i++) {
         const d = normalize([set.positions[i * 3], set.positions[i * 3 + 1], set.positions[i * 3 + 2]]);
         if (clear !== undefined && field.distance(d, clear + 1) < clear) gone.push(i);
+        // Inside the city (and on its bank) nothing of the countryside stands: the village houses and towers go too.
+        else if (this.cityGround && this.cityGround.map.boundary(d, BOUNDARY).d < CITY_PROP_CLEAR) gone.push(i);
+        // No villages on a city planet: their houses and towers go wherever they stood.
+        else if (this.cityGround && (set.kind === 'house' || set.kind === 'tower')) gone.push(i);
         ground[i] = this.coarseRadius(d);
       }
       return { ground, gone };
@@ -306,16 +437,20 @@ export class GameWorld {
   }
 
   /** Spawn points on the Loop's centre line about 12 m apart, clear of its features and junctions, heading along it. */
-  private loopSpawns(loop: Ribbon): { points: Vec3[]; headings: Vec3[] } {
+  private loopSpawns(loop: Ribbon, fromKnot = 0): { points: Vec3[]; headings: Vec3[] } {
     const points: Vec3[] = [];
     const headings: Vec3[] = [];
-    const step = Math.max(SPAWN.spacing, loop.length / SPAWN.count);
-    for (let s = 3; s < loop.length - 3 && points.length < SPAWN.count; s += step) {
+    // (From `fromKnot` on: with a city, the Loop's town knots are the main street, whose lane has its own.)
+    const s0 = fromKnot > 0 ? loop.s[fromKnot] + 20 : 3;
+    const s1 = fromKnot > 0 ? loop.length - 20 : loop.length - 3;
+    const step = Math.max(SPAWN.spacing, (s1 - s0) / SPAWN.count);
+    for (let s = s0; s < s1 && points.length < SPAWN.count; s += step) {
       // Not on a feature or just before one: a clear run ahead.
       if (loop.features.some((f) => s > f.s0 - 4 && s < f.s1 + 1)) continue;
       const i = loop.knotAtS(s);
       const d = loop.knot(i);
       if (this.landforms.some((lf) => lf.kind === 'link' && !Number.isNaN(lf.surface(d)))) continue;
+      if (this.lotAt(d, SPAWN.clearOfLots)) continue;
       points.push(d);
       headings.push(tangentToward(d, loop.knot((i + 1) % loop.n)) ?? anyTangent(d));
     }
@@ -337,6 +472,10 @@ export class GameWorld {
       const f = new Fingerprint().int(this.spec.seed).int(this.spec.attempt).int(this.spec.terraform ? 1 : 0).mm(this.radius);
       f.landforms(this.landforms);
       const R = this.radius;
+      // The city's plan (its own hash of every road, block and lot) and the lots as the world hands them out.
+      f.text(this.city?.fingerprint ?? '');
+      f.int(this.lots.length);
+      for (const l of this.lots) f.int(l.id).mms([l.dir[0] * R, l.dir[1] * R, l.dir[2] * R, l.level, l.width, l.depth, ...l.front]);
       f.int(this.spots.length);
       for (const s of this.spots) f.text(s.kind).mms([s.dir[0] * R, s.dir[1] * R, s.dir[2] * R, ...s.heading]);
       f.int(this.spawnPoints.length);
@@ -396,6 +535,25 @@ export class GameWorld {
     return this.sample(dir).radius * this.radius;
   }
 
+  /**
+   * Where a walker (a player on foot, an enemy) may stand: the one rule of the world. Never on a lot (a building
+   * stands there). On poured ground anywhere (the city's streets, the Loop and its causeways, bowls, even a bowl's floor
+   * dug below the sea, links and lanes: all of it joins the Loop). Elsewhere on natural ground that is dry (over the sea
+   * by WALK.dry) and on the landmass the city stands on (the largest: islands are out of reach). Allocation-free.
+   */
+  walkable(dir: Vec3): boolean {
+    const u = this.unitDir;
+    const l = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+    u[0] = dir[0] / l;
+    u[1] = dir[1] / l;
+    u[2] = dir[2] / l;
+    const h = this.sample(u);
+    if (this.lots.length && this.lotAt(u, 0)) return false;
+    if (this.pouredHit) return true;
+    if (h.radius * this.radius <= this.waterRadius + WALK.dry) return false;
+    return this.onMainland(u);
+  }
+
   isLand(dir: Vec3): boolean {
     return this.sample(dir).height > this.seaLevel;
   }
@@ -451,6 +609,8 @@ export class GameWorld {
     let bestDist = -1;
     for (let i = 0; i < tries; i++) {
       const d = this.vertexDir(this.mainlandVerts[Math.floor(rng.next() * this.mainlandVerts.length)]);
+      // Never inside a building: a lot (and a metre round it) is no dry spot.
+      if (this.lotAt(d, SPAWN.clearOfLots)) continue;
       const m = this.minDistance(d, avoid);
       if (m >= minMetres) return d;
       if (m > bestDist) {
@@ -533,7 +693,6 @@ export class GameWorld {
 
   /** The ground under a direction: the coarse terrain, or the poured ground where that stands higher. */
   private sample(dir: Vec3): SurfaceHit {
-    this.coarse(dir);
     this.pouredHit = false;
     const field = this.field;
     if (field) {
@@ -542,6 +701,20 @@ export class GameWorld {
       u[0] = dir[0] / l;
       u[1] = dir[1] / l;
       u[2] = dir[2] / l;
+      // Inside the city's outline the natural terrain is gone: the street is the ground, and the coarse mesh is not read.
+      const city = this.cityGround;
+      if (city && city.covers(u)) {
+        const r = field.surface(u) / this.radius;
+        const h = this.hit;
+        h.radius = r;
+        h.height = (r - 1) / this.relief;
+        h.nx = u[0];
+        h.ny = u[1];
+        h.nz = u[2];
+        this.pouredHit = true;
+        return h;
+      }
+      this.coarse(dir);
       if (field.mayBePoured(u)) {
         const r = field.surface(u) / this.radius;
         if (r > this.hit.radius) {
@@ -550,7 +723,9 @@ export class GameWorld {
           this.pouredHit = true;
         }
       }
+      return this.hit;
     }
+    this.coarse(dir);
     return this.hit;
   }
 
@@ -594,6 +769,96 @@ export class GameWorld {
     return this.hit;
   }
 
+  /**
+   * The terrain mesh's triangles that are not wholly under the city (all of them when there is none): inside the
+   * outline the street is the ground, and the coarse terrain sunk under it is neither drawn nor collided. A triangle
+   * with a vertex within half a metre of the outline stays, so the bank and the sea wall's foot keep their ground.
+   */
+  openTerrainIndices(): Uint32Array {
+    const idx = this.terrain.mesh.indices!;
+    const city = this.cityGround;
+    if (!city) return idx as Uint32Array;
+    if (this.openIndices) return this.openIndices;
+    const V = this.dirs.length / 3;
+    const under = new Uint8Array(V);
+    const d: Vec3 = [0, 0, 0];
+    const cosCap = Math.cos(Math.min(Math.PI, city.map.reach));
+    for (let v = 0; v < V; v++) {
+      d[0] = this.dirs[v * 3];
+      d[1] = this.dirs[v * 3 + 1];
+      d[2] = this.dirs[v * 3 + 2];
+      if (dot(d, city.centre) < cosCap) continue;
+      under[v] = city.map.boundary(d, BOUNDARY).d < -0.5 ? 1 : 0;
+    }
+    const out: number[] = [];
+    for (let k = 0; k < idx.length; k += 3) if (!(under[idx[k]] && under[idx[k + 1]] && under[idx[k + 2]])) out.push(idx[k], idx[k + 1], idx[k + 2]);
+    return (this.openIndices = Uint32Array.from(out));
+  }
+
+  private openIndices: Uint32Array | null = null;
+
+  /** Builds the lots' index: each lot listed in every cell its footprint, grown by LOT_MARGIN, reaches into. */
+  private indexLots(): void {
+    this.lotAxesList = this.lots.map((l) => lotAxes(l));
+    const N = this.lotCells();
+    const lists = new Map<number, number[]>();
+    const p: Vec3 = [0, 0, 0];
+    this.lots.forEach((lot, li) => {
+      const ax = this.lotAxesList[li];
+      // A lattice finer than the smallest cell (cells shrink to about half toward a face's corners), over the footprint
+      // grown by LOT_MARGIN and a step and a half more: a cell that only just reaches over the grown footprint's
+      // corner holds none of its own lattice points, but one of the wider lattice's.
+      const step = Math.min(1, (this.radius / N) * 0.9);
+      const hx = lot.width / 2 + LOT_MARGIN + 1.5 * step;
+      const hz = lot.depth / 2 + LOT_MARGIN + 1.5 * step;
+      const kx = Math.ceil((2 * hx) / step);
+      const kz = Math.ceil((2 * hz) / step);
+      for (let a = 0; a <= kx; a++) {
+        for (let b = 0; b <= kz; b++) {
+          lotPoint(ax, -hx + (2 * hx * a) / kx, 0, -hz + (2 * hz * b) / kz, p);
+          const c = cubeCell(p[0], p[1], p[2], N);
+          const l = lists.get(c) ?? [];
+          if (l[l.length - 1] !== li) l.push(li);
+          lists.set(c, l);
+        }
+      }
+    });
+    const cells = 6 * N * N;
+    this.lotStart = new Int32Array(cells + 1);
+    let n = 0;
+    for (let c = 0; c < cells; c++) {
+      this.lotStart[c] = n;
+      n += lists.get(c)?.length ?? 0;
+    }
+    this.lotStart[cells] = n;
+    this.lotItems = new Int32Array(n);
+    n = 0;
+    for (let c = 0; c < cells; c++) for (const li of lists.get(c) ?? []) this.lotItems[n++] = li;
+  }
+
+  /** Cells per face edge of the lots' index: about 4 m at a face's middle. */
+  private lotCells(): number {
+    return Math.max(8, Math.ceil((2 * this.radius) / 4));
+  }
+
+  /**
+   * The lot whose footprint, grown by `margin` metres, holds the ground under `dir` (any length), or null. Fast and
+   * allocation-free for margins up to LOT_MARGIN (2 m); larger ones look at every lot.
+   */
+  lotAt(dir: Vec3, margin = 0): Lot | null {
+    if (!this.lots.length) return null;
+    if (margin > LOT_MARGIN) {
+      for (let i = 0; i < this.lots.length; i++) if (lotContains(this.lots[i], this.lotAxesList[i], dir, margin)) return this.lots[i];
+      return null;
+    }
+    const c = cubeCell(dir[0], dir[1], dir[2], this.lotCells());
+    for (let k = this.lotStart[c]; k < this.lotStart[c + 1]; k++) {
+      const i = this.lotItems[k];
+      if (lotContains(this.lots[i], this.lotAxesList[i], dir, margin)) return this.lots[i];
+    }
+    return null;
+  }
+
   private findSpawnPoints(): Vec3[] {
     const rng = new Rng(mixSeed(this.spec.params.seed, 0x5ba7));
     const R = this.radius;
@@ -613,6 +878,7 @@ export class GameWorld {
     for (let i = 0; i < SPAWN.tries && points.length < SPAWN.count; i++) {
       const d = this.vertexDir(this.mainlandVerts[Math.floor(rng.next() * this.mainlandVerts.length)]);
       if (this.slope(d) > SPAWN.maxSlope) continue;
+      if (this.lotAt(d, SPAWN.clearOfLots)) continue;
       if (points.some((p) => arcMetres(p, d, R) < SPAWN.spacing)) continue;
       // Chord distance is close enough at these few metres.
       if (solid.some((s) => (1 - dot(s.dir, d)) * 2 * R * R < s.clear * s.clear)) continue;

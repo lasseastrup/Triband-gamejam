@@ -4,7 +4,8 @@ import { toonGradient } from '@engine/render/look.js';
 import { GROUND_GROUPS, RAIL_GROUPS } from '../skate/chassis.js';
 import { Rail } from '../skate/rail.js';
 import { SHADOW_LAYER } from '../render/SunShadow';
-import { DISTRICT_COLOURS, PAINT, type Landform, type RailSpec } from '../shared/world/landforms';
+import { CityGround, DISTRICT_COLOURS, PAINT, type Landform, type RailSpec } from '../shared/world/landforms';
+
 import type { PlanetPark, PlanetRail } from './PlanetPark';
 
 /**
@@ -39,8 +40,188 @@ export interface BuiltLandforms {
   colliders: RAPIER.Collider[];
   /** Per landform id: its rails, as the park's PlanetRails (copings, curbs). */
   rails: Map<number, PlanetRail[]>;
-  triangles: number;
+  /** The city's tiles and kerb rails, built near the board first (null on a planet without one). */
+  city: CityTiles | null;
+  /** Triangles drawn so far (the city's grow as its tiles are built). */
+  readonly triangles: number;
   dispose(): void;
+}
+
+/**
+ * The city's ground on the client, tile by tile: each tile a mesh and a trimesh collider, and with it the kerb rails of
+ * every group it lists (each group once). `ensure` builds what lies within some metres of a point at once and then
+ * more, nearest first, until a time budget is spent: the first frame builds the streets round the board, and the rest
+ * comes a few tiles a frame. The room never builds any of it.
+ */
+export class CityTiles {
+  /** Tiles built and in all; triangles drawn; milliseconds spent building. */
+  built = 0;
+  readonly total: number;
+  triangles = 0;
+  ms = 0;
+  private readonly done: Uint8Array;
+  private readonly groupDone: Uint8Array;
+  private readonly colour = new THREE.Color();
+
+  constructor(
+    private readonly RAPIER: typeof import('@dimforge/rapier3d-compat').default,
+    private readonly physics: RAPIER.World,
+    private readonly body: RAPIER.RigidBody,
+    private readonly park: PlanetPark,
+    readonly ground: CityGround,
+    private readonly group: THREE.Group,
+    private readonly material: THREE.Material,
+    private readonly colliders: RAPIER.Collider[],
+    private readonly rails: PlanetRail[],
+    private readonly disposables: { dispose(): void }[],
+  ) {
+    this.total = ground.pieces.length;
+    this.done = new Uint8Array(this.total);
+    this.groupDone = new Uint8Array(ground.groupCount);
+  }
+
+  /** Disposed with its landforms: builds nothing more (its physics world is gone). */
+  close(): void {
+    this.closed = true;
+  }
+  private closed = false;
+
+  /** Everything built? */
+  get complete(): boolean {
+    return this.built === this.total;
+  }
+
+  /**
+   * Builds every tile within `metres` of `dir` (unit), then more, nearest first, while less than `budgetMs` has gone
+   * and fewer than `most` of those more are built. Returns the tiles built. (Physics passes `budgetMs` Infinity and a
+   * count: which colliders exist after a tick must not depend on the clock.)
+   */
+  ensure(dir: readonly number[], metres: number, budgetMs: number, most = Infinity): number {
+    if (this.complete || this.closed) return 0;
+    const t0 = performance.now();
+    const R = this.ground.Rm;
+    const order: { i: number; m: number }[] = [];
+    this.ground.pieces.forEach((p, i) => {
+      if (this.done[i]) return;
+      const c = p.centre;
+      const a = Math.acos(Math.max(-1, Math.min(1, c[0] * dir[0] + c[1] * dir[1] + c[2] * dir[2])));
+      order.push({ i, m: Math.max(0, a - p.reach) * R });
+    });
+    order.sort((x, y) => x.m - y.m || x.i - y.i);
+    let n = 0;
+    let more = 0;
+    for (const { i, m } of order) {
+      if (m > metres) {
+        if (more >= most || performance.now() - t0 >= budgetMs) break;
+        more++;
+      }
+      this.buildTile(i);
+      n++;
+    }
+    this.ms += performance.now() - t0;
+    return n;
+  }
+
+  private buildTile(i: number): void {
+    this.done[i] = 1;
+    this.built++;
+    const piece = this.ground.pieces[i];
+    const m = piece.mesh();
+    const idx = m.parts[0].indices;
+    if (idx.length) {
+      const col = new Float32Array(m.paint.length * 3);
+      for (let v = 0; v < m.paint.length; v++) {
+        paintColour(m.paint[v], m.district[v], this.colour);
+        col[v * 3] = this.colour.r;
+        col[v * 3 + 1] = this.colour.g;
+        col[v * 3 + 2] = this.colour.b;
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(m.positions, 3));
+      g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      g.setIndex(new THREE.BufferAttribute(idx, 1));
+      g.computeVertexNormals();
+      g.computeBoundingSphere();
+      const mesh = new THREE.Mesh(g, this.material);
+      mesh.name = `City ${piece.key}`;
+      mesh.receiveShadow = true;
+      mesh.layers.enable(SHADOW_LAYER);
+      this.group.add(mesh);
+      this.disposables.push(g);
+      this.triangles += idx.length / 3;
+      const c = this.physics.createCollider(this.RAPIER.ColliderDesc.trimesh(m.positions, idx).setCollisionGroups(GROUND_GROUPS).setFriction(0.6), this.body);
+      this.colliders.push(c);
+      this.park.addGround(c, m.parts[0].tag.name);
+    }
+    for (const g of piece.groups) {
+      if (this.groupDone[g]) continue;
+      this.groupDone[g] = 1;
+      const specs = this.ground.groupRails(g);
+      if (!specs.length) continue;
+      const pos: number[] = [];
+      const cols: number[] = [];
+      const ids: number[] = [];
+      for (const spec of specs) {
+        const tube = tubeMesh(spec);
+        const base = pos.length / 3;
+        paintColour(PAINT.coping, spec.district, this.colour);
+        for (let v = 0; v < tube.positions.length / 3; v++) {
+          pos.push(tube.positions[v * 3], tube.positions[v * 3 + 1], tube.positions[v * 3 + 2]);
+          cols.push(this.colour.r, this.colour.g, this.colour.b);
+        }
+        for (let k = 0; k < tube.indices.length; k++) ids.push(tube.indices[k] + base);
+        this.rails.push(addRail(this.RAPIER, this.physics, this.body, this.park, this.colliders, spec, tube));
+      }
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(pos), 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(cols), 3));
+      geo.setIndex(new THREE.BufferAttribute(Uint32Array.from(ids), 1));
+      geo.computeVertexNormals();
+      geo.computeBoundingSphere();
+      const mesh = new THREE.Mesh(geo, this.material);
+      mesh.name = `Kerbs ${g}`;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.layers.enable(SHADOW_LAYER);
+      this.group.add(mesh);
+      this.disposables.push(geo);
+      this.triangles += ids.length / 3;
+    }
+  }
+}
+
+/** A rail's tube as a collider and the park's rail (upstream's Rail in planet metres). */
+function addRail(
+  RAPIER: typeof import('@dimforge/rapier3d-compat').default,
+  physics: RAPIER.World,
+  body: RAPIER.RigidBody,
+  park: PlanetPark,
+  colliders: RAPIER.Collider[],
+  spec: RailSpec,
+  tube: { positions: Float32Array; indices: Uint32Array },
+): PlanetRail {
+  const c = physics.createCollider(RAPIER.ColliderDesc.trimesh(tube.positions, tube.indices).setCollisionGroups(RAIL_GROUPS).setFriction(0.6), body);
+  colliders.push(c);
+  const rail = new Rail(spec.name, spec.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])), {
+    closed: spec.closed,
+    surfaceOffset: spec.surfaceOffset,
+  });
+  const box = new THREE.Box3();
+  for (let v = 0; v < tube.positions.length / 3; v++) box.expandByPoint(new THREE.Vector3(tube.positions[v * 3], tube.positions[v * 3 + 1], tube.positions[v * 3 + 2]));
+  return park.addRail(c, rail, box);
+}
+
+/** Every live build's GPU resources (geometries and materials) not yet disposed. */
+const LIVE = new Set<{ dispose(): void }[]>();
+
+/**
+ * Geometries and materials of the landforms (the city's tiles and kerbs included) built and not yet disposed, over
+ * every PlanetWorld alive: after the last one's dispose() it is 0. Tiles still queued own nothing until built.
+ */
+export function liveLandformResources(): number {
+  let n = 0;
+  for (const list of LIVE) n += list.length;
+  return n;
 }
 
 export function buildLandforms(
@@ -49,6 +230,7 @@ export function buildLandforms(
   body: RAPIER.RigidBody,
   landforms: readonly Landform[],
   park: PlanetPark,
+  options: { lazyCity?: boolean } = {},
 ): BuiltLandforms {
   const group = new THREE.Group();
   group.name = 'Landforms';
@@ -62,7 +244,21 @@ export function buildLandforms(
   const tubeIndices: number[] = [];
   const colour = new THREE.Color();
 
+  const disposables: { dispose(): void }[] = [];
+  LIVE.add(disposables);
+  const material = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient() });
+  disposables.push(material);
+  let city: CityTiles | null = null;
   for (const lf of landforms) {
+    if (lf instanceof CityGround) {
+      // The city: a mesh and a collider per tile (about 24 m) and its kerb rails per group, built near the board first
+      // (CityTiles.ensure), so the half behind the planet is culled and the broad phase sees small boxes.
+      const list: PlanetRail[] = [];
+      rails.set(lf.id, list);
+      city = new CityTiles(RAPIER, physics, body, park, lf, group, material, colliders, list, disposables);
+      if (!options.lazyCity) city.ensure(lf.centre, Infinity, Infinity);
+      continue;
+    }
     const m = lf.mesh();
     const base = positions.length / 3;
     const V = m.positions.length / 3;
@@ -93,25 +289,11 @@ export function buildLandforms(
         tubeColours.push(colour.r, colour.g, colour.b);
       }
       for (let k = 0; k < tube.indices.length; k++) tubeIndices.push(tube.indices[k] + tb);
-      const c = physics.createCollider(
-        RAPIER.ColliderDesc.trimesh(tube.positions, tube.indices).setCollisionGroups(RAIL_GROUPS).setFriction(0.6),
-        body,
-      );
-      colliders.push(c);
-      const rail = new Rail(spec.name, spec.points.map((p) => new THREE.Vector3(p[0], p[1], p[2])), {
-        closed: spec.closed,
-        surfaceOffset: spec.surfaceOffset,
-      });
-      const box = new THREE.Box3();
-      for (let v = 0; v < tube.positions.length / 3; v++) box.expandByPoint(new THREE.Vector3(tube.positions[v * 3], tube.positions[v * 3 + 1], tube.positions[v * 3 + 2]));
-      list.push(park.addRail(c, rail, box));
+      list.push(addRail(RAPIER, physics, body, park, colliders, spec, tube));
     }
     rails.set(lf.id, list);
   }
 
-  const disposables: { dispose(): void }[] = [];
-  const material = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient() });
-  disposables.push(material);
   const add = (pos: number[], col: number[], idx: number[], name: string, shadow: boolean) => {
     if (!idx.length) return;
     const g = new THREE.BufferGeometry();
@@ -134,8 +316,16 @@ export function buildLandforms(
     group,
     colliders,
     rails,
-    triangles: (indices.length + tubeIndices.length) / 3,
-    dispose: () => disposables.forEach((d) => d.dispose()),
+    city,
+    get triangles() {
+      return (indices.length + tubeIndices.length) / 3 + (city?.triangles ?? 0);
+    },
+    dispose: () => {
+      city?.close();
+      disposables.forEach((d) => d.dispose());
+      disposables.length = 0;
+      LIVE.delete(disposables);
+    },
   };
 }
 

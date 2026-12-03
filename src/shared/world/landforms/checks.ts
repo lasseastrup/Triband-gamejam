@@ -80,7 +80,10 @@ export function levelDesign(world: GameWorld, samples = 6000): LevelDesign {
       }
     }
   }
-  const loopIndex = lfs.findIndex((lf) => lf === world.loop);
+  // The poured Loop (with a city, world.loop is the closed line and its poured stretch is the landform 'loop'); the
+  // city is reached from it where it leaves town.
+  const loopIndex = lfs.findIndex((lf) => lf.kind === 'loop');
+  const loopLf = loopIndex >= 0 ? lfs[loopIndex] : null;
   const seen = new Set<number>();
   if (loopIndex >= 0) {
     const queue = [loopIndex];
@@ -91,7 +94,7 @@ export function levelDesign(world: GameWorld, samples = 6000): LevelDesign {
     }
   }
   const unreachedDistricts = world.districts
-    .filter((d) => !lfs.some((lf, i) => seen.has(i) && lf !== world.loop && lf.district === d.id))
+    .filter((d) => !lfs.some((lf, i) => seen.has(i) && lf !== loopLf && lf.district === d.id))
     .map((d) => d.name);
 
   // Overlaps: any touching pair other than a link or lane and what it starts on, or a link and its own target.
@@ -101,7 +104,8 @@ export function levelDesign(world: GameWorld, samples = 6000): LevelDesign {
       if (b <= a) continue;
       const A = lfs[a];
       const B = lfs[b];
-      const meant = (x: Landform, y: Landform) => (x as { joinStart?: Landform | null }).joinStart === y || (x.kind === 'link' && x.name === `Link to ${y.name}`);
+      const meant = (x: Landform, y: Landform) =>
+        (x as { joinStart?: Landform | null }).joinStart === y || (x.kind === 'link' && x.name === `Link to ${y.name}`) || (x.kind === 'loop' && y.kind === 'city');
       if (!meant(A, B) && !meant(B, A)) overlaps.push(`${A.name} / ${B.name}`);
     }
   }

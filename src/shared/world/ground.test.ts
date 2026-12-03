@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { dot, moveAlong, normalize, tangentToward, type Vec3 } from '../math';
 import { buildGameWorld, type GameWorld } from './index';
-import { Bowl, Ribbon, type Landform } from './landforms';
+import { Bowl, CityGround, KERB, Ribbon, type Landform } from './landforms';
 
 /**
  * The ground must not lie and the board must not catch: what the board rides (`groundRadius`) and what is drawn and
@@ -98,7 +98,15 @@ describe.each(SEEDS)('the ground of seed %i', (seed) => {
           ]) {
             const p: Vec3 = [0, 0, 0];
             for (let a = 0; a < 3; a++) p[a] = P[I[t] * 3 + a] * wa + P[I[t + 1] * 3 + a] * wb + P[I[t + 2] * 3 + a] * wc;
-            const f = lf.surface(normalize(p));
+            const d = normalize(p);
+            // The city's kerb face (4 cm, and the 3.5 cm its chords may stray where a kerb curves) and its sea wall are
+            // not the street's surface: they are the step and the wall between surfaces.
+            if (lf instanceof CityGround) {
+              const s = lf.field(d);
+              if (s > -0.035 && s < KERB.face + 0.035) continue;
+              if ([I[t], I[t + 1], I[t + 2]].some((v) => Math.hypot(P[v * 3], P[v * 3 + 1], P[v * 3 + 2]) < lf.level - KERB.height - 0.1)) continue;
+            }
+            const f = lf.surface(d);
             const off = Number.isNaN(f) ? Infinity : Math.abs(Math.hypot(p[0], p[1], p[2]) - f);
             const key = `${lf.kind}/${part.tag.name.split(' ')[0]}`;
             const e = worst.get(key) ?? { v: 0, where: '' };

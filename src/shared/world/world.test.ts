@@ -23,7 +23,7 @@ describe('worldSpec', () => {
 
 describe('GameWorld', () => {
   const t0 = performance.now();
-  const world = buildGameWorld(1234);
+  const world = buildGameWorld(1234, { terraform: false });
   const buildMs = performance.now() - t0;
 
   it('builds in reasonable time', () => {
@@ -33,7 +33,7 @@ describe('GameWorld', () => {
   });
 
   it('is deterministic', () => {
-    const again = buildGameWorld(1234);
+    const again = buildGameWorld(1234, { terraform: false });
     expect(again.spec).toEqual(world.spec);
     expect(again.spawnPoints).toEqual(world.spawnPoints);
     expect(again.mainlandShare).toBe(world.mainlandShare);

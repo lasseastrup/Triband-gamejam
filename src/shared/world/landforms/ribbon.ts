@@ -509,7 +509,9 @@ export class Ribbon implements Landform {
    * feather past 10° on lanes graded at 10 %.
    */
   private curveDip(p: RibbonPoint): number {
-    if (!this.joinStart || p.s > JOIN + 1.5) return 0;
+    // Where it joins what it starts on, and anywhere along an open ribbon (a lane's grade turning up out of a dip: a
+    // coarse chord across the dip stood 1.9 cm over a lane's edge). The Loop's own curves are its features'.
+    if (this.closed) return 0;
     const a = 1.5;
     const hw = this.halfWidth;
     const t = clamp(p.t, -hw, hw);

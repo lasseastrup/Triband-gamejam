@@ -385,7 +385,8 @@ export class App {
    * Shred Planet: shows a world built elsewhere (its parameters, its terrain and its props, as GameWorld holds them).
    * Needs `externalWorld`.
    */
-  showWorld(params: PlanetParams, terrain: TerrainResult, props: PropPlacement): void {
+  /** `terrainIndices`, when given, are the terrain triangles to draw (GameWorld.openTerrainIndices: not under the city). */
+  showWorld(params: PlanetParams, terrain: TerrainResult, props: PropPlacement, terrainIndices?: Uint32Array): void {
     const next = sanitizeParams(params, this.params);
     const seedChanged = next.seed !== this.params.seed;
     this.params = next;
@@ -393,7 +394,7 @@ export class App {
     this.applyLook();
     if (seedChanged) this.space.build(this.renderer, this.scene, next.seed);
     const shape = shapeParamsOf(next, this.quality.maxFrequency);
-    this.planet.setTerrain(terrain, effectiveHeightScale(shape), shape.lowPoly);
+    this.planet.setTerrain(terrain, effectiveHeightScale(shape), shape.lowPoly, terrainIndices);
     this.planet.setProps(props);
     this.regenerate({ terrain: false, moons: true }, false);
     this.hasTerrain = true;
