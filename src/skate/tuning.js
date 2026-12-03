@@ -296,8 +296,10 @@ export const RIDER = defineTuning('skate-rider', {
 /** ActorSkateboardAudioModule + SkateboardAudioData. */
 export const AUDIO = defineTuning('skate-audio', {
 	volume: s('Master volume', 0, 2, 0.05, 1),
-	rollLevel: s('Roll: level', 0, 2, 0.05, 0.55),
-	chargeRollLevel: s('Roll: level while charging', 0, 2, 0.05, 0.9),
+	// FEATHERLESS 2026-11-06: 0.55 and 0.9 are RollerbladeAudioData's; SkateboardAudioData leaves both at their default
+	// 1 (no louder roll while charging). audio.js drops its x2 with this, so the cruising level stays within 1 dB.
+	rollLevel: s('Roll: level', 0, 2, 0.05, 1),
+	chargeRollLevel: s('Roll: level while charging', 0, 2, 0.05, 1),
 	rollLevelSmoothing: s('Roll: level smoothing', 0, 30, 0.5, 6),
 	effectSmoothing: s('Roll: smoothing', 0, 30, 0.5, 10),
 	pushBoostAmount: s('Push: roll boost', 0, 2, 0.01, 0.584),
@@ -307,6 +309,13 @@ export const AUDIO = defineTuning('skate-audio', {
 	landMinSpeed: s('Land: from this impact speed', 0, 10, 0.1, 1.5, 'm/s'),
 	landMaxSpeed: s('Land: loudest at', 0, 20, 0.5, 8, 'm/s'),
 	landCooldown: s('Land: cooldown', 0, 1, 0.01, 0.08, 's'),
+	// FEATHERLESS 2026-11-06: wall and prop bumps (SkateboardAudioData._impactMinSpeed/_impactMaxSpeed/_impactCooldown).
+	impactMinSpeed: s('Impact: from this closing speed', 0, 10, 0.1, 2, 'm/s'),
+	impactMaxSpeed: s('Impact: loudest at', 0, 20, 0.5, 10, 'm/s'),
+	impactCooldown: s('Impact: cooldown', 0, 1, 0.01, 0.15, 's'),
+	// FEATHERLESS 2026-11-25: boards out of earshot stop their loops and skip one-shots (VehicleAudibleRange). Featherless
+	// cuts at MaxAudibleDistance 10 m; here the cut sits where this file's own falloff reaches silence (2 m + 2.5 x 10 m).
+	cullAudio: b('Cull: silence boards out of earshot', true),
 });
 
 /**

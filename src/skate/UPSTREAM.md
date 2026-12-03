@@ -13,7 +13,7 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 
 | File | Upstream path | Local changes |
 |---|---|---|
-| `audio.js` | `skateshop/src/skate/audio.js` | none |
+| `audio.js` | `skateshop/src/skate/audio.js` | Featherless changes, see below |
 | `board.js` | `skateshop/src/skate/board.js` | Featherless changes, see below |
 | `camera.js` | `skateshop/src/skate/camera.js` | none |
 | `chassis.js` | `skateshop/src/skate/chassis.js` | none |
@@ -70,6 +70,9 @@ merging upstream, keep them unless upstream has made the same change.
 | `drive.js` (`isWall`) | A dynamic body is pushed, not glanced off | `IsWall` (present before the port) |
 | `grind.js` (`chargePosed`) | The crouch on a rail waits for the ollie's tap threshold, so a tap goes straight to the jump | `ChargePosed` (present before the port) |
 | `grind.js` (`deckContact`) | The rail under the deck is clipped to the grindable range | `TryRailUnderDeck` (present before the port) |
+| `audio.js` (`_tickAudible`, `_play`, `update`, `event`) | A board out of earshot plays nothing: checked ~3 times a second, staggered, with hysteresis; no listener means audible | `VehicleAudibleRange`, 557b1f745 (2026-11-25) |
+| `audio.js` (`_impact`, `event`), `tuning.js` (`AUDIO.impact*`, `AUDIO.cullAudio`) | Wall and prop bumps play the impact sound (floors and ceilings do not) | `ActorSkateboardAudioModule.TryPlayImpact`, 2026-11-06 |
+| `audio.js` (`update`), `tuning.js` (`AUDIO.rollLevel`, `chargeRollLevel`) | Roll levels 1 and 1 without the ×2 (the port had the blades' 0.55 and 0.9), grind effect eased by speed | `SkateboardAudioData.asset` (`_grindBySpeed`) |
 
 ## Updating from upstream
 

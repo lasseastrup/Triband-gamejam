@@ -28,6 +28,15 @@ const SFX = {
 const buffers = {};
 let loading = null;
 
+// FEATHERLESS 2026-11-25: VehicleAudibleRange. "Checked a few times a second and staggered per vehicle, with hysteresis so
+// a vehicle at the edge does not flick its loops on and off."
+const AUDIBLE_CHECK_INTERVAL = 0.33;
+const AUDIBLE_STOP_RADIUS_SCALE = 1.15; // "Comes audible at the max distance, drops out only past this much further."
+let audibleSeed = 0;
+// FEATHERLESS 2026-11-06: ActorSkateboardAudioModule.MaxImpactNormalY: "contacts steeper than this count as floor, not an impact."
+const MAX_IMPACT_NORMAL_Y = 0.5;
+const smoothStep01 = (t) => t * t * (3 - 2 * t);
+
 /** The decoded sounds by kind (roll, push, ollie, land, grind, grindStart, impact), for rendering a clip's sound. */
 export function skateSoundBuffers() {
 	return buffers;
@@ -68,6 +77,11 @@ export class SkateAudio {
 		this.pushBoostRaw = 0;
 		this.pushBoost = 0;
 		this.landCooldown = 0;
+		this.impactCooldown = 0; // FEATHERLESS 2026-11-06: _impactCooldownTimer
+		// FEATHERLESS 2026-11-25: VehicleAudibleRange (the first check is not waited for, then staggered per board).
+		this.audible = true;
+		this.audibleChecked = false;
+		this.audibleTimer = ((audibleSeed++ * 37) % 100) / 100 * AUDIBLE_CHECK_INTERVAL;
 		this.grindParam = 0;
 		this.probePrev = null;
 		this.muted = false;
@@ -87,7 +101,7 @@ export class SkateAudio {
 		const rate = s.pitch * (1 + ((Math.random() * 2 - 1) * s.pv) / 100);
 		const level = s.volume * (1 + ((Math.random() * 2 - 1) * s.vv) / 100) * effect * gainMul * AUDIO.volume;
 		if (!this.muted) this.onPlay?.(kind, index, rate, level); // a camcorder's mic hears it from where it stands
-		if (!ctx || !list?.length || this.muted) return null;
+		if (!ctx || !list?.length || this.muted || !this.audible) return null; // FEATHERLESS 2026-11-25: no one-shots out of earshot
 		const src = ctx.createBufferSource();
 		src.buffer = list[index % list.length];
 		src.playbackRate.value = rate;
@@ -122,6 +136,31 @@ export class SkateAudio {
 		h.src.stop(t + fade + 0.05);
 	}
 
+	// FEATHERLESS 2026-11-25: new method (audible-range culling).
+	/**
+	 * FEATHERLESS 2026-11-25: VehicleAudibleRange.Tick. Whether this board is near enough to be heard, measured ~3x a
+	 * second. Featherless cuts at AudioData.MaxAudibleDistance (10 m) under Unity's own 3D roll-off; here it cuts where
+	 * _distanceGain reaches silence (2 m + 2.5 x maxDistance), so nothing audible is lost. No listener: audible.
+	 */
+	_tickAudible(dt) {
+		if (!AUDIO.cullAudio || !this.listener) {
+			this.audible = true;
+			return;
+		}
+		this.audibleTimer -= dt;
+		if (this.audibleChecked && this.audibleTimer > 0) return;
+		this.audibleTimer = AUDIBLE_CHECK_INTERVAL;
+		this.audibleChecked = true;
+		const ear = this.listener();
+		if (!ear) {
+			this.audible = true;
+			return;
+		}
+		const cut = 2 + Math.max(1, this.maxDistance * 2.5);
+		const radius = this.audible ? cut * AUDIBLE_STOP_RADIUS_SCALE : cut;
+		this.audible = ear.distanceToSquared(this.board.chassis.position) <= radius * radius;
+	}
+
 	_distanceGain() {
 		if (!this.listener) return 1;
 		const ear = this.listener();
@@ -137,11 +176,28 @@ export class SkateAudio {
 		else if (e.type === 'grindStart') {
 			this._play('grindStart');
 			this.grindParam = 0;
-			this.grind = this._loop('grind');
-		} else if (e.type === 'grindEnd') {
+			if (this.audible) this.grind = this._loop('grind'); // FEATHERLESS 2026-11-25: UpdateGrindLoop(audible)
+		} else if (e.type === 'impact') this._impact(e.speed, e.normal); // FEATHERLESS 2026-11-06: HandleBodyBlocked
+		else if (e.type === 'grindEnd') {
 			this._stop(this.grind, 0.15);
 			this.grind = null;
 		}
+	}
+
+	// FEATHERLESS 2026-11-06: new method (impact sounds).
+	/**
+	 * FEATHERLESS 2026-11-06: ActorSkateboardAudioModule.TryPlayImpact, a bump into a wall or a prop (the drive's backstop
+	 * reports the speed it took away). "Floor and ceiling hits are landings (which have their own sound), not bumps into
+	 * walls or props." "Light bump -> soft/low effectParam, hard crash -> full." The effect scales the level here, as for
+	 * the pushes and landings (the Sfx asset's own effect-to-volume/pitch curve is not ported).
+	 */
+	_impact(speed, normal) {
+		if (speed < AUDIO.impactMinSpeed) return;
+		if (normal && Math.abs(normal.y) > MAX_IMPACT_NORMAL_Y) return;
+		if (this.impactCooldown > 0) return;
+		this.impactCooldown = AUDIO.impactCooldown;
+		const intensity = Math.min(1, Math.max(0, (speed - AUDIO.impactMinSpeed) / Math.max(0.01, AUDIO.impactMaxSpeed - AUDIO.impactMinSpeed)));
+		this._play('impact', 0.3 + 0.7 * intensity);
 	}
 
 	_onPush() {
@@ -155,9 +211,20 @@ export class SkateAudio {
 		dt = Math.max(0, dt);
 		const B = this.board, S = B.state, ctx = this.ctx;
 		if (this.landCooldown > 0) this.landCooldown -= dt;
+		if (this.impactCooldown > 0) this.impactCooldown -= dt; // FEATHERLESS 2026-11-06
+		this._tickAudible(dt); // FEATHERLESS 2026-11-25
 		this._landings(); // heard (onPlay) even before the audio has started
 		if (!ctx) return;
-		const riding = B.riding && !this.muted;
+		// FEATHERLESS 2026-11-25: "var rolling = _inputData.HasDriver && !_vehicleData.RiderDown && audible;" and the grind
+		// loop stops out of earshot too (UpdateGrindLoop).
+		if (!this.audible && this.grind) {
+			this._stop(this.grind, 0.15);
+			this.grind = null;
+		} else if (this.audible && !this.grind && S.isGrinding) {
+			this.grindParam = 0;
+			this.grind = this._loop('grind');
+		}
+		const riding = B.riding && !this.muted && this.audible;
 		if (riding && !this.roll) {
 			this.roll = this._loop('roll');
 			this.rollParam = 0;
@@ -177,13 +244,16 @@ export class SkateAudio {
 			const applied = Math.min(1, this.rollParam + this.pushBoost * duck);
 			const levelTarget = S.ollieCharging && grounded ? AUDIO.chargeRollLevel : AUDIO.rollLevel;
 			this.rollLevel += (levelTarget - this.rollLevel) * (1 - Math.exp(-AUDIO.rollLevelSmoothing * dt));
+			// FEATHERLESS 2026-11-06: no x2 below any more: the skateboard's roll levels are 1 (tuning.js), not the blades' 0.55.
 			// Featherless's loop maps the parameter to volume (0..1) and pitch; here pitch eases from 0.8 to 1.15.
-			this.roll.gain.gain.setTargetAtTime(SFX.roll.volume * applied * this.rollLevel * 2 * this._distanceGain() * AUDIO.volume, ctx.currentTime, 0.03);
+			this.roll.gain.gain.setTargetAtTime(SFX.roll.volume * applied * this.rollLevel * this._distanceGain() * AUDIO.volume, ctx.currentTime, 0.03);
 			this.roll.src.playbackRate.setTargetAtTime(0.8 + 0.35 * applied, ctx.currentTime, 0.05);
 		}
 		if (this.grind) {
 			const sp = Math.min(1, B.chassis.linearVelocity.length() / Math.max(0.01, S.topSpeed));
-			this.grindParam += (0.4 + 0.6 * sp - this.grindParam) * k;
+			// FEATHERLESS 2026-11-09: port gap, SkateboardAudioData._grindBySpeed (set 2026-06-25): the curve is (0, 0.4) to (1, 1) with flat ends, an
+			// ease in and out, not a straight line.
+			this.grindParam += (0.4 + 0.6 * smoothStep01(sp) - this.grindParam) * k;
 			this.grind.gain.gain.setTargetAtTime(SFX.grind.volume * this.grindParam * this._distanceGain() * AUDIO.volume, ctx.currentTime, 0.03);
 		}
 	}
@@ -218,7 +288,7 @@ export class SkateAudio {
 		const grounded = S.anyProbeGrounded && !S.isGrinding;
 		const applied = Math.min(1, this.rollParam + this.pushBoost * (grounded ? 1 : 0));
 		return {
-			roll: this.roll ? SFX.roll.volume * applied * this.rollLevel * 2 * AUDIO.volume : 0,
+			roll: this.roll ? SFX.roll.volume * applied * this.rollLevel * AUDIO.volume : 0,
 			rollRate: 0.8 + 0.35 * applied,
 			grind: this.grind ? SFX.grind.volume * this.grindParam * AUDIO.volume : 0,
 		};
