@@ -47,6 +47,19 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
    signedSpeed, dt, grounded)` (the wheels roll; `src/rider/SkaterRig.ts` calls it each frame, and a board drawn from
    network packs calls it the same way). Each spot is marked `// PLANET:`. Upstream's shop (the drawn deck, designs)
    is kept as it is, switched off.
+4. `board.js` (`IMPACT_MAX_NORMAL_Y`, `IMPACT_RAIL_GRACE`, `step`, `_tagBackstopImpacts`, `_impactCounts`,
+   `afterWorldStep`): the game reads `impact` to decide a hard slam, so it is trustworthy. Each impact names what it hit:
+   `collider` (the other collider's handle) and `source` (`'contact'` or `'backstop'`; the backstop's own event from
+   drive.js has no collider, so it is found again with `world.projectPoint` at the hit point, the chassis excluded, and
+   dropped if nothing is there). None comes from a floor or a ceiling (`|normal.y|` over 0.5, the impact sound's own
+   rule), the board's own parts, a sensor, the rail it grinds or is about to (or for 0.25 s after), or a speculative
+   contact (a solver contact further off than this tick's closing travel + 1 cm); one per collider per tick (the
+   backstop's and the contact's events for the same wall were both sent).
+5. `tuning.js` (`RIDER.riderDrop`): -0.025, not -0.02, for the new deck (0.27 m wide, 1.2 cm lower in the middle): the
+   soles stood 4 to 9 mm over it in Cruise, Charge, Push and fakie; now within 4 mm (measured with the bear's
+   `Foot_L` / `Foot_R` vertices raycast onto the deck).
+6. `tuning.js` (`RIDER.maxLeanAngle`): 28°, not Featherless's 40°. The lean bends the spine at its base, which sits a
+   third of the way up the bear and over half way up the Sasquatch, so the same angle tips much more of the bear.
 
 That is all. Everything else the game needs is done from outside the vendored files:
 
@@ -83,7 +96,9 @@ merging upstream, keep them unless upstream has made the same change.
 | `audio.js` (`_tickAudible`, `_play`, `update`, `event`) | A board out of earshot plays nothing: checked ~3 times a second, staggered, with hysteresis; no listener means audible | `VehicleAudibleRange`, 557b1f745 (2026-11-25) |
 | `audio.js` (`_impact`, `event`), `tuning.js` (`AUDIO.impact*`, `AUDIO.cullAudio`) | Wall and prop bumps play the impact sound (floors and ceilings do not) | `ActorSkateboardAudioModule.TryPlayImpact`, 2026-11-06 |
 | `audio.js` (`update`), `tuning.js` (`AUDIO.rollLevel`, `chargeRollLevel`) | Roll levels 1 and 1 without the ×2 (the port had the blades' 0.55 and 0.9), grind effect eased by speed | `SkateboardAudioData.asset` (`_grindBySpeed`) |
-| `rider.js` (`TRANSITIONS`, `ANY`, `enter`, `_params`, `_poseLayers`, `render`, `setBoneWorldQuaternion`) | Animator details the port missed: 0.15 offset into the charge, 0.25 s blends into 5-0 / Nosegrind / 50-50, the fakie blend at rate 8 with its snap, deck roll from the applied steer and the board's own yaw rate (none in a launch), lean keeping the head, the rail frame held through fades and turned for the Tailslide switch. Checked headless only (no NaN, states and pushes run); the visual pass waits for the bear | Skateboard animator controller, `RiderPose`, `DeckRoll`, `RiderLean`, `BoardPose` (present before the port) |
+| `rider.js` (`TRANSITIONS`, `ANY`, `enter`, `_params`, `_poseLayers`, `render`, `setBoneWorldQuaternion`) | Animator details the port missed: 0.15 offset into the charge, 0.25 s blends into 5-0 / Nosegrind / 50-50, the fakie blend at rate 8 with its snap, deck roll from the applied steer and the board's own yaw rate (none in a launch), lean keeping the head, the rail frame held through fades and turned for the Tailslide switch. Checked on the bear (2026-12-03), frame by frame, side-on and three-quarter | Skateboard animator controller, `RiderPose`, `DeckRoll`, `RiderLean`, `BoardPose` (present before the port) |
+| `rider.js` (`enter`, `_transitions`, `update`: `transitionLeft`) | No interruption: while a transition runs, the destination's own transitions wait for it to finish (the port checked them at once, so a take-off went Ollie Jump > Land Low > Ollie Jump > Land Low within one tick, on the last landing's `VehicleLanding`, still 1 on the pop tick) | Skateboard animator controller: every Skateboard-layer transition has Interruption Source None (present before the port) |
+| `audio.js` (`event`) | The kick start's `push` event (`kick: true`, from pump.js) plays no push sound: the kick start is "an immediate physics push (no animation)", and the push sound comes only from the SkatePump clip's event, when the foot is down | `ActorVehicleSkatePumpModule.UpdateKickStart`, `ActorSkateboardAudioModule.HandlePush` (present before the port) |
 | `look.js` (`makeBoard`) | The trucks hang on a frame outside the deck's roll node, so the deck rolls over the trucks (measured: 15.8° deck against trucks in a carve, trucks within 3° of the chassis) | Skateboard prefab `TrucksFrame`, `DeckRoll` (present before the port) |
 | `camera.js` (`slerpFlat`, `warp`, `_start`, `_anchorUpdate`, `_transitionState`, `render`) | The heading turns as Unity's `Vector3.Slerp` (the lerp never turned round on an exact reversal: measured 0° in 1.2 s, now 15.5° in the first tick, 9.5 % of what is left each tick after); `warp()` frames a teleported board at once; a fresh start resets the takeoff memory and snaps the speed FOV | `SkateFramingExtension` (`UpdateHeading`, `HandleMountEdge`, `WarpCount` e412c8f71 / 0a9fb5633, 2026-11-30), `VehicleCameraDynamicsExtension` |
 | `tricks.js` (`pendingGrind`, `_countGrind`, `event`, `step`, `bail`, `reset`; imports `GRIND`) | A grind is a trick only once it has lasted `GRIND.minGrindSeconds` (0.15 s): a rail clipped on the way past scores nothing, no length bonus either (measured: 7 ticks nothing, 8 ticks a 50-50) | `ActorSkateTrickScoringModule.StepGrind` (present before the port) |

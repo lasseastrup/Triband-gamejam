@@ -172,7 +172,9 @@ export class SkateAudio {
 	/** Board events (ollie, push, grindStart/End) as they happen. */
 	event(e) {
 		if (e.type === 'ollie') this._play('ollie');
-		else if (e.type === 'push') this._onPush();
+		// FEATHERLESS 2026-11-09: ActorVehicleSkatePumpModule.UpdateKickStart is "an immediate physics push (no
+		// animation)" and silent: the push sound comes only from the SkatePump clip's event, when the foot is down.
+		else if (e.type === 'push' && !e.kick) this._onPush();
 		else if (e.type === 'grindStart') {
 			this._play('grindStart');
 			this.grindParam = 0;

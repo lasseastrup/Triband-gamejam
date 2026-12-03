@@ -157,6 +157,11 @@ export class Rider {
 	enter(name, duration, offset = 0) {
 		if (this.current?.name === name) return;
 		this.fade = Math.max(1e-3, duration);
+		// FEATHERLESS 2026-11-09 (port gap; PlayerController.controller, every Skateboard transition has Interruption Source
+		// None): while a transition runs, the destination's own transitions wait for it to finish. Checked at once, a
+		// take-off went Ollie Jump > Land Low (the last landing's VehicleLanding, still 1 on the pop tick) > Ollie Jump
+		// (any state) > ... within one tick.
+		this.transitionLeft = duration;
 		const existing = this.playing.findIndex((s) => s.name === name);
 		const st = existing >= 0 ? this.playing.splice(existing, 1)[0] : { name, w: 0 };
 		// FEATHERLESS 2026-11-09 (port gap): a transition's offset starts the destination that far into its clip.
@@ -232,6 +237,7 @@ export class Rider {
 				return;
 			}
 		}
+		if (this.transitionLeft > 0) return; // FEATHERLESS 2026-11-09: no interruption (see enter)
 		const list = TRANSITIONS[cur.name] ?? [];
 		const def = STATES[cur.name];
 		for (const [to, cond, dur, exitTime, offset] of list) {
@@ -267,6 +273,7 @@ export class Rider {
 		this._transitions();
 		// Crossfade: the current state rises, every other falls, over the transition's duration.
 		const step = dt / this.fade;
+		this.transitionLeft -= dt; // FEATHERLESS 2026-11-09: no interruption (see enter)
 		for (const s of this.playing) s.w = s === this.current ? Math.min(1, s.w + step) : Math.max(0, s.w - step);
 		this.playing = this.playing.filter((s) => s.w > 0 || s === this.current);
 		const total = this.playing.reduce((n, s) => n + s.w, 0) || 1;

@@ -273,13 +273,18 @@ export const RIDER = defineTuning('skate-rider', {
 	mountArc: s('Mount: hop height', 0, 1, 0.01, 0.25, 'm'),
 	dismountSpeed: s('Dismount: below this speed', 0, 20, 0.5, 10, 'm/s'),
 	boardDrop: s('Board: model below the chassis', -0.2, 0.2, 0.005, -0.02, 'm'),
-	riderDrop: s('Rider: root below the chassis', -0.3, 0.3, 0.005, -0.02, 'm'),
+	// PLANET: 5 mm lower for the new deck (0.27 m wide, 1.2 cm lower in the middle): the soles stood 4-9 mm over it in
+	// Cruise, Charge, Push and fakie at -0.02.
+	riderDrop: s('Rider: root below the chassis', -0.3, 0.3, 0.005, -0.025, 'm'),
 	maxRollAngle: s('Deck roll: max', 0, 45, 1, 17, '°'),
 	rollSteerWeight: s('Deck roll: from steer', 0, 2, 0.05, 1),
 	rollYawRateWeight: s('Deck roll: from yaw rate', 0, 2, 0.05, 0.35),
 	rollYawRateReference: s('Deck roll: yaw rate reference', 1, 500, 5, 120, '°/s'),
 	rollSmoothness: s('Deck roll: smoothness', 0, 30, 0.5, 10),
-	maxLeanAngle: s('Rider lean: max', 0, 80, 1, 40, '°'),
+	// PLANET: 28°, not Featherless's 40°. The lean bends the spine at its base, which is a third of the way up the bear
+	// (short legs, long body) and over half way up the Sasquatch: at 28° the bear's head swings as far sideways for its
+	// height as the Sasquatch's does at 40°, and the bear no longer looks like it is falling off.
+	maxLeanAngle: s('Rider lean: max', 0, 80, 1, 28, '°'),
 	leanSteerWeight: s('Rider lean: from steer', 0, 2, 0.05, 1),
 	leanYawRateWeight: s('Rider lean: from yaw rate', 0, 2, 0.05, 0.35),
 	leanSmoothness: s('Rider lean: smoothness', 0, 30, 0.5, 10),

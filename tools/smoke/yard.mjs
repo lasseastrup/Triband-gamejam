@@ -1,7 +1,9 @@
 // The yard (dev/yard.html): the bear rides the board. Pushing goes faster than 2 m/s with the push foot on the ground
 // when the push lands; an ollie (crouch, pop, air, landing) and a kickflip go through the rider's states in order; a
 // grind on the flat bar plays a grind state; rolling backwards plays the mirrored (fakie) clips; the helmet takes a new
-// colour. Screenshots of the telling poses go to tmp/smoke/yard-*.png.
+// colour. The first push from Cruise has a foot down; each take-off goes into Ollie Jump once (no flip-flop); no impact
+// on open ground, and every impact names a collider at the chassis. Screenshots of the telling poses go to
+// tmp/smoke/yard-*.png.
 import { checks, countPixels, open, runGameTime, shoot, state, untilPaused, waitFor } from './lib.mjs';
 
 /** The flat bar's run-ups that land a grind (heading off the rail in degrees, seconds before the pop), tried in turn. */
@@ -31,6 +33,37 @@ async function still(page, name, offset = null) {
 /** Views of the rider: from in front of it and a little ahead (it faces west, -X, riding north), inside the fence. */
 const FRONT = [-1.3, 0.2, 2.6];
 const FRONT_LOW = [-1.3, -0.4, 2.3];
+/** How far (m) the collider an impact names may be from the chassis at the event: the backstop stops the board short. */
+const IMPACT_NEAR = 0.3;
+/**
+ * The board's own events as they come (the page's log keeps only their type): every impact with what it names and how
+ * far that collider is from the chassis then, and a pause on the first animated push (not the kick start) when armed.
+ */
+const watchEvents = (page) => page.evaluate(() => {
+  const G = window.__game, D = G.debug, W = (window.__smoke = { impacts: [], pausePush: false });
+  D.rig.onEvent((e) => {
+    const t = G.state().time;
+    if (e.type === 'push' && !e.kick && W.pausePush) {
+      W.pausePush = false;
+      G.pause(true);
+    }
+    if (e.type !== 'impact') return;
+    const other = e.collider != null ? D.world.getCollider(e.collider) : null;
+    let near = null;
+    if (other) for (const c of D.rig.board.chassis.colliders) {
+      const hit = c.contactCollider(other, 1);
+      if (hit) near = Math.min(near ?? Infinity, Math.max(0, hit.distance));
+    }
+    W.impacts.push({ t: Math.round(t * 100) / 100, speed: Math.round(e.speed * 100) / 100, source: e.source, collider: other ? e.collider : null, near: near == null ? null : Math.round(near * 1000) / 1000 });
+  });
+});
+const impactsSince = (page, t0) => page.evaluate((t) => window.__smoke.impacts.filter((e) => e.t >= t), t0);
+/** One take-off: into the jump once, no Ollie Jump > Land > Ollie Jump flip-flop. */
+function takeOff(c, what, seen) {
+  const jumps = seen.filter((x) => x === 'Ollie Jump').length;
+  if (jumps === 1) c.pass(`${what}: one take-off, no flip-flop`);
+  else c.fail(`${what}: the take-off went into 'Ollie Jump' ${jumps} times: ${seen.join(' > ')}`);
+}
 const statesSince = (s, t0) => s.riderStates.filter((x) => x.t >= t0).map((x) => x.state);
 /** Red-dominant and green-dominant pixels: the helmet in its two test colours. */
 const reddish = (png, box) => countPixels(png, (r, g, b) => r > 120 && r > g * 1.8 && r > b * 1.8, box);
@@ -47,6 +80,7 @@ export default {
       c.pass('window.__game is there');
       // A real key press: it starts the audio (browsers allow sound only after one), so the sounds are fetched too.
       await page.keyboard.press('ShiftLeft');
+      await watchEvents(page);
 
       // ---- The bear -------------------------------------------------------------------------------------------------
       let s = await state(page);
@@ -65,9 +99,24 @@ export default {
 
       // ---- Push: the stick forward for 2 s --------------------------------------------------------------------------
       let top = 0;
-      let t0 = s.time;
+      let t0 = (await state(page)).time;
+      // The first push from Cruise: the clock stops on its event (the clip's foot-down frame; the kick start before it is
+      // a silent physics push with no event of its own in Featherless), and a sole is on the ground.
+      await page.evaluate(() => (window.__smoke.pausePush = true));
       await page.evaluate(() => window.__game.input.stick(0, 1, 2));
-      s = await runGameTime(page, 1.2, (x) => (top = Math.max(top, x.speed)));
+      const firstPush = await untilPaused(page);
+      await page.evaluate(() => (window.__smoke.pausePush = false));
+      if (!firstPush) c.fail('no first push event after the stick went forward');
+      else {
+        await look(page, FRONT_LOW);
+        await shoot(page, 'yard-push-first.png');
+        await look(page, null);
+        if (firstPush.rider.sole < 0.06) c.pass(`the first push lands with a foot down (${firstPush.rider.state}, lowest sole ${(firstPush.rider.sole * 100).toFixed(1)} cm over the ground, ${(firstPush.time - t0).toFixed(2)} s after the stick)`);
+        else c.fail(`at the first push the rider is in '${firstPush.rider.state}' with its lowest sole ${firstPush.rider.sole} m up`);
+        await resume(page);
+      }
+      s = await runGameTime(page, Math.max(0.2, 1.2 - ((firstPush?.time ?? t0) - t0)), (x) => (top = Math.max(top, x.speed)));
+
       // The foot-down frame of a push in full swing: the clock stops on the push event, and a sole is on the ground.
       await pauseOn(page, 'push');
       const atPush = await untilPaused(page);
@@ -127,6 +176,7 @@ export default {
       else c.fail(`no landing after the ollie (events: ${after.map((e) => e.type).join(', ')})`);
       if (!s.grounded) c.fail('not back on the ground 1.5 s after the ollie');
       const ollieStates = statesSince(s, t0);
+      takeOff(c, 'ollie', ollieStates);
       if (inOrder(ollieStates, ['Ollie Charge Up', 'Ollie Jump', ['Land Low', 'Land High'], ['Cruise', 'Push']])) c.pass(`the rider's ollie: ${ollieStates.join(' > ')}`);
       else c.fail(`the rider's states through the ollie are off: ${ollieStates.join(' > ')}`);
 
@@ -146,6 +196,7 @@ export default {
       await page.evaluate(() => window.__game.timeScale(1));
       s = await runGameTime(page, 1.4);
       await look(page, null);
+      takeOff(c, 'kickflip', statesSince(s, t0));
       const flip = s.events.find((e) => e.t > t0 && e.type === 'ollie');
       const flipLanded = s.events.find((e) => e.t > t0 && e.type === 'flipLanded');
       if (flip?.detail === 'Kickflip' && flipLanded && inOrder(statesSince(s, t0), ['Ollie Charge Up', 'Ollie Jump', ['Land Low', 'Land High']])) c.pass(`kickflip: ${flip.detail}, ${flipLanded.detail}; rider ${s.riderStates.filter((x) => x.t >= t0).map((x) => `${x.t}:${x.state}`).join(' > ')} events ${s.events.filter((e) => e.t > t0).map((e) => `${e.t}:${e.type}`).join(' ')}`);
@@ -203,6 +254,23 @@ export default {
       await look(page, null);
       if (red > 500 && green > 500 && redAfter < red / 4) c.pass(`the helmet is red (${red} px), then green (${green} px)`);
       else c.fail(`the helmet's colour: ${red} red px, then ${green} green px and ${redAfter} red px (tmp/smoke/yard-helmet-*.png)`);
+
+      // ---- Impacts: none on open ground (a short push and an ollie, clear of the fences), and each one names a collider
+      // that is there, at the chassis --------------------------------------------------------------------------------
+      await page.evaluate(() => window.__game.place(-1.2, 8.6, 0));
+      await runGameTime(page, 0.5);
+      t0 = (await state(page)).time;
+      await page.evaluate(() => window.__game.input.stick(0, 1, 0.8));
+      await runGameTime(page, 0.9);
+      await page.evaluate(() => window.__game.input.hold('action', 0.4));
+      await runGameTime(page, 1.6);
+      const quiet = await impactsSince(page, t0);
+      if (!quiet.length) c.pass('no impact from a push and an ollie on open ground');
+      else c.fail(`a push and an ollie on open ground reported impacts: ${JSON.stringify(quiet)}`);
+      const impacts = await impactsSince(page, 0);
+      const stray = impacts.filter((e) => e.collider == null || e.near == null || e.near > IMPACT_NEAR);
+      if (!stray.length) c.pass(`every impact names what it hit (${impacts.length}: ${impacts.map((e) => `${e.t}:${e.source}#${e.collider}`).join(' ') || 'none'})`);
+      else c.fail(`impacts with nothing hit: ${JSON.stringify(stray)}`);
 
       s = await state(page);
       if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);

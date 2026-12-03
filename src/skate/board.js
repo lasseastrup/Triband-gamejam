@@ -19,6 +19,10 @@ import { DRIVE, RIDER } from './tuning.js';
 // The four hover probes, as on the prefab's Container: front/back right/left, 12 cm up, the wheelbase 1.2 m.
 const PROBES = [[0.1, 0.12, 0.6], [-0.1, 0.12, 0.6], [0.1, 0.12, -0.6], [-0.1, 0.12, -0.6]];
 const REST_SECONDS = 1.0; // a parked board that has been still this long stops simulating until something wakes it
+// PLANET: the impact event (see Skateboard._tagBackstopImpacts): steeper than this is a floor or a ceiling, not a hit
+// (Featherless's ActorSkateboardAudioModule.MaxImpactNormalY, 0.5); a rail is not hit for this long after a grind.
+const IMPACT_MAX_NORMAL_Y = 0.5;
+const IMPACT_RAIL_GRACE = 0.25;
 
 export function makeState() {
 	return {
@@ -266,6 +270,37 @@ export class Skateboard {
 		this.chassis.flush(dt);
 		const v = this.chassis.body.linvel(); // FEATHERLESS 2026-11-06: the velocity the collision begins with
 		this._vIntoStep.set(v.x, v.y, v.z);
+		this._tagBackstopImpacts(); // PLANET: the backstop's impacts name what they hit, or go
+	}
+
+	// PLANET: new method (the impact event). The game reads `impact` to decide a slam, so every impact names what it hit
+	// (`collider`: the other collider's handle, for park.surfaceOf / railOf; `source`: 'backstop' or 'contact') and none
+	// comes from a floor or a ceiling (|normal.y| over IMPACT_MAX_NORMAL_Y, the sound's own rule), the board's own parts
+	// or the rail it grinds. The backstop (drive.js) pushes its event without the collider: it is found again here, the
+	// collider nearest the hit point.
+	_tagBackstopImpacts() {
+		for (let i = this.events.length - 1; i >= 0; i--) {
+			const e = this.events[i];
+			if (e.type !== 'impact' || e.source) continue;
+			const hit = Math.abs(e.normal.y) <= IMPACT_MAX_NORMAL_Y
+				? this.world.projectPoint({ x: e.point.x, y: e.point.y, z: e.point.z }, true, undefined, undefined, undefined, this.chassis.body)
+				: null;
+			if (!hit || !this._impactCounts(hit.collider, e.normal)) {
+				this.events.splice(i, 1);
+				continue;
+			}
+			e.source = 'backstop';
+			e.collider = hit.collider.handle;
+		}
+	}
+
+	// PLANET: new method (the impact event): a contact that may be an impact (see _tagBackstopImpacts).
+	_impactCounts(other, normal) {
+		if (!other || other.parent?.() === this.chassis.body || other.isSensor?.()) return false;
+		if (Math.abs(normal.y) > IMPACT_MAX_NORMAL_Y) return false;
+		const S = this.state;
+		if (this.park?.railOf?.(other) && (S.isGrinding || S.grindIncoming || this.time - S.grindEndedTime < IMPACT_RAIL_GRACE)) return false;
+		return true;
 	}
 
 	/** After the world stepped: read the body back, and the walls the chassis touched (for the wall glance). */
@@ -294,13 +329,21 @@ export class Skateboard {
 					// from walls (|normal.y|) and keeps its cooldown.
 					if (!this._touchingNow.has(other.handle)) {
 						this._touchingNow.add(other.handle);
-						if (!this._touching.has(other.handle)) {
+						// PLANET: only a wall or a prop is an impact (_impactCounts), and once a tick per collider: the backstop may
+						// already have reported this one, and its event stays.
+						const already = this.events.find((e) => e.type === 'impact' && e.collider === other.handle);
+						// PLANET: and touching, not speculative: Rapier's solver contacts include ones still apart, which this step's
+						// motion may not close (the nearest must be within this step's travel along the normal, plus 1 cm).
+						let gap = Infinity;
+						for (let i = 0; i < count; i++) gap = Math.min(gap, manifold.solverContactDist?.(i) ?? 0);
+						const reach = Math.abs(this._vIntoStep.x * n.x + this._vIntoStep.y * n.y + this._vIntoStep.z * n.z) * this.world.timestep + 0.01;
+						if (!this._touching.has(other.handle) && this._impactCounts(other, n) && !already && gap <= reach) {
 							const ob = other.parent?.();
 							const ov = ob ? ob.linvel() : { x: 0, y: 0, z: 0 };
 							const rel = new THREE.Vector3(this._vIntoStep.x - ov.x, this._vIntoStep.y - ov.y, this._vIntoStep.z - ov.z);
 							const p0 = manifold.solverContactPoint(0);
 							this.events.push({ type: 'impact', speed: rel.length(), point: new THREE.Vector3(p0.x, p0.y, p0.z),
-								normal: new THREE.Vector3(n.x, n.y, n.z) });
+								normal: new THREE.Vector3(n.x, n.y, n.z), collider: other.handle, source: 'contact' }); // PLANET: collider, source
 						}
 					}
 					for (let i = 0; i < count; i++) {
