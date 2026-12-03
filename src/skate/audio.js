@@ -86,7 +86,7 @@ export class SkateAudio {
 		this.probePrev = null;
 		this.muted = false;
 		this.onPlay = null; // (kind, index, rate, level): each one-shot as it plays, before the distance falloff
-		onAudio((ctx) => {
+		this._cancelAudio = onAudio((ctx) => { // PLANET: kept, so dispose() leaves the unlock queue
 			this.ctx = ctx;
 			this.out = ctx.createGain();
 			this.out.connect(ctx.destination);
@@ -297,6 +297,7 @@ export class SkateAudio {
 	}
 
 	dispose() {
+		this._cancelAudio?.(); // PLANET: a board disposed before the first touch no longer waits for the audio context
 		this._stop(this.roll);
 		this._stop(this.grind);
 	}

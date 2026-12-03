@@ -30,6 +30,7 @@ export function audioContext() {
 export function onAudio(fn) {
 	if (ctx) fn(ctx);
 	else waiting.push(fn);
+	return () => { const i = waiting.indexOf(fn); if (i >= 0) waiting.splice(i, 1); }; // PLANET: a disposed owner leaves the queue (else it stays alive until the first touch)
 }
 
 /** White noise, `seconds` long (a few lengths are kept and reused). */

@@ -96,6 +96,8 @@ export class Title {
   private readonly status: TextSlot;
   private readonly statusEl: HTMLDivElement;
   private readonly play: HTMLButtonElement;
+  private readonly roomRow: HTMLDivElement;
+  private soloOnly = false;
 
   constructor(parent: HTMLElement, private readonly storage: Storage | null) {
     this.root = el('div', 'sp-title');
@@ -125,6 +127,7 @@ export class Title {
     });
 
     const row = el('div', 'sp-form-row', form);
+    this.roomRow = row;
     const roomLabel = el('label', 'sp-field sp-field-room', row);
     el('span', '', roomLabel, 'Room code');
     this.room = el('input', 'sp-input', roomLabel);
@@ -190,13 +193,26 @@ export class Title {
     this.status.set(text);
   }
 
+  /** A build that only plays solo: no room code, no Solo switch (the name and Play only). */
+  setSoloOnly(on: boolean): void {
+    this.soloOnly = on;
+    this.roomRow.hidden = on;
+  }
+
+  /** False: the game cannot start here, so Play is not offered. */
+  setPlayable(on: boolean): void {
+    this.play.hidden = !on;
+    this.play.disabled = !on;
+  }
+
   /** Play, as if the button was pressed. */
   submit(): void {
+    if (this.play.disabled) return;
     const name = cleanName(this.name.value);
     saveSetting(this.storage, NAME_KEY, this.name.value.trim());
-    saveSetting(this.storage, SOLO_KEY, this.solo.checked ? '1' : '0');
+    if (!this.soloOnly) saveSetting(this.storage, SOLO_KEY, this.solo.checked ? '1' : '0');
     animate(this.play, [{ transform: 'skewX(-10deg) scale(.92)' }, { transform: 'skewX(-10deg) scale(1)' }], { duration: 200, easing: EASE_BACK });
-    this.onPlay?.({ name, room: this.room.value.trim() || null, solo: this.solo.checked });
+    this.onPlay?.(this.soloOnly ? { name, room: null, solo: true } : { name, room: this.room.value.trim() || null, solo: this.solo.checked });
   }
 
   /** A text field has focus: the game should leave the keyboard alone. */
@@ -223,7 +239,11 @@ export class Pause {
   readonly root: HTMLDivElement;
   onResume: (() => void) | null = null;
   onLeave: (() => void) | null = null;
+  /** The sound button: the sound wanted on (true) or off. */
+  onSound: ((on: boolean) => void) | null = null;
   private readonly tricks: HTMLDivElement;
+  private readonly sound: HTMLButtonElement;
+  private soundOn = true;
   private unlocked: readonly string[] | null = null;
   private drawnFor = '';
 
@@ -244,6 +264,11 @@ export class Pause {
     const leave = el('button', 'sp-btn', buttons, 'Leave to title');
     leave.type = 'button';
     leave.addEventListener('click', () => this.onLeave?.());
+    // Sound on and off (M on a keyboard; touch has no key for it).
+    this.sound = el('button', 'sp-btn sp-pause-sound', buttons);
+    this.sound.type = 'button';
+    this.sound.addEventListener('click', () => this.onSound?.(!this.soundOn));
+    this.setSound(true);
     const body = el('div', 'sp-pause-body', panel);
     const tcol = el('div', 'sp-pause-col', body);
     el('h2', 'sp-h2 sp-txt', tcol, 'Your tricks');
@@ -256,6 +281,13 @@ export class Pause {
 
   get shown(): boolean {
     return !this.root.hidden;
+  }
+
+  /** Shows the sound as on or off (the button offers the other). */
+  setSound(on: boolean): void {
+    this.soundOn = on;
+    this.sound.textContent = on ? 'Sound: on' : 'Sound: off';
+    this.sound.setAttribute('aria-pressed', String(on));
   }
 
   /** The tricks the player may land (`PrivateState.stats.tricks`), or null for the starting set. */
@@ -279,9 +311,10 @@ export class Pause {
     show(this.root, false);
   }
 
-  snapshot(): { shown: boolean; unlocked: number; locked: number } {
+  snapshot(): { shown: boolean; unlocked: number; locked: number; sound: boolean } {
     return {
       shown: this.shown,
+      sound: this.soundOn,
       unlocked: this.tricks.querySelectorAll('.sp-trick-row:not(.sp-locked)').length,
       locked: this.tricks.querySelectorAll('.sp-trick-row.sp-locked').length,
     };

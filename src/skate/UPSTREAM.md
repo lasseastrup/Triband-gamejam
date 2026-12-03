@@ -93,6 +93,9 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
     own `beginGrind` (`grindStart` gets `carve: true`). `GRIND.carveGrind = false` is upstream. GEOMETRY.md section 4.
 15. `ollie.js` (`VERT_AFTER_GRIND`, `SkateVert.fixedStep`): no vert logic while grinding or for 0.15 s after a grind
     ends; the carve grind armed the vert, and its pop took over the grind's own exit jump.
+16. `audio.js` (constructor, `dispose`): the constructor keeps what `onAudio` now returns (the engine's change 2, in
+    src/engine/UPSTREAM.md) and `dispose()` calls it, so a board disposed before the first touch or key leaves the
+    audio unlock queue instead of keeping itself (and its round) alive until then.
 
 That is all. Everything else the game needs is done from outside the vendored files:
 

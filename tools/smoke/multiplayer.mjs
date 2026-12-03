@@ -1,7 +1,7 @@
-// Two players in one room on the real server (`tsx server/main.ts` on a free port, stopped by PID afterwards, also on
-// a failure): the same world; each sees the other as a moving RemoteSkater (not the layer's stand-in); a combo banked
-// next to the other player reaches them (a wave: their hp goes down, by the 40% rule for players); and when one
-// leaves, the other sees them go.
+// Two players in one room on the real server (`tsx server/main.ts` on a free port with CALM=1, so no enemies; stopped
+// by PID afterwards, also on a failure): the same world; each sees the other as a moving RemoteSkater (not the layer's
+// stand-in); a combo banked next to the other player reaches them (a wave: their hp goes down, by the 40% rule for
+// players); and when one leaves, the other sees them go.
 //
 // The pages come from the smoke's server (Vite, or dist/ with --dist) and talk to the game server by
 // `?server=ws://127.0.0.1:<port>/ws&room=<code>`. Screenshots: tmp/smoke/multiplayer-*.png.
@@ -29,7 +29,8 @@ function freePort() {
 async function startGameServer(port) {
   const child = spawn(process.execPath, ['node_modules/tsx/dist/cli.mjs', 'server/main.ts'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1' },
+    // CALM=1: this server's rooms spawn no enemies, so nothing but A's wave hurts B (and B does not die and respawn).
+    env: { ...process.env, PORT: String(port), HOST: '127.0.0.1', CALM: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
@@ -117,7 +118,7 @@ export default {
       let hurt = null;
       const misses = [];
       for (let tries = 0; tries < 8 && !hurt; tries++) {
-        // B unshielded (a respawn shields for 2 s: enemies do kill a skater who stands still) and A alive.
+        // B unshielded (the spawn shield) and A ready.
         await until(b.page, (s) => s.alive && s.shield === 0 && !s.offer, 8000);
         await until(a.page, (s) => s.alive && !s.stunned, 8000);
         // A flips a kickflip where it is (200 points: a wave of ~4.5 m); once they have landed (the link window runs, ~1.6 s), B is put a metre and a
@@ -161,7 +162,8 @@ export default {
         c.fail(`B still has A: ${sb3.players} players, ${JSON.stringify(sb3.remotes)}`);
       }
       const sb4 = await state(b.page);
-      c.pass(`B: ${sb4.fps} fps, ${sb4.enemies} enemies`);
+      c.pass(`B: ${sb4.fps} fps, ${sb4.enemies} enemies (the server is calm)`);
+      if (sb4.enemies !== 0) c.fail(`CALM=1, yet ${sb4.enemies} enemies`);
       if (sb4.errors.length) c.fail(`state().errors: ${sb4.errors.join(' | ')}`);
     } finally {
       c.report(problems.flat());

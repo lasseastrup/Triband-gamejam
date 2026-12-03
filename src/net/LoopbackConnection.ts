@@ -27,6 +27,8 @@ export interface LoopbackOptions {
   buildWorld?: (seed: number) => GameWorld;
   /** 'owner' (default): ticked by `advance(dt)`. 'timer': by its own 20 Hz timer on the real clock. */
   ticking?: 'owner' | 'timer';
+  /** No enemies (the Room's `calm`): the game's `?calm`. */
+  calm?: boolean;
 }
 
 const TICK = 1 / ROUND.tickRate;
@@ -41,6 +43,7 @@ const MAX_CATCH_UP = 5;
 export class LoopbackRoom {
   readonly seed: number;
   private readonly buildWorld: (seed: number) => GameWorld;
+  private readonly calm: boolean;
   private room: Room | null = null;
   private readonly members = new Map<string, LoopbackConnection>();
   /** Things for the room, in arrival order. */
@@ -57,6 +60,7 @@ export class LoopbackRoom {
   constructor(options: LoopbackOptions = {}) {
     this.seed = (options.seed ?? Math.floor(Math.random() * 2 ** 32)) >>> 0;
     this.buildWorld = options.buildWorld ?? buildGameWorld;
+    this.calm = options.calm ?? false;
     if (options.ticking === 'timer') {
       this.lastTimer = performance.now();
       this.timer = setInterval(() => {
@@ -139,7 +143,7 @@ export class LoopbackRoom {
     this.pumpScheduled = false;
     if (this.disposed) return;
     if (!this.room) {
-      this.room = new Room({ seed: this.seed, buildWorld: this.buildWorld });
+      this.room = new Room({ seed: this.seed, buildWorld: this.buildWorld, calm: this.calm });
       this.lastTimer = performance.now();
     }
     const work = this.inbound;

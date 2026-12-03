@@ -7,6 +7,8 @@ Two things can be hosted, together or apart:
 - **The server** (`npm run server`) is one Node process that speaks HTTP and WebSocket on one port. With a `dist/`
   beside it, it serves the game as well.
 
+The game can also be built as a Claude artifact (one page, solo only, no server): see [ARTIFACT.md](ARTIFACT.md).
+
 ## One machine, one port
 
 For a LAN party or a small VPS. Needs Node 22 or newer.
@@ -27,6 +29,7 @@ your own: share the link. Phones on the same network use the LAN address.
 | `MAX_PLAYERS` | 16 | per room; a full public room spills into a new one, a full room of your own refuses |
 | `ROOM_THREADS` | on | `0` runs every room on the main thread (easier to debug) |
 | `DEFLATE` | on | `0` turns WebSocket compression off |
+| `CALM` | off | `1` spawns no enemies in this server's rooms: for tests (the multiplayer smoke sets it on the server it starts) |
 
 Each room is a worker thread of its own. An empty room is kept for 30 seconds, then freed.
 

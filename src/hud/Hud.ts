@@ -40,6 +40,8 @@ export interface HudCallbacks {
   leave?(): void;
   /** The pause screen opened or closed from the interface itself (its button, Resume). */
   pause?(open: boolean): void;
+  /** The pause screen's sound button: the sound wanted on or off (show it with `setSound`). */
+  sound?(on: boolean): void;
 }
 
 export interface HudOptions {
@@ -148,6 +150,7 @@ export class Hud {
       this.setPaused(false);
       this.callbacks.pause?.(false);
     };
+    this.pauseW.onSound = (on) => this.callbacks.sound?.(on);
     this.pauseW.onLeave = () => {
       this.setPaused(false);
       this.callbacks.leave?.();
@@ -257,6 +260,16 @@ export class Hud {
     this.updateHudVisibility();
   }
 
+  /** A build that only plays solo: the title offers no room (the name and Play only). */
+  setSoloOnly(on: boolean): void {
+    this.title.setSoloOnly(on);
+  }
+
+  /** False when the game cannot start on this page: the title offers no Play. */
+  setPlayable(on: boolean): void {
+    this.title.setPlayable(on);
+  }
+
   /** The connection as the title screen tells it: "5 skaters online", "No server: playing solo". */
   setConnection(kind: ConnectionKind, text: string): void {
     this.title.setConnection(kind, text);
@@ -265,6 +278,11 @@ export class Hud {
   /** In a round: the link to the room ('ok' hides the banner). */
   setLink(state: LinkState, text?: string): void {
     this.notices.setLink(state, text);
+  }
+
+  /** Whether the sound is on, for the pause screen's sound button. */
+  setSound(on: boolean): void {
+    this.pauseW.setSound(on);
   }
 
   setPaused(open: boolean): void {

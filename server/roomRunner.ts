@@ -82,7 +82,8 @@ export class RoomRunner {
     this.status = options.status;
     this.log = options.log;
     const t0 = performance.now();
-    this.room = new Room({ seed: options.seed });
+    // CALM=1 (tests): this server's rooms spawn no enemies. Read here, so it holds in room threads and on the main one.
+    this.room = new Room({ seed: options.seed, calm: process.env.CALM === '1' });
     this.buildMs = performance.now() - t0;
   }
 

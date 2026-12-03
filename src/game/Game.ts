@@ -1,6 +1,7 @@
 import type { App, CameraRig } from '../app/App';
 import type { Hud, PlayRequest } from '../hud';
-import { chooseTarget, cleanRoomCode, connectorFor, LoopbackConnection, memoWorlds, type Target } from '../net';
+import { chooseTarget, cleanRoomCode, connectorFor, LoopbackConnection, memoWorlds, SOLO_BUILD, type Target } from '../net';
+import { startUp } from './startup';
 import { PLAYER_STATUS } from '../shared/protocol';
 import { ROUND } from '../shared/rules';
 import { buildGameWorld, GameWorld, worldSpec } from '../shared/world';
@@ -37,7 +38,7 @@ export type GamePhase = 'loading' | 'title' | 'match';
 export interface GameOptions {
   /** The title's world, and the in-page room's seed in solo (a random one when not given). */
   seed: number;
-  /** `?name=`, `?room=`, `?autoplay`, `?ghosts=`, `?roundSeconds=`. */
+  /** `?name=`, `?room=`, `?autoplay`, `?ghosts=`, `?roundSeconds=`, `?calm`. */
   params: URLSearchParams;
 }
 
@@ -67,6 +68,8 @@ export class Game implements CameraRig, MatchHost {
   /** Why the last match ended (shown on the title, read by tests). */
   lastEnd: string | null = null;
   private assetsReady: Promise<GameAssets> | null = null;
+  /** Why the game cannot start on this page (shown in place of Play), or null. */
+  startFailed: string | null = null;
   private readonly orbit: TitleOrbit;
   private paused = false;
   private shownDevice: InputDevice | null = null;
@@ -95,7 +98,9 @@ export class Game implements CameraRig, MatchHost {
       pick: (card) => this.match?.session.pick(card),
       leave: () => this.ended('left'),
       pause: (open) => this.setPaused(open),
+      sound: (on) => this.setMuted(!on),
     };
+    hud.setSound(!this.sfx.muted);
     app.setCameraRig(this);
   }
 
@@ -108,13 +113,24 @@ export class Game implements CameraRig, MatchHost {
     this.app.showWorld(world.spec.params, world.terrain, world.props);
     this.setPhase('title');
     document.body.classList.add('ready');
-    this.hud.setConnection('checking', 'Looking for the server…');
+    // A solo-only build (VITE_SOLO: the artifact) has no room to offer: the name and Play only.
+    if (SOLO_BUILD) this.hud.setSoloOnly(true);
+    this.hud.setConnection('checking', SOLO_BUILD ? 'Getting ready…' : 'Looking for the server…');
     this.setStatus('Loading the skate park…');
     this.assetsReady = loadAssets((done, total) => {
-      if (this.phase === 'title' && done < total) this.setStatus(`Loading the skate park… ${done}/${total}`);
+      if (this.phase === 'title' && done < total && !this.startFailed) this.setStatus(`Loading the skate park… ${done}/${total}`);
     });
-    const [assets, target] = await Promise.all([this.assetsReady, chooseTarget()]);
-    this.assets = assets;
+    const started = await startUp({ assets: () => this.assetsReady!, target: () => chooseTarget() });
+    if (!started.ok) {
+      // Nothing to play: say why, in place of Play, and keep saying it.
+      this.startFailed = started.message;
+      this.hud.setPlayable(false);
+      this.hud.setConnection('offline', 'Cannot start here');
+      this.setStatus(started.message);
+      return;
+    }
+    const target = started.target;
+    this.assets = started.assets;
     this.target = target;
     if (this.phase === 'title') this.setStatus(null);
     await this.showConnection(target);
@@ -160,7 +176,7 @@ export class Game implements CameraRig, MatchHost {
 
   /** Play: this press is the gesture that lets audio start (the board's and the game's start on it). */
   async play(req: PlayRequest): Promise<void> {
-    if (this.match || this.starting || this.phase === 'loading') return;
+    if (this.match || this.starting || this.phase === 'loading' || this.startFailed) return;
     this.starting = true;
     try {
       if (!this.assets) {
@@ -174,7 +190,12 @@ export class Game implements CameraRig, MatchHost {
       let worlds = null;
       if (solo) {
         worlds = memoWorlds(buildGameWorld);
-        connect = connectorFor({ kind: 'loopback', room, why: 'solo' }, { seed: this.options.seed, buildWorld: worlds });
+        connect = connectorFor({ kind: 'loopback', room, why: 'solo' }, {
+          seed: this.options.seed,
+          buildWorld: worlds,
+          // ?calm: no enemies (practising lines, tests).
+          calm: this.options.params.has('calm'),
+        });
       } else {
         const url = new URL((target as Extract<Target, { kind: 'server' }>).url);
         if (room) url.searchParams.set('room', room);
@@ -263,6 +284,7 @@ export class Game implements CameraRig, MatchHost {
   setMuted(muted: boolean): void {
     // The board's sounds go with it (Sfx.muteWith), but a board that is not on the planet stays silent.
     this.sfx.setMuted(muted);
+    this.hud.setSound(!muted);
     const rig = this.match?.view?.skater.rig;
     if (rig && !(this.match?.alive && this.match.spawned)) rig.audio.muted = true;
     this.hud.notice(muted ? 'SOUND OFF' : 'SOUND ON', 'M toggles', 'info', 1.2);
@@ -327,6 +349,7 @@ export class Game implements CameraRig, MatchHost {
       alive: m?.alive ?? false,
       paused: this.paused,
       muted: this.sfx.muted,
+      startFailed: this.startFailed,
       sfx: this.sfx.stats(),
       device: this.input.device,
       pm: pm ? pm.map(round3) : null,

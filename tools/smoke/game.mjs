@@ -3,12 +3,13 @@
 // desktop: the title (the name field takes every key, WASD and digits included), Play, playing within seconds; a push,
 //   an ollie and a kickflip; the Hud shows the combo and it banks, and the room answers (`banked`, the score goes up);
 //   enemies come and a wave of yours hits one; an orb is taken by riding over it; a level-up opens and `menu2` (the
-//   2 key) picks the middle card, which shows in `me.upgrades`; riding into the sea puts you back on the shore; the
-//   pause screen freezes the solo room; Leave goes back to the title.
+//   2 key) picks the middle card, which shows in `me.upgrades`; the pause screen freezes the solo room; Leave goes back
+//   to the title.
+// sea (?calm: no enemies): riding into the sea puts you back on the shore, alive.
 // phone (844 x 390, touch): Play by a tap, the touch controls show, the Action button ollies, a card picked by a tap,
-//   the Action button hides while paused.
+//   the Action button hides while paused, the pause screen's sound button mutes and unmutes.
 // load: two test players riding with you (?ghosts=2) and the room run ahead to 60-odd enemies: fps at medium quality.
-// rounds: three short rounds (?roundSeconds=20): the next world is built each time, and what the renderer and the scene
+// rounds: four short rounds (?roundSeconds=20): the next world is built each time, and what the renderer and the scene
 //   hold does not pile up.
 //
 // Every context fails on console errors. Screenshots: tmp/smoke/game-*.png.
@@ -56,6 +57,19 @@ const stop = (page) => page.evaluate(() => {
   return D.place(D.dir(), D.heading(), 0);
 });
 
+/** Stopped where the board is, facing away from the nearest sea (a push or a flip then rides inland, not into it). */
+const faceInland = (page) => page.evaluate(() => {
+  const D = window.__game.debug;
+  const here = D.dir();
+  const sea = D.seaNear(0.2);
+  if (!sea) return D.place(here, D.heading(), 0);
+  const away = here.map((x, i) => x - sea[i]);
+  const k = away.reduce((a, x, i) => a + x * here[i], 0);
+  const t = away.map((x, i) => x - k * here[i]);
+  const l = Math.hypot(...t);
+  return D.place(here, l > 1e-9 ? t.map((x) => x / l) : D.heading(), 0);
+});
+
 /** Drives toward enemies and banks double kickflips next to them until `done(state)`; the last state. */
 async function fight(page, done, seconds) {
   const end = Date.now() + seconds * 1000;
@@ -89,9 +103,10 @@ async function fight(page, done, seconds) {
 export default {
   name: 'game',
   async run({ browser, base }) {
-    // GAME_PARTS=desktop,phone,load,rounds runs only those (while working on one).
-    const parts = process.env.GAME_PARTS?.split(',') ?? ['desktop', 'phone', 'load', 'rounds'];
+    // GAME_PARTS=desktop,sea,phone,load,rounds runs only those (while working on one).
+    const parts = process.env.GAME_PARTS?.split(',') ?? ['desktop', 'sea', 'phone', 'load', 'rounds'];
     if (parts.includes('desktop')) await desktop(browser, base);
+    if (parts.includes('sea')) await sea(browser, base);
     if (parts.includes('phone')) await phone(browser, base);
     if (parts.includes('load')) await load(browser, base);
     if (parts.includes('rounds')) await rounds(browser, base);
@@ -134,19 +149,34 @@ async function desktop(browser, base) {
     else c.fail(`not a fresh start: level ${s.level}, ${s.unlocked} tricks`);
     await shoot(page, 'game-play.png');
 
-    // Push.
+    // Push (facing inland: a world whose spawn is on a beach would take the board into the sea).
+    await faceInland(page);
+    await page.waitForTimeout(300);
     await page.evaluate(() => window.__game.input.hold('forward', 2.5));
     s = await until(page, (x) => x.speed > 3, 6000);
     if (s) c.pass(`a push: ${s.speed} m/s`);
     else c.fail(`no speed from a push (${(await state(page)).speed} m/s)`);
 
     // Ollie: the combo shows, then banks, and the room pays it.
+    // (From a rolling board, once the push is through: a pop pressed mid-push from a standstill can be swallowed.)
+    await page.waitForTimeout(1500);
     let before = await state(page);
-    await runScript(page, [{ at: 0, hold: ['action', 0.35] }, { at: 0, hold: ['forward', 1] }]);
-    s = await until(page, (x) => x.combo?.tricks.includes('Ollie'), 3000, 30);
+    // Watched from the moment the script starts (a short combo can bank before a script's end); up to three tries.
+    const ollieTries = [];
+    s = null;
+    for (let i = 0; i < 3 && !s; i++) {
+      before = await state(page);
+      await debug(page, (st) => window.__game.debug.script(st), [{ at: 0, hold: ['action', 0.35] }, { at: 0, hold: ['forward', 1] }]);
+      s = await until(page, (x) => x.combo?.tricks.includes('Ollie') || x.counts.banks > before.counts.banks, 4000, 30);
+      ollieTries.push(s ? 'ollie' : 'nothing');
+      if (!s) {
+        await page.evaluate(() => window.__game.input.hold('forward', 1.5));
+        await page.waitForTimeout(1800);
+      }
+    }
     const shown = await debug(page, () => window.__game.debug.hudState().combo);
-    if (s) c.pass(`an ollie: the combo is ${JSON.stringify(s.combo.tricks)}; the Hud shows ${JSON.stringify(shown).slice(0, 160)}`);
-    else c.fail('no ollie in the combo');
+    if (s) c.pass(`an ollie (tries: ${ollieTries.join(', ')}): the combo is ${JSON.stringify(s.combo?.tricks ?? 'banked')}; the Hud shows ${JSON.stringify(shown).slice(0, 160)}`);
+    else c.fail(`no ollie in the combo (tries: ${ollieTries.join(', ')})`);
     s = await until(page, (x) => x.counts.banks > before.counts.banks && x.counts.roomPaid > 0 && x.score > before.score, 5000);
     if (s) c.pass(`the ollie banked: the room paid ${s.counts.roomPaid}, score ${before.score} → ${s.score}`);
     else c.fail(`the ollie never banked or was not paid (${JSON.stringify((await state(page)).counts)})`);
@@ -158,7 +188,7 @@ async function desktop(browser, base) {
     const tries = [];
     for (let i = 0; i < 3 && !flip; i++) {
       before = await state(page);
-      await stop(page);
+      await faceInland(page);
       await page.waitForTimeout(300);
       await runScript(page, KICKFLIP(0));
       const seen = await until(page, (x) => x.combo?.tricks.includes('kickflip') || x.counts.bails > before.counts.bails, 3000, 30);
@@ -179,8 +209,10 @@ async function desktop(browser, base) {
     // A level-up: the middle card with the 2 key, while skating.
     s = s.offer ? s : await fight(page, (x) => !!x.offer, 60);
     if (s.offer) {
-      const want = s.offer.cards[1][0];
+      // The offer as it is now (an offer left too long is picked for you, and the next one may be up).
       await shoot(page, 'game-cards.png');
+      s = (await state(page)).offer ? await state(page) : s;
+      const want = s.offer.cards[1][0];
       await page.keyboard.press('Digit2');
       s = await until(page, (x) => x.upgrades?.some(([id]) => id === want), 4000);
       if (s) c.pass(`a level-up (level ${s.level}, at ${((s.firstOfferAt - s.roundStartedAt) || 0).toFixed(0)} s into the round): the 2 key took "${want}"`);
@@ -223,27 +255,6 @@ async function desktop(browser, base) {
     else c.fail(`no orb taken in a minute (${s.orbs} on the ground)`);
     await debug(page, () => window.__game.debug.drive(null));
 
-    // The sea: from the shore straight in; the board comes back on the shore.
-    const sea = await debug(page, () => window.__game.debug.seaNear(1.5));
-    const shore = sea && (await debug(page, (d) => window.__game.debug.nearestShore(d), sea));
-    if (shore) {
-      const wb = (await state(page)).counts.waterBails;
-      await debug(page, (sh) => window.__game.debug.place(sh.dir, sh.heading.map((x) => -x), 6), shore);
-      await debug(page, (d) => window.__game.debug.drive(d), sea);
-      s = await until(page, (x) => x.counts.waterBails > wb, 15000);
-      await debug(page, () => window.__game.debug.drive(null));
-      if (s) {
-        await page.waitForTimeout(300);
-        const after = await state(page);
-        const onLand = await debug(page, () => {
-          const sk = window.__game.debug.skater();
-          return sk.world.world.isLand(sk.dir);
-        });
-        if (onLand && after.alive) c.pass(`ridden into the sea: a water bail, back on the shore (${after.counts.waterBails} water bails)`);
-        else c.fail('after the water bail the board is not on land');
-      } else c.fail('riding into the sea gave no water bail');
-    } else c.fail('found no sea near the skater to ride into');
-
     // Pause (Escape) freezes the solo room; Escape again goes on.
     // (The room's own clock: the session's roomTime() is an estimate that runs on with the page's clock.)
     const roomClock = () => page.evaluate(() => window.__game.debug.room().time);
@@ -267,11 +278,60 @@ async function desktop(browser, base) {
 
     // Leave to the title.
     await page.keyboard.press('Escape');
-    await page.click('.sp-pause .sp-btn:not(.sp-btn-go)');
+    await page.click('.sp-pause .sp-btn:not(.sp-btn-go):not(.sp-pause-sound)');
     s = await until(page, (x) => x.phase === 'title', 5000);
     if (s && (await debug(page, () => window.__game.debug.hudState().title.shown))) c.pass('Leave: back on the title');
     else c.fail('Leave did not go back to the title');
     if (s?.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
+  } finally {
+    c.report(problems);
+    await context.close();
+  }
+}
+
+/**
+ * The sea, in a calm room (?calm: no enemies, so nothing but the water can take the board): from the shore straight
+ * in, a water bail, and the board back on land, alive.
+ */
+async function sea(browser, base) {
+  const label = 'game-sea';
+  const c = checks(label);
+  const { context, page, problems } = await open(browser, `${base}?seed=1234&solo&calm&quality=low&autoplay&name=Swim`, label, DESKTOP);
+  try {
+    if (!(await waitPlaying(page, 60000))) return c.fail('never played');
+    const tries = [];
+    let ok = false;
+    for (let i = 0; i < 3 && !ok; i++) {
+      const water = await debug(page, () => window.__game.debug.seaNear(1.5));
+      const shore = water && (await debug(page, (d) => window.__game.debug.nearestShore(d), water));
+      if (!shore) {
+        tries.push('no sea found near the board');
+        break;
+      }
+      const before = await state(page);
+      await debug(page, (sh) => window.__game.debug.place(sh.dir, sh.heading.map((x) => -x), 6), shore);
+      await debug(page, (d) => window.__game.debug.drive(d), water);
+      const bailed = await until(page, (x) => x.counts.waterBails > before.counts.waterBails, 15000);
+      await debug(page, () => window.__game.debug.drive(null));
+      if (!bailed) {
+        tries.push('rode at the sea, no water bail');
+        continue;
+      }
+      await page.waitForTimeout(300);
+      const after = await state(page);
+      const onLand = await debug(page, () => {
+        const sk = window.__game.debug.skater();
+        return sk.world.world.isLand(sk.dir);
+      });
+      const seen = `on land ${onLand}, alive ${after.alive}, deaths ${before.counts.deaths} → ${after.counts.deaths}, enemies ${after.enemies}`;
+      tries.push(seen);
+      ok = onLand && after.alive;
+    }
+    if (ok) c.pass(`ridden into the sea: a water bail, back on the shore (${tries.join(' | ')})`);
+    else c.fail(`the water bail: ${tries.join(' | ')}`);
+    const s = await state(page);
+    if (s.enemies !== 0) c.fail(`?calm, yet ${s.enemies} enemies`);
+    if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
   } finally {
     c.report(problems);
     await context.close();
@@ -327,6 +387,16 @@ async function phone(browser, base) {
     if (s.paused && !(await action.isVisible())) c.pass('paused: the Action button hides');
     else c.fail(`pause on the phone: paused ${s.paused}, action visible ${await action.isVisible()}`);
     await shoot(page, 'game-phone-pause.png');
+    // Touch has no M key: the pause screen's sound button mutes and unmutes.
+    const muted0 = s.muted;
+    await page.tap('.sp-pause-sound');
+    const m1 = await state(page);
+    await page.tap('.sp-pause-sound');
+    const m2 = await state(page);
+    const label = await page.textContent('.sp-pause-sound');
+    const shows = await debug(page, () => window.__game.debug.hud.snapshot().paused.sound);
+    if (m1.muted === !muted0 && m2.muted === muted0 && shows === !muted0) c.pass(`the pause screen's sound button: muted ${muted0} → ${m1.muted} → ${m2.muted} ("${label}")`);
+    else c.fail(`sound button: muted ${muted0} → ${m1.muted} → ${m2.muted}, shows on ${shows}`);
     await page.tap('.sp-pause .sp-btn-go');
     s = await until(page, (x) => !x.paused && x.alive && x.phase === 'playing', 8000);
     await page.waitForTimeout(200);

@@ -31,8 +31,8 @@ class Harness {
   readonly inbox = new Map<string, ServerMessage[]>();
   readonly dirs = new Map<string, Vec3>();
 
-  constructor(seed = 7) {
-    this.room = new Room({ seed, buildWorld: cachedWorld });
+  constructor(seed = 7, calm = false) {
+    this.room = new Room({ seed, buildWorld: cachedWorld, calm });
   }
 
   get world() {
@@ -185,6 +185,18 @@ describe('Room', () => {
     const offer = h.last('a', 'offer')!;
     h.step(6.5, () => h.hold('a'));
     expect(h.last('a', 'picked')!.card).toBe(offer.cards[0][0]);
+  });
+
+  it('a calm room spawns no enemies; the round, combos and waves go on', () => {
+    const h = new Harness(7, true);
+    h.join('a');
+    h.step(20, () => h.hold('a'));
+    expect(h.room.counts().enemies).toBe(0);
+    expect(h.snap('a').e).toHaveLength(0);
+    h.combo('a', BIG);
+    h.step(0.5, () => h.hold('a'));
+    expect(h.all('a', 'wave').length).toBeGreaterThan(0);
+    expect(h.me('a').score).toBeGreaterThan(0);
   });
 
   it('spawns enemies out of sight, and they chase the nearest skater', () => {

@@ -12,7 +12,7 @@ paths under `src/` as upstream, so `@engine/render/look.js` and friends resolve 
 | `render/look.js` | `src/render/look.js` | skate `look.js`, `audio.js`; `dev/yardScene.ts` | `assetUrl` (below) |
 | `render/clips.js` | `src/render/clips.js` | skate `rider.js` | none |
 | `debug/tuning.js` | `src/debug/tuning.js` | skate `tuning.js` | none |
-| `audio/synth.js` | `src/audio/synth.js` | skate `audio.js` | none |
+| `audio/synth.js` | `src/audio/synth.js` | skate `audio.js` | `onAudio` (below) |
 | `ui/LeaveButton.js` | `src/ui/LeaveButton.js` | skate `riding.js` (unused) | none |
 
 None of them imports anything else from the engine, so nothing had to be trimmed. `look.js` imports three.js addons
@@ -28,6 +28,11 @@ None of them imports anything else from the engine, so nothing had to be trimmed
    chunk into `assets/`, one folder under the root. The `'../'` is held in a variable so Vite does not take the
    `new URL(..., import.meta.url)` for an asset import. Proven by `npm run build && npm run smoke -- --dist`, which
    serves `dist/` from `/Triband-gamejam/` and loads both pages.
+
+2. `audio/synth.js`, `onAudio`: returns a function that takes the callback out of the queue that waits for the first
+   touch or key (a no-op once it has run). Upstream returns nothing, so a caller disposed before the unlock stayed in
+   the queue, and everything its callback held stayed alive: a round's SkateAudio held its board and the round. The
+   skate `SkateAudio` calls it in `dispose()` (src/skate/UPSTREAM.md, change 16).
 
 Code of our own that needs a public file should use the same `assetUrl` (from `@engine/render/look.js`) rather than a
 path of its own, so it works from every page.

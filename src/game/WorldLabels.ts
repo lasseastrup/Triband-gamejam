@@ -13,6 +13,8 @@ const OTHERS_NUMBERS_METRES = 22;
 const TAG_NEAR = 12;
 const TAG_FAR = 70;
 const TAG_MIN_SCALE = 0.55;
+/** The sphere that hides labels over the horizon, as a share of the planet's radius (under the lowland). */
+const HORIZON_SPHERE = 0.99;
 
 const _v = new THREE.Vector3();
 const _n = new THREE.Vector3();
@@ -87,11 +89,11 @@ export class WorldLabels {
   /** World point to screen pixels in `_screen`; false behind the camera or over the planet's horizon. */
   private project(world: THREE.Vector3, R: number): boolean {
     const cam = this.app.camera;
-    const centre = this.app.planet.uniforms.uPlanetCenter.value;
-    // Over the horizon: the camera is under the point's tangent plane.
-    _n.copy(world).sub(centre);
+    const u = this.app.planet.uniforms;
+    // Over the horizon: the line of sight dips into the planet (a sphere a little under its radius, so the hills
+    // themselves do not hide a skater on a slope above you).
+    if (segmentHitsSphere(cam.position, world, u.uPlanetCenter.value, u.uPlanetRadius.value * HORIZON_SPHERE)) return false;
     _f.copy(cam.position).sub(world);
-    if (_n.dot(_f) <= 0) return false;
     cam.getWorldDirection(_n);
     if (_f.dot(_n) >= 0) return false; // behind the camera
     _screen.metres = _f.length() * R;
@@ -102,6 +104,19 @@ export class WorldLabels {
     _screen.y = ((1 - _n.y) / 2) * el.clientHeight;
     return true;
   }
+}
+
+/** Whether the segment from `eye` to `point` passes through the sphere (centre, r). */
+function segmentHitsSphere(eye: THREE.Vector3, point: THREE.Vector3, centre: THREE.Vector3, r: number): boolean {
+  _n.copy(point).sub(eye);
+  _f.copy(eye).sub(centre);
+  const a = _n.dot(_n);
+  const b = _f.dot(_n);
+  const c = _f.dot(_f) - r * r;
+  const disc = b * b - a * c;
+  if (disc <= 0) return false;
+  const t = (-b - Math.sqrt(disc)) / a;
+  return t > 0 && t < 1;
 }
 
 function tagScale(metres: number): number {

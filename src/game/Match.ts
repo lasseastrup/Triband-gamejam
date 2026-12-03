@@ -7,6 +7,7 @@ import { GameplayLayer, type Sfx } from '../gameplay';
 import type { Hud } from '../hud';
 import { Session, type Sample, type SessionEvents } from '../net';
 import type { BoardEvent } from '../rider/SkaterRig';
+import type { BearAvatar } from '../rider/bear';
 import type { PhaseMsg, PrivateState, Report, RoundInfo, SpawnMsg, WelcomeMsg } from '../shared/protocol';
 import { computeStats, REPORT_HZ, scoreCombo, type ComboScore, type ComboTrick, type Stats } from '../shared/rules';
 import type { Vec3 } from '../shared/math';
@@ -16,7 +17,7 @@ import { PHYSICS_DT, PlanetWorld } from '../world/PlanetWorld';
 import type { GameAssets } from './Assets';
 import type { GameInput, InputSource } from './input/Input';
 import { applyBoardLook, colourOf } from './looks';
-import { Remotes } from './Remotes';
+import { OVER_HEAD_BONE, Remotes } from './Remotes';
 import { applyBoardStats, RocketTail, type RocketBoard } from './skater/boardStats';
 import { ComboTracker, type TrackerBoard, type TrackerEvent } from './skater/ComboTracker';
 import { cancelOllieCharge, GatedInput, type ChargingBoard } from './skater/GatedInput';
@@ -102,6 +103,8 @@ class RoundView {
 const _qi = new THREE.Quaternion();
 const _pm = new THREE.Vector3();
 const _head = new THREE.Vector3();
+const _up = new THREE.Vector3();
+const _inverse = new THREE.Matrix4();
 const _right = new THREE.Vector3();
 const _near: Vec3 = [0, 0, 0];
 const _q = new THREE.Quaternion();
@@ -154,6 +157,9 @@ export class Match {
   private readonly comboInput: { tricks: readonly ComboTrick[]; score: ComboScore; linkLeft: number | null; linkFull: number } = { tricks: [], score: scoreCombo([], 1), linkLeft: null, linkFull: 0 };
   /** Lets the board's SkateAudio go from the Sfx mute. */
   private releaseAudio: (() => void) | null = null;
+  /** The bear whose Head bone `head` is (your rider changes with the round view). */
+  private headOf: BearAvatar | null = null;
+  private head: THREE.Object3D | null = null;
   private disposed = false;
   private readonly offs: Array<() => void> = [];
 
@@ -510,7 +516,12 @@ export class Match {
       layer.update(step, sample, now);
       layer.group.updateMatrixWorld();
       if (this.spawned && this.alive) {
-        _head.copy(_pm).normalize().multiplyScalar(HEAD_METRES).add(_pm);
+        // Just over your helmet (the bear's Head bone, as posed), else a head's height over the board.
+        const bone = this.headBone(view);
+        if (bone) {
+          bone.getWorldPosition(_head).applyMatrix4(_inverse.copy(layer.group.matrixWorld).invert());
+          _head.addScaledVector(_up.copy(_head).normalize(), OVER_HEAD_BONE);
+        } else _head.copy(_pm).normalize().multiplyScalar(HEAD_METRES).add(_pm);
         me = _head.applyMatrix4(layer.group.matrixWorld);
       }
       this.labels.frame(sample, s.you, s.players, layer, this.remotes, me, view.world.radius);
@@ -551,6 +562,16 @@ export class Match {
       }
       this.unsent.length = 0;
     }
+  }
+
+  /** Your bear's Head bone (looked up once per bear; null for a rider without one). */
+  private headBone(view: RoundView): THREE.Object3D | null {
+    const bear = view.skater.rig.bear;
+    if (bear !== this.headOf) {
+      this.headOf = bear;
+      this.head = bear?.model.getObjectByName('Head') ?? null;
+    }
+    return this.head;
   }
 
   /** The board's planet-metre position after the last tick, into `out` (no allocation). */

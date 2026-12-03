@@ -15,4 +15,4 @@ export {
   type Sample,
   type ShotSample,
 } from './snapshots';
-export { GAME_ID, chooseTarget, cleanRoomCode, connectorFor, type ChooseOptions, type LocationLike, type Target } from './choose';
+export { GAME_ID, SOLO_BUILD, chooseTarget, cleanRoomCode, connectorFor, type ChooseOptions, type LocationLike, type Target } from './choose';

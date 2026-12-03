@@ -15,7 +15,7 @@ import { moveAlong, normalize, scale, turnTangent, type Vec3 } from './shared/ma
  * The game's page. `?seed=<n>` fixes the title's world (and the solo room's), `?quality=low|medium|high` the shading,
  * `?solo` plays in the page, `?server=<url>` and `?room=<code>` name where to play online, `?name=` fills the name,
  * `?autoplay` presses Play at once. Test knobs (solo only): `?roundSeconds=<n>` short rounds, `?ghosts=<n>` test
- * players that ride as you do.
+ * players that ride as you do, `?calm` no enemies.
  */
 const errors = collectErrors();
 const search = new URLSearchParams(location.search);

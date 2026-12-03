@@ -95,6 +95,8 @@ export interface RoomOptions {
   seed: number;
   /** Builds a round's world; the default is `buildGameWorld`. Inject one to reuse worlds already built. */
   buildWorld?: (seed: number) => GameWorld;
+  /** No enemies ever spawn (for tests and for practising lines): the rest of the round is as ever. */
+  calm?: boolean;
 }
 
 /** A message and who gets it. */
@@ -239,6 +241,7 @@ export class Room {
   private ticks = 0;
   private nextId = 1;
   private spawnAnchor = 0;
+  private readonly calm: boolean;
   private lastScores = '';
   private nextScoresAt = 0;
 
@@ -255,6 +258,7 @@ export class Room {
   constructor(options: RoomOptions) {
     this.seed = options.seed >>> 0;
     this.build = options.buildWorld ?? buildGameWorld;
+    this.calm = options.calm ?? false;
     this.rng = new Rng(mixSeed(this.seed, 0x400d));
     this.roundSeed = mixSeed(this.seed, this.roundIndex);
     this._world = this.build(this.roundSeed);
@@ -869,7 +873,7 @@ export class Room {
   }
 
   private stepSpawning(): void {
-    if (this.time < this.nextWave) return;
+    if (this.calm || this.time < this.nextWave) return;
     this.nextWave = this.time + SPAWNING.interval;
     const skaters = this.admitted().filter((p) => p.alive && p.pos);
     if (skaters.length === 0) return;

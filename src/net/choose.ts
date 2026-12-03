@@ -39,7 +39,7 @@ export interface ChooseOptions {
 }
 
 /** Set at build time (vite.artifact.config.ts): this build always plays in the page. */
-const SOLO_BUILD = !!import.meta.env?.VITE_SOLO;
+export const SOLO_BUILD = !!import.meta.env?.VITE_SOLO;
 
 /** Room codes are short and plain: the server keeps a-z, 0-9, '-' and '_' (lower-cased) and so does this. */
 export function cleanRoomCode(raw: string | null | undefined): string | null {

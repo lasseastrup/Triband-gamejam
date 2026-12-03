@@ -6,8 +6,10 @@ import { frameMatrix } from '../world/FrameGroup';
 import type { Frame } from '../shared/frame';
 import { applyBoardLook, colourOf } from './looks';
 
-/** A remote's head over its board, metres up its flat frame. */
+/** A remote's head over its board, metres up its flat frame (where the bear has no Head bone). */
 const HEAD_METRES = 1.9;
+/** The top of the helmet over the Head bone, metres up the flat frame: a name tag sits there. */
+export const OVER_HEAD_BONE = 0.22;
 
 interface Remote {
   id: string;
@@ -15,9 +17,12 @@ interface Remote {
   /** Under `app.planet.spin`; its matrix is the sender's frame at the playout time. */
   holder: THREE.Group;
   board: string | null;
+  /** The bear's Head bone (the name tag goes just over it). */
+  head: THREE.Object3D | null;
 }
 
 const _frame: Frame = { q: [0, 0, 0, 1], c: [0, 0, 0] };
+const _inverse = new THREE.Matrix4();
 
 /**
  * The other players who send a board (players with an empty pack, the server's bots, are the gameplay layer's
@@ -78,7 +83,7 @@ export class Remotes {
         this.parent.add(holder);
         applyBoardLook(skater.boardModel, board);
         skater.onEvent((e) => this.onBoardEvent?.(id, e as unknown as { type: string }));
-        this.list.set(id, { id, skater, holder, board });
+        this.list.set(id, { id, skater, holder, board, head: skater.avatar.model.getObjectByName('Head') ?? null });
       },
       () => this.pending.delete(id),
     );
@@ -115,9 +120,15 @@ export class Remotes {
   headOf(id: string, out: THREE.Vector3): boolean {
     const r = this.list.get(id);
     if (!r || !r.holder.visible) return false;
-    const p = r.skater.ghost.chassis.position;
-    out.set(p.x, p.y + HEAD_METRES, p.z);
     r.holder.updateMatrixWorld();
+    if (r.head) {
+      // Just over the helmet, as the bear is posed (crouched, airborne or upright): the bone into the frame, up there.
+      r.head.getWorldPosition(out).applyMatrix4(_inverse.copy(r.holder.matrixWorld).invert());
+      out.y += OVER_HEAD_BONE;
+    } else {
+      const p = r.skater.ghost.chassis.position;
+      out.set(p.x, p.y + HEAD_METRES, p.z);
+    }
     out.applyMatrix4(r.holder.matrixWorld);
     return true;
   }

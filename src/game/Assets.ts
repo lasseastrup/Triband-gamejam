@@ -5,6 +5,7 @@ import { loadSkateSounds } from '../skate/audio.js';
 import { loadBoardModel } from '../skate/look.js';
 import { loadBear } from '../rider/bear';
 import { makePieceTemplates, type PieceTemplates } from '../world/spotPieces';
+import { checkWebAssembly, part } from './startup';
 
 /** What a round needs that is the same for every round: loaded once, during the title. */
 export interface GameAssets {
@@ -23,7 +24,8 @@ const SOUND_FILES = [
 
 /**
  * Loads everything Play needs, in parallel: Rapier, the bear, the board, the park pieces; and warms the sounds. Calls
- * `progress(done, total)` as parts come in.
+ * `progress(done, total)` as parts come in. A part that fails rejects with a `StartFailure` naming it (WebAssembly the
+ * page may not run is found before Rapier tries, which otherwise never settles); the sounds fail quietly.
  */
 export async function loadAssets(progress: (done: number, total: number) => void = () => {}): Promise<GameAssets> {
   let done = 0;
@@ -37,10 +39,10 @@ export async function loadAssets(progress: (done: number, total: number) => void
   for (const n of SOUND_FILES) fetch(assetUrl(`models/sfx/${n}.mp3`)).then((r) => r.arrayBuffer()).catch(() => {});
   void loadSkateSounds();
   const [, , , fbx] = await Promise.all([
-    step(RAPIER.init()),
-    step(loadBear()),
-    step(loadBoardModel()),
-    step(loadFBX('models/Skatepark.fbx') as Promise<THREE.Object3D>),
+    step(part('the physics engine', checkWebAssembly().then(() => RAPIER.init()))),
+    step(part('the skater', loadBear())),
+    step(part('the board', loadBoardModel())),
+    step(part('the skate park', loadFBX('models/Skatepark.fbx') as Promise<THREE.Object3D>)),
   ]);
   return { templates: makePieceTemplates(fbx) };
 }
