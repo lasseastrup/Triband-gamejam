@@ -22,6 +22,11 @@ export interface SharedUniforms {
   [name: string]: THREE.IUniform;
   uTime: THREE.IUniform<number>;
   uDetailBoost: THREE.IUniform<number>;
+  /**
+   * Shred Planet: ground detail near a skater's camera (terrain.ts): x = planet units per metre, y = strength (0 = off,
+   * the default: the planet from orbit is unchanged).
+   */
+  uNearDetail: THREE.IUniform<THREE.Vector2>;
   uSunDir: THREE.IUniform<THREE.Vector3>;
   uSunColor: THREE.IUniform<THREE.Color>;
   uAmbient: THREE.IUniform<THREE.Color>;
@@ -66,6 +71,7 @@ function createSharedUniforms(): SharedUniforms {
   return {
     uTime: { value: 0 },
     uDetailBoost: { value: 0 },
+    uNearDetail: { value: new THREE.Vector2(0.01, 0) },
     uSunDir: { value: new THREE.Vector3(1, 0, 0) },
     uSunColor: { value: new THREE.Color(1, 1, 1) },
     uAmbient: { value: new THREE.Color(0.02, 0.03, 0.05) },

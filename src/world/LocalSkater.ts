@@ -254,6 +254,10 @@ export class LocalSkater {
     planet.uniforms.uSunDir.value.copy(this.sunWorld);
     app.space.setSun(this.sunWorld, SUN_COLOR, app.params.sunIntensity);
     planet.setCloudNearFade(CLOUD_FADE_METRES / R);
+    // The ground's detail near the camera (facets, grain) and the planet's own close-up detail (snow glitter): the App
+    // turns its close-up on only under its globe controls.
+    planet.uniforms.uNearDetail.value.set(1 / R, 1);
+    planet.uniforms.uDetailBoost.value = 1;
     // The shadow map reaches a jump's height above the board.
     const board = this.rig.board.chassis.position;
     const reach = (length(toPlanet(shown, [board.x, board.y, board.z])) + 6) / R;
@@ -324,6 +328,8 @@ export class LocalSkater {
   }
 
   dispose(): void {
+    this.app.planet.uniforms.uNearDetail.value.y = 0;
+    this.app.planet.uniforms.uDetailBoost.value = 0;
     this.rig.dispose();
     this.light.dispose();
     this.group.removeFromParent();

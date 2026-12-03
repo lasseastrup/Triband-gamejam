@@ -42,6 +42,8 @@ uniform vec3 uLavaColor;
 uniform vec3 uMoonColor;
 uniform vec4 uVillages[16];
 uniform int uVillageCount;
+// Shred Planet: x = planet units per metre, y = strength of the detail near the camera (0 = off).
+uniform vec2 uNearDetail;
 
 varying vec3 vWorldPos;
 varying vec3 vWorldNormal;
@@ -139,6 +141,17 @@ void main() {
   float nd = n1 * 0.65 + n2 * 0.35;
   float slope = 1.0 - max(dot(N, up), 0.0);
 
+  // Shred Planet: detail near a skater's camera, fading out by NEAR_FAR metres so the planet from afar is unchanged.
+  // Facets (the mesh's own triangles, about a metre across) give the ground its slopes and a sense of speed; a grain
+  // of flecks and a mottle a metre wide give it a surface.
+  float nearW = 0.0;
+#if !defined(MOON) && !defined(FLAT_SHADED)
+  if (uNearDetail.y > 0.0) {
+    float metres = length(cameraPosition - vWorldPos) / uNearDetail.x;
+    nearW = uNearDetail.y * (1.0 - smoothstep(14.0, 45.0, metres));
+  }
+#endif
+
   vec3 albedo;
   float snow = 0.0;
   float rockAmt = 0.0;
@@ -205,6 +218,16 @@ void main() {
 #endif
   }
   albedo = mix(albedo, uSnowColor, snow);
+  // (Derivatives outside the branch: they are undefined where neighbouring pixels branch differently.)
+  vec3 gp = vLocalPos / (uNearDetail.x * 0.045);
+  float fleckAA = clamp(1.6 - 1.2 * length(fwidth(gp)), 0.0, 1.0);
+  if (nearW > 0.0) {
+    // Flecks 4.5 cm across (gone where a fleck is smaller than a pixel) and a mottle a metre across.
+    float fleck = hash13(floor(gp)) - 0.5;
+    float mottle = snoise(vLocalPos / (uNearDetail.x * 1.1));
+    float grain = (fleck * 0.15 * fleckAA + mottle * 0.1) * (underwater ? 0.4 : 1.0) * (1.0 - 0.6 * snow);
+    albedo *= 1.0 + grain * nearW;
+  }
 #endif
 
 #ifndef FLAT_SHADED
@@ -215,6 +238,13 @@ void main() {
   float bump = (n1 * 0.6 + n2 * 0.4) * uDetailBump * (underwater ? 0.3 : 1.0) * (1.0 - snow * 0.5);
 #endif
   N = perturbNormal(vWorldPos, N, bump);
+#endif
+#if !defined(MOON) && !defined(FLAT_SHADED)
+  vec3 facet = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
+  if (nearW > 0.0) {
+    facet *= sign(dot(facet, up));
+    N = normalize(mix(N, facet, nearW * 0.8));
+  }
 #endif
 
   // --- lighting ---

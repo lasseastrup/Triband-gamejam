@@ -13,7 +13,7 @@ import { playerColor } from '../src/rider/playerColors';
 import type { BoardEvent } from '../src/rider/SkaterRig';
 import { anyTangent, dirToPlanet, planetHeading } from '../src/shared/frame';
 import { cross, dot, length, moveAlong, normalize, turnTangent, type Vec3 } from '../src/shared/math';
-import { buildGameWorld, spotAxes, type GameWorld } from '../src/shared/world';
+import { buildGameWorld, spotAxes, SPOT_SHAPES, SPOT_SKIRT, type GameWorld } from '../src/shared/world';
 import { LocalSkater, type BailEvent } from '../src/world/LocalSkater';
 import { PlanetWorld, PHYSICS_DT } from '../src/world/PlanetWorld';
 import { makePieceTemplates } from '../src/world/spotPieces';
@@ -86,6 +86,8 @@ async function main(): Promise<void> {
   let pauseOn: string | null = null;
   let timeScale = 1;
   let lookFrom: THREE.Vector3 | null = null;
+  /** Tests: the terrain's near-camera detail off (false), to see that it is there. */
+  let nearDetail = true;
   const log: LoggedEvent[] = [];
   const bails: (BailEvent & { t: number })[] = [];
   const riderStates: { t: number; state: string }[] = [];
@@ -149,6 +151,7 @@ async function main(): Promise<void> {
       }
       skater.render(acc / PHYSICS_DT, frameDt);
       if (lookFrom) lookAtBoard(lookFrom);
+      if (!nearDetail) app.planet.uniforms.uNearDetail.value.y = 0;
       if (riderStates[riderStates.length - 1]?.state !== rig.riderState) {
         riderStates.push({ t: round(skater.time), state: rig.riderState });
         if (riderStates.length > 60) riderStates.shift();
@@ -465,6 +468,32 @@ async function main(): Promise<void> {
       skater.waterBails = on;
     },
     /** Look at the board from an offset ([x, y, z] metres in its flat frame), or back to the skate camera (null). */
+    /** The terrain's detail near the camera on (true, the game) or off. */
+    nearDetail: (on: boolean) => {
+      nearDetail = on;
+    },
+    /**
+     * Two PM points of spot n for a look test: on its pad's asphalt inside the line (a corner, clear of the piece), and
+     * on the ground 2 m beyond its skirt.
+     */
+    spotSamples: (n: number) => {
+      const spot = world.spots[n];
+      const { right, forward } = spotAxes(spot);
+      const sh = SPOT_SHAPES[spot.kind];
+      const at = (x: number, z: number): Vec3 => [0, 1, 2].map((i) => spot.origin[i] + right[i] * x + forward[i] * z) as Vec3;
+      const pad = at(sh.halfWidth - 0.55, sh.halfLength - 0.55);
+      const g = at(sh.halfWidth + SPOT_SKIRT + 2, 0);
+      const gd = normalize(g);
+      return { pad, ground: scale3(gd, world.groundRadius(gd)) };
+    },
+    /** Where PM points are on the screen, as fractions of its width and height (null: behind the camera). */
+    screenOf: (points: Vec3[]) => {
+      app.camera.updateMatrixWorld();
+      return points.map((p) => {
+        const v = new THREE.Vector3(p[0], p[1], p[2]).divideScalar(pw.R).applyMatrix4(app.planet.spin.matrixWorld).project(app.camera);
+        return v.z > 1 ? null : [(v.x + 1) / 2, (1 - v.y) / 2];
+      });
+    },
     look: (offset: [number, number, number] | null) => {
       lookFrom = offset ? new THREE.Vector3(...offset) : null;
     },

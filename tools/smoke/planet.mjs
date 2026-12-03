@@ -8,7 +8,7 @@
 // Run it alone: `node tools/smoke/planet.mjs [base url]` against a running dev server (default http://127.0.0.1:5220/),
 // or through tools/smoke.mjs (`--only=planet`).
 import { pathToFileURL } from 'node:url';
-import { checks, open, runGameTime, shoot, state, waitFor } from './lib.mjs';
+import { checks, decodePng, open, runGameTime, shoot, state, waitFor } from './lib.mjs';
 
 const SEED = 1234;
 /** How close the planet must ride to the yard (fraction). */
@@ -285,6 +285,9 @@ export async function run({ browser, base }) {
       }
     }
 
+    // ---- The look: spots stand out on snow and on sand; the ground has detail near the camera -----------------------
+    numbers.look = await lookChecks(page, c);
+
     // ---- Cost ----------------------------------------------------------------------------------------------------------
     s = await state(page);
     (s.planetLinvel === 0 ? c.pass : c.fail)(`the planet body's linvel and angvel read ${s.planetLinvel} at most over every tick (contacts and impacts see still ground)`);
@@ -296,6 +299,103 @@ export async function run({ browser, base }) {
   } finally {
     await context.close();
   }
+}
+
+/** Mean colour of a 9 × 9 pixel patch around (fx, fy), fractions of the image. */
+function patch(png, fx, fy) {
+  const { width, height, channels, data } = png;
+  const cx = Math.round(fx * width);
+  const cy = Math.round(fy * height);
+  const sum = [0, 0, 0];
+  let n = 0;
+  for (let y = cy - 4; y <= cy + 4; y++) {
+    for (let x = cx - 4; x <= cx + 4; x++) {
+      if (x < 0 || y < 0 || x >= width || y >= height) continue;
+      const i = (y * width + x) * channels;
+      for (let k = 0; k < 3; k++) sum[k] += data[i + k];
+      n++;
+    }
+  }
+  return sum.map((v) => v / Math.max(1, n));
+}
+const luma = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
+
+/** How busy a box of the image is: the mean brightness step between neighbouring pixels. */
+function busyness(png, box) {
+  const { width, height, channels, data } = png;
+  let sum = 0;
+  let n = 0;
+  for (let y = Math.floor(box[1] * height); y < box[3] * height; y++) {
+    for (let x = Math.floor(box[0] * width); x < box[2] * width - 1; x++) {
+      const i = (y * width + x) * channels;
+      sum += Math.abs(data[i] + data[i + 1] + data[i + 2] - data[i + channels] - data[i + channels + 1] - data[i + channels + 2]) / 3;
+      n++;
+    }
+  }
+  return sum / n;
+}
+
+/**
+ * Looks at spots from 14 m above: a pad's asphalt must stand out from the ground beside it, on snow and on sand (the
+ * pale grounds that washed the old pads out). Then rides open ground: the ground must be busier near the camera with
+ * its near detail than without.
+ */
+async function lookChecks(page, c) {
+  const out = { pads: [] };
+  const spots = await g(page, () => window.__game.spots());
+  const seen = { snow: null, sand: null };
+  for (const spot of spots.slice(0, 40)) {
+    if (seen.snow !== null && seen.sand !== null) break;
+    await g(page, (n) => window.__game.spotRun(n, { back: 0 }), spot.i);
+    await runGameTime(page, 0.5);
+    await g(page, () => {
+      window.__game.pause(true);
+      window.__game.look([0, 14, -4]);
+    });
+    await page.waitForTimeout(250);
+    const [pad, ground] = await g(page, (n) => {
+      const p = window.__game.spotSamples(n);
+      return window.__game.screenOf([p.pad, p.ground]);
+    }, spot.i);
+    const png = decodePng(await page.screenshot({ type: 'png' }));
+    await g(page, () => {
+      window.__game.look(null);
+      window.__game.pause(false);
+    });
+    if (!pad || !ground || pad.some((v) => v < 0.05 || v > 0.95) || ground.some((v) => v < 0.05 || v > 0.95)) continue;
+    const pc = patch(png, ...pad);
+    const gc = patch(png, ...ground);
+    const [r, gg, b] = gc;
+    const kind = luma(gc) > 190 && Math.max(r, gg, b) - Math.min(r, gg, b) < 40 ? 'snow' : r > b * 1.25 && gg > b * 1.15 && luma(gc) > 140 ? 'sand' : null;
+    if (!kind || seen[kind] !== null) continue;
+    seen[kind] = spot.i;
+    const contrast = round(luma(gc) - luma(pc), 1);
+    out.pads.push({ ground: kind, spot: spot.kind, pad: pc.map(Math.round), beside: gc.map(Math.round), contrast });
+    await shoot(page, `planet-look-${kind}.png`);
+    (contrast > 70 ? c.pass : c.fail)(`a ${spot.kind} pad on ${kind} stands out: asphalt ${pc.map(Math.round).join(',')} against ${gc.map(Math.round).join(',')} beside it (Δ brightness ${contrast})`);
+  }
+  for (const kind of ["snow", "sand"]) if (seen[kind] === null) c.fail(`no spot on ${kind} found to look at (the look check could not run there)`);
+
+  // Detail near the camera: the bottom of the screen while riding open ground, with and without it.
+  const circle = await g(page, () => window.__game.flatCircle());
+  const busy = {};
+  for (const on of [true, false]) {
+    await g(page, (a) => {
+      window.__game.nearDetail(a.on);
+      window.__game.place(a.dir, a.heading, 0);
+    }, { ...circle, on });
+    await runGameTime(page, 0.8);
+    await g(page, () => window.__game.pause(true));
+    await page.waitForTimeout(200);
+    const png = decodePng(await page.screenshot({ type: 'png' }));
+    busy[on ? 'on' : 'off'] = round(busyness(png, [0.05, 0.72, 0.95, 0.92]), 2);
+    if (on) await shoot(page, 'planet-ground.png');
+    await g(page, () => window.__game.pause(false));
+  }
+  await g(page, () => window.__game.nearDetail(true));
+  out.busy = busy;
+  (busy.on > busy.off * 1.4 ? c.pass : c.fail)(`the ground near the camera has detail: ${busy.on} with it, ${busy.off} without (mean step between neighbouring pixels)`);
+  return out;
 }
 
 /** The impacts among events: [speed, how much the normal points up]. */

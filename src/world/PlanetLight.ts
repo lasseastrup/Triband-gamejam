@@ -8,10 +8,13 @@ import { SHADOW_LAYER } from '../render/SunShadow';
  * no three.js lights, so these follow the planet's sun: a directional sun along `uSunDir` in the colour the planet's
  * shaders give sunlight at the ground (uSunColor through the atmosphere), and a sky / ground fill from `uSkyLight`.
  *
- * three.js divides diffuse light by π (its physically based Lambert), the planet's shaders do not: hence the π, so a
- * white thing on the planet is about as bright as a white house wall beside it. MATCH is the measured remainder.
+ * three.js divides diffuse light by π (its physically based Lambert), the planet's shaders do not: hence the π. MATCH
+ * then brings the toon look to the yard's colours (dev/yard.html, the reference): the toon gradient lights every face
+ * that faces the sun at full strength (the planet's shaders by N·L), and the planet renders through ACES tone mapping
+ * (the yard through none, at lower light), so at 1 the park's beige concrete came out white. Tuned by eye on the same
+ * pieces in both pages, in sun and in shade.
  */
-const MATCH = { sun: 1, sky: 1 };
+const MATCH = { sun: 0.4, sky: 0.45 };
 
 const _p = new THREE.Vector3();
 const _c = new THREE.Color();
@@ -19,6 +22,8 @@ const _c = new THREE.Color();
 export class PlanetLight {
   readonly sun = new THREE.DirectionalLight(0xffffff, 1);
   readonly sky = new THREE.HemisphereLight(0xffffff, 0x000000, 1);
+  /** Scales on MATCH for tuning at the console (1, 1: the tuned light). */
+  readonly match = { sun: 1, sky: 1 };
   /** The sunlight reaching the ground at the last point lit (linear RGB, the planet shaders' units). */
   readonly sunAtGround = new THREE.Color();
 
@@ -39,7 +44,7 @@ export class PlanetLight {
     // The planet fades the sun out over the terminator; so does this, by the sun's height over the local horizon.
     const sunDot = sunDir.dot(up);
     const day = THREE.MathUtils.smoothstep(sunDot, -0.07, 0.12);
-    this.sun.color.copy(this.sunAtGround).multiplyScalar(Math.PI * MATCH.sun * day);
+    this.sun.color.copy(this.sunAtGround).multiplyScalar(Math.PI * MATCH.sun * this.match.sun * day);
     this.sun.intensity = 1;
     this.sun.target.position.copy(at);
     this.sun.position.copy(at).addScaledVector(sunDir, 0.1);
@@ -48,8 +53,8 @@ export class PlanetLight {
     // skyLight(N, up) = uSkyLight · day · (0.55 + 0.45 N·up), plus the ambient term, as the props shader lights.
     const skyDay = THREE.MathUtils.smoothstep(sunDot, -0.18, 0.3);
     const ambient = u.uAmbient.value;
-    this.sky.color.copy(u.uSkyLight.value).multiplyScalar(skyDay).add(ambient).multiplyScalar(Math.PI * MATCH.sky);
-    this.sky.groundColor.copy(_c.copy(u.uSkyLight.value).multiplyScalar(0.1 * skyDay)).add(ambient).multiplyScalar(Math.PI * MATCH.sky);
+    this.sky.color.copy(u.uSkyLight.value).multiplyScalar(skyDay).add(ambient).multiplyScalar(Math.PI * MATCH.sky * this.match.sky);
+    this.sky.groundColor.copy(_c.copy(u.uSkyLight.value).multiplyScalar(0.1 * skyDay)).add(ambient).multiplyScalar(Math.PI * MATCH.sky * this.match.sky);
     this.sky.intensity = 1;
     this.sky.position.copy(up);
   }

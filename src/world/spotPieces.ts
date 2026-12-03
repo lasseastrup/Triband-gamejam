@@ -1,12 +1,12 @@
 import type RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { applyPaletteLook, paletteMaterial } from '@engine/render/look.js';
+import { applyPaletteLook, toonGradient } from '@engine/render/look.js';
 import { GROUND_GROUPS } from '../skate/chassis.js';
 import { SkatePark } from '../skate/park.js';
 import type { Rail } from '../skate/rail.js';
 import { SHADOW_LAYER } from '../render/SunShadow';
 import { add, dot, length, normalize, scale, sub, type Vec3 } from '../shared/math';
-import { rectPoint, spotAxes, SPOT_SHAPES, SPOT_SKIRT, type GameWorld, type Spot, type SpotKind } from '../shared/world';
+import { spotAxes, SPOT_SHAPES, SPOT_SKIRT, type GameWorld, type Spot, type SpotKind } from '../shared/world';
 import type { PlanetPark } from './PlanetPark';
 
 /**
@@ -42,8 +42,21 @@ const PIECES: Readonly<Record<SpotKind, PieceDef>> = {
   bigQuarter: { meshes: ['SPVERT_QuarterPipeBig_120', 'SP_QuarterPipeBigTrim'], forward: 'x' },
 };
 
-/** The concrete of the pads (a shade of the park's own concrete). */
-const PAD_COLOUR = 'b4b0a6';
+/**
+ * The pads' look: dark asphalt with a painted line inside the edge, worn darker in the middle where boards roll. Dark
+ * so a spot stands out from 40 m on every ground (snow, sand, grass, autumn leaves), and the line says "skate spot".
+ */
+const PAD_LOOK = {
+  asphalt: new THREE.Color('#4a4c50'),
+  worn: new THREE.Color('#3b3d41'),
+  edge: new THREE.Color('#36373a'),
+  line: new THREE.Color('#f2c01e'),
+  /** The line's inner and outer distance in from the pad's edge (metres). */
+  lineIn: 0.34,
+  lineOut: 0.2,
+  /** Each pad's asphalt is a little lighter or darker than the next (fraction). */
+  vary: 0.08,
+};
 /** The pad's skirt ends this far under the ground, so its edge never stands proud of the grass. */
 const SKIRT_SINK = 0.08;
 /** Pad outline vertices are about this far apart (metres). */
@@ -140,6 +153,7 @@ export function buildSpots(
 
   const matrices = new Map<SpotKind, THREE.Matrix4[]>();
   const padPositions: number[] = [];
+  const padColours: number[] = [];
   for (const spot of world.spots) {
     const t = templates.get(spot.kind)!;
     const m = spotMatrix(spot);
@@ -167,8 +181,9 @@ export function buildSpots(
     rails.set(spot.id, spotRails);
 
     // The pad: drawn and solid.
-    const pad = padTriangles(world, spot);
+    const { positions: pad, colours } = padTriangles(world, spot);
     for (const v of pad) padPositions.push(v);
+    for (const v of colours) padColours.push(v);
     const c = physics.createCollider(
       RAPIER.ColliderDesc.trimesh(Float32Array.from(pad), indexRange(pad.length / 3)).setCollisionGroups(GROUND_GROUPS),
       body,
@@ -198,9 +213,12 @@ export function buildSpots(
   if (padPositions.length) {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(padPositions), 3));
+    g.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(padColours), 3));
     g.computeVertexNormals();
     g.computeBoundingSphere();
-    const pads = new THREE.Mesh(g, paletteMaterial(PAD_COLOUR));
+    const mat = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient() });
+    const pads = new THREE.Mesh(g, mat);
+    disposables.push(mat);
     pads.name = 'SpotPads';
     pads.layers.enable(SHADOW_LAYER);
     group.add(pads);
@@ -225,42 +243,75 @@ function indexRange(n: number): Uint32Array {
 }
 
 /**
- * The pad as triangles in PM: a flat top (the spot's plane) and a skirt sloping from its edge to a ring sunk just
- * under the ground. Every triangle faces up (out of the ground).
+ * The pad as triangles in PM, with a colour per vertex: a flat top (the spot's plane) with a painted line just inside
+ * its edge, and a skirt sloping from the edge to a ring sunk just under the ground. Every triangle faces up (out of
+ * the ground). The outline runs side by side with the same points on every ring (the corners included), so the
+ * line's bands stay straight round the corners.
  */
-function padTriangles(world: GameWorld, spot: Spot): number[] {
+function padTriangles(world: GameWorld, spot: Spot): { positions: number[]; colours: number[] } {
   const shape = SPOT_SHAPES[spot.kind];
   const { right, up, forward } = spotAxes(spot);
   const at = (x: number, y: number, z: number): Vec3 => add(spot.origin, add(scale(right, x), add(scale(up, y), scale(forward, z))));
   const hw = shape.halfWidth;
   const hl = shape.halfLength;
-  const n = Math.max(8, Math.ceil((4 * (hw + hl)) / PAD_STEP));
-  const top: Vec3[] = [];
-  const ring: Vec3[] = [];
-  for (let k = 0; k < n; k++) {
-    const [x, z] = rectPoint(hw, hl, k / n);
-    top.push(at(x, 0, z));
-    const [ox, oz] = rectPoint(hw + SPOT_SKIRT, hl + SPOT_SKIRT, k / n);
-    const p = at(ox, 0, oz);
-    const d = normalize(p);
-    const ground = scale(d, world.groundRadius(d));
-    ring.push(at(ox, dot(sub(ground, spot.origin), up) - SKIRT_SINK, oz));
+  // The outline as (side, fraction) pairs, the same for every ring.
+  const params: [number, number][] = [];
+  for (let side = 0; side < 4; side++) {
+    const len = 2 * (side % 2 === 0 ? hw : hl);
+    const m = Math.max(2, Math.ceil(len / PAD_STEP));
+    for (let i = 0; i < m; i++) params.push([side, i / m]);
   }
-  const out: number[] = [];
-  const tri = (a: Vec3, b: Vec3, c: Vec3) => {
+  const CORNERS: [number, number][] = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+  const outline = (w: number, l: number, [side, t]: [number, number]): [number, number] => {
+    const a = CORNERS[side];
+    const b = CORNERS[(side + 1) % 4];
+    return [(a[0] + (b[0] - a[0]) * t) * w, (a[1] + (b[1] - a[1]) * t) * l];
+  };
+  const ringAt = (inset: number) => params.map((p) => {
+    const [x, z] = outline(hw - inset, hl - inset, p);
+    return at(x, 0, z);
+  });
+  const edge = ringAt(0);
+  const lineOut = ringAt(PAD_LOOK.lineOut);
+  const lineIn = ringAt(PAD_LOOK.lineIn);
+  const skirt = params.map((p) => {
+    const [ox, oz] = outline(hw + SPOT_SKIRT, hl + SPOT_SKIRT, p);
+    const q = at(ox, 0, oz);
+    const d = normalize(q);
+    const ground = scale(d, world.groundRadius(d));
+    return at(ox, dot(sub(ground, spot.origin), up) - SKIRT_SINK, oz);
+  });
+  // A pad's own shade, from its id (the same on every client).
+  const k = 1 + PAD_LOOK.vary * (((spot.id * 0.618034) % 1) * 2 - 1);
+  const asphalt = PAD_LOOK.asphalt.clone().multiplyScalar(k);
+  const worn = PAD_LOOK.worn.clone().multiplyScalar(k);
+  const edgeC = PAD_LOOK.edge.clone().multiplyScalar(k);
+
+  const positions: number[] = [];
+  const colours: number[] = [];
+  const tri = (a: Vec3, b: Vec3, c: Vec3, ca: THREE.Color, cb: THREE.Color, cc: THREE.Color) => {
     const nrm = crossOf(sub(b, a), sub(c, a));
     if (length(nrm) < 1e-9) return;
-    if (dot(nrm, up) < 0) [b, c] = [c, b];
-    out.push(...a, ...b, ...c);
+    if (dot(nrm, up) < 0) {
+      [b, c] = [c, b];
+      [cb, cc] = [cc, cb];
+    }
+    positions.push(...a, ...b, ...c);
+    colours.push(ca.r, ca.g, ca.b, cb.r, cb.g, cb.b, cc.r, cc.g, cc.b);
   };
-  const centre = spot.origin;
-  for (let k = 0; k < n; k++) {
-    const k1 = (k + 1) % n;
-    tri(centre, top[k], top[k1]);
-    tri(top[k], ring[k], ring[k1]);
-    tri(top[k], ring[k1], top[k1]);
+  const quad = (a: Vec3[], b: Vec3[], ca: THREE.Color, cb: THREE.Color, i: number, j: number) => {
+    tri(a[i], b[i], b[j], ca, cb, cb);
+    tri(a[i], b[j], a[j], ca, cb, ca);
+  };
+  const n = params.length;
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    tri(spot.origin, lineIn[i], lineIn[j], worn, asphalt, asphalt);
+    quad(lineIn, lineOut, PAD_LOOK.line, PAD_LOOK.line, i, j);
+    quad(lineOut, edge, asphalt, asphalt, i, j);
+    quad(edge, skirt, edgeC, edgeC, i, j);
   }
-  return out;
+  return { positions, colours };
 }
 
 function crossOf(a: Vec3, b: Vec3): Vec3 {
