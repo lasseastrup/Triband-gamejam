@@ -28,7 +28,7 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 | `rider.js` | `skateshop/src/skate/rider.js` | none |
 | `riding.js` | `skateshop/src/skate/riding.js` | none (not used: see below) |
 | `stickers.js` | `skateshop/src/skate/stickers.js` | none |
-| `tuning.js` | `skateshop/src/skate/tuning.js` | none |
+| `tuning.js` | `skateshop/src/skate/tuning.js` | Featherless changes, see below |
 | `tricks.js` | `skatepark/src/tricks.js` | 2 import paths |
 | `mirror.js` | `skatepark/src/together/mirror.js` | 3 import paths |
 
@@ -63,6 +63,7 @@ merging upstream, keep them unless upstream has made the same change.
 | File | What | Featherless source |
 |---|---|---|
 | `board.js` (`step`) | Rapier steps the board's tick: `world.timestep = dt` (Rapier's default is 1/60 s, the tick 0.02 s) | `ProjectSettings/TimeManager.asset`, Fixed Timestep 0.02 s |
+| `tuning.js` (`OLLIE.maxChargeTime`) | A full ollie charges in 0.5 s, not 0.7 | prefab `_maxChargeTime`, df6cfe35b (2026-11-30) |
 
 ## Updating from upstream
 

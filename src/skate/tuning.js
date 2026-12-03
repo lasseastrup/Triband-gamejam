@@ -141,7 +141,8 @@ export const PUMP = defineTuning('skate-pump', {
 
 /** ActorVehicleOllieModule and ActorVehicleVertLaunchModule. */
 export const OLLIE = defineTuning('skate-ollie', {
-	maxChargeTime: s('Ollie: full charge after', 0.05, 2, 0.05, 0.7, 's'),
+	// FEATHERLESS 2026-11-30: a full ollie charges in 0.5 s, not 0.7 (InteractableVehicleSkateboard.prefab, ActorVehicleOllieModule._maxChargeTime, df6cfe35b "Made it slightly faster to charge a full ollie").
+	maxChargeTime: s('Ollie: full charge after', 0.05, 2, 0.05, 0.5, 's'),
 	minJumpUp: s('Ollie: pop at no charge', 0, 10, 0.1, 3, 'm/s'),
 	maxJumpUp: s('Ollie: pop at full charge', 0, 15, 0.1, 5.5, 'm/s'),
 	jumpForward: s('Ollie: forward push', 0, 5, 0.1, 2, 'm/s'),
