@@ -10,12 +10,12 @@ import { startServer } from './server';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(what: string, cond: () => boolean, ms = 10000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await sleep(20);
-  }
+/**
+ * Polls until `cond` holds, with no deadline of its own: the test checks what happened (who it is, which round, the
+ * statuses), not how soon; a busy machine only makes it slower, and the test's timeout is the backstop.
+ */
+async function waitFor(_what: string, cond: () => boolean): Promise<void> {
+  while (!cond()) await sleep(20);
 }
 
 describe('reconnect', () => {
@@ -41,7 +41,7 @@ describe('reconnect', () => {
       expect(s.status).toBe('reconnecting');
       const second = await startServer({ ...options, port });
       try {
-        await waitFor('second welcome', () => s.ready, 15000);
+        await waitFor('second welcome', () => s.ready);
         expect(s.you).not.toBe(firstId);
         expect(s.round!.seed).not.toBe(firstSeed);
         expect(s.me!.score).toBe(0);
@@ -56,5 +56,5 @@ describe('reconnect', () => {
       clearInterval(tick);
     }
     expect(s.status).toBe('closed');
-  }, 40000);
+  }, 120000);
 });

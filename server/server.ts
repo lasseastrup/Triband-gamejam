@@ -419,6 +419,7 @@ export class GameServer {
       seconds: ((Date.now() - conn.opened) / 1000).toFixed(0),
       kbOut: ((conn.socket.bytesWritten ?? 0) / 1024).toFixed(0),
       droppedSnapshots: conn.droppedSnapshots || undefined,
+      messages: conn.messages,
       droppedMessages: conn.droppedMessages || undefined,
       players: room.conns.size,
     });

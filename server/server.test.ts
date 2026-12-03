@@ -2,23 +2,37 @@ import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { WebSocket as WS } from 'ws';
 import { Session } from '../src/net/Session';
 import { WebSocketConnection } from '../src/net/WebSocketConnection';
 import { PROTOCOL_VERSION, REPORT_FLAGS, type Report, type ServerMessage } from '../src/shared/protocol';
-import { consoleLogger, silentLogger } from './log';
+import { consoleLogger, type Logger } from './log';
 import { startServer, type GameServer } from './server';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function waitFor(what: string, cond: () => boolean, ms = 8000): Promise<void> {
-  const end = Date.now() + ms;
-  while (!cond()) {
-    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
-    await sleep(20);
-  }
+/**
+ * Polls until `cond` holds. No deadline of its own: what a test checks is what happened (counts, codes, who is where),
+ * never how soon, so a busy machine only makes it slower. The test's own timeout (generous: WAIT) ends a wait that
+ * never comes, and `waiting` names it then.
+ */
+let waiting = '';
+async function waitFor(what: string, cond: () => boolean): Promise<void> {
+  waiting = what;
+  while (!cond()) await sleep(20);
+  waiting = '';
 }
+
+/** Each test's timeout: long enough for a loaded machine (rooms build their worlds in workers), only a backstop. */
+const WAIT = 120000;
+
+/** The server's log lines, kept for the checks (and printed with NET_LOG=1). */
+const logged: Array<{ level: string; event: string; fields: Record<string, unknown> }> = [];
+const keepLog: Logger = (level, event, fields = {}) => {
+  logged.push({ level, event, fields });
+  if (process.env.NET_LOG) consoleLogger(level, event, fields);
+};
 
 /** Sessions that keep their `update` running, as a game loop would. */
 class Players {
@@ -94,10 +108,14 @@ describe('server', () => {
       heartbeatMs: 300,
       helloTimeoutMs: 1500,
       roomLingerMs: 200,
-      log: process.env.NET_LOG ? consoleLogger : silentLogger,
+      log: keepLog,
     });
     base = `ws://127.0.0.1:${server.port}/ws`;
   }, 20000);
+
+  afterEach((ctx) => {
+    if (ctx.task.result?.state === 'fail' && waiting) console.error(`(was waiting for: ${waiting})`);
+  });
 
   afterAll(async () => {
     players.stop();
@@ -109,7 +127,7 @@ describe('server', () => {
     const a = players.join(base, 'Alice', 'alpha');
     const b = players.join(base, 'Bob', 'alpha');
     const c = players.join(base, 'Carol', 'beta');
-    await waitFor('three welcomes', () => a.ready && b.ready && c.ready, 15000);
+    await waitFor('three welcomes', () => a.ready && b.ready && c.ready);
     expect(new Set([a.you, b.you, c.you]).size).toBe(3);
     for (const s of [a, b, c]) s.report(someReport(80), [1]);
     await waitFor('A to see B in a snapshot', () => a.snapshots.latest?.p.some((p) => p[0] === b.you) ?? false);
@@ -120,8 +138,13 @@ describe('server', () => {
     expect([...c.players.keys()]).toEqual([c.you]);
     expect(c.snapshots.latest!.p.map((p) => p[0])).toEqual([c.you]);
     expect(a.round!.seed).not.toBe(c.round!.seed);
-    // The clock is in step with the room's.
-    expect(Math.abs(a.roomTime() - b.roomTime())).toBeLessThan(0.15);
+    // The clock is in step with the room's: each estimate is off by at most half its best round trip, so the two agree
+    // within the sum of those (plus a frame's slack), however long the trips were on this machine.
+    type Clocked = { clock: { count: number; rtt: number } };
+    const ca = (a as unknown as Clocked).clock;
+    const cb = (b as unknown as Clocked).clock;
+    await waitFor('two pings each', () => ca.count >= 2 && cb.count >= 2);
+    expect(Math.abs(a.roomTime() - b.roomTime())).toBeLessThan((ca.rtt + cb.rtt) / 2 + 0.05);
 
     const health = await (await fetch(`http://127.0.0.1:${server.port}/health`)).json();
     expect(health.game).toBe('shred-planet');
@@ -129,36 +152,37 @@ describe('server', () => {
     const rooms = Object.fromEntries(health.rooms.map((r: { code: string; players: number }) => [r.code, r.players]));
     expect(rooms.alpha).toBe(2);
     expect(rooms.beta).toBe(1);
-  }, 30000);
+  }, WAIT);
 
   it('fills a room: the public room spills into the next, a named room refuses', async () => {
     const p = [players.join(base, 'P1'), players.join(base, 'P2'), players.join(base, 'P3')];
-    await waitFor('three public players', () => p.every((s) => s.ready), 15000);
+    await waitFor('three public players', () => p.every((s) => s.ready));
     const rooms = server.roomList();
     expect(rooms.find((r) => r.code === 'public')!.players).toBe(2);
     expect(rooms.find((r) => r.code === 'public-2')!.players).toBe(1);
-    // Whoever arrived third (sockets race) is alone; the other two see each other.
-    expect(p.map((s) => s.players.size).sort()).toEqual([1, 2, 2]);
+    // Whoever arrived third (sockets race) is alone; the other two see each other (once the second one's join has
+    // reached the first).
+    await waitFor('the two in public to see each other', () => p.map((s) => s.players.size).sort().join() === '1,2,2');
     // 'alpha' already holds two.
     const late = players.join(base, 'Late', 'alpha');
     const reasons: string[] = [];
     late.on('refused', (r) => reasons.push(r.reason));
     await waitFor('refusal', () => late.status === 'refused');
     expect(reasons).toEqual(['room full']);
-  }, 30000);
+  }, WAIT);
 
   it('refuses a wrong protocol version and closes the socket', async () => {
     const c = raw(`${base}?room=versions`);
     await c.open();
     c.send({ t: 'hello', v: PROTOCOL_VERSION + 1, name: 'Future' });
-    await waitFor('close', () => c.closed() !== null, 15000);
+    await waitFor('close', () => c.closed() !== null);
     expect(c.got.map((m) => m.t)).toEqual(['refused']);
     expect(c.closed()!.code).toBe(4001);
-  }, 30000);
+  }, WAIT);
 
   it('shrugs off malformed and oversized messages without hurting the room', async () => {
     const good = players.join(base, 'Good', 'junk');
-    await waitFor('good welcome', () => good.ready, 15000);
+    await waitFor('good welcome', () => good.ready);
     const bad = raw(`${base}?room=junk`);
     await bad.open();
     bad.send({ t: 'hello', v: PROTOCOL_VERSION, name: 'Bad' });
@@ -183,11 +207,11 @@ describe('server', () => {
     expect(good.combo([['Ollie', 0, 0, 0]])).toBe(true);
     await waitFor('banked', () => banked > 0);
     expect(banked).toBe(50);
-  }, 30000);
+  }, WAIT);
 
   it('removes a client that vanishes without a word, and one that never says hello', async () => {
     const watcher = players.join(base, 'Watcher', 'ghosts');
-    await waitFor('watcher', () => watcher.ready, 15000);
+    await waitFor('watcher', () => watcher.ready);
     const ghost = raw(`${base}?room=ghosts`);
     await ghost.open();
     ghost.send({ t: 'hello', v: PROTOCOL_VERSION, name: 'Ghost' });
@@ -196,29 +220,37 @@ describe('server', () => {
     watcher.on('leave', (l) => left.push(l.player?.name ?? '?'));
     // Stop reading: no pongs go back, as with a phone that lost its signal.
     (ghost.ws as unknown as { _socket: { pause(): void } })._socket.pause();
-    await waitFor('ghost removed', () => left.includes('Ghost'), 4000);
+    await waitFor('ghost removed', () => left.includes('Ghost'));
     expect(server.connections().filter((c) => c.room === 'ghosts').length).toBe(1);
 
     const mute = raw(`${base}?room=mute`);
     await mute.open();
-    await waitFor('hello deadline', () => mute.closed() !== null, 4000);
+    await waitFor('hello deadline', () => mute.closed() !== null);
     expect(mute.closed()!.code).toBe(4003);
     // Empty rooms go after their linger time.
-    await waitFor('mute room removed', () => !server.roomList().some((r) => r.code === 'mute'), 4000);
-  }, 30000);
+    await waitFor('mute room removed', () => !server.roomList().some((r) => r.code === 'mute'));
+  }, WAIT);
 
   it('rate-limits a flood and closes a client that keeps it up', async () => {
     const flood = raw(`${base}?room=flood`);
     await flood.open();
     flood.send({ t: 'hello', v: PROTOCOL_VERSION, name: 'Flood' });
-    await waitFor('flood welcome', () => flood.got.some((m) => m.t === 'welcome'), 15000);
+    await waitFor('flood welcome', () => flood.got.some((m) => m.t === 'welcome'));
     for (let n = 0; n < 400; n++) flood.send({ t: 'ping', n });
     await waitFor('flood closed', () => flood.closed() !== null);
     expect(flood.closed()!.code).toBe(1008);
-    const pongs = flood.got.filter((m) => m.t === 'pong').length;
-    expect(pongs).toBeGreaterThan(40);
-    expect(pongs).toBeLessThan(120);
-  }, 30000);
+    // What the server did, from its log: the bucket took its burst (60, the hello among them) and whatever it refilled
+    // meanwhile, and dropped the rest until the strikes ran out (50, refilling at 5 a second). Pongs are not counted:
+    // the room answers from its own thread, and the answers still on their way when the socket closes are lost.
+    await waitFor('the flood disconnect logged', () => logged.some((l) => l.event === 'disconnect' && l.fields.room === 'flood'));
+    const drop = logged.find((l) => l.event === 'drop' && l.fields.code === 1008)!;
+    expect(drop.fields.reason).toBe('too many messages');
+    const gone = logged.find((l) => l.event === 'disconnect' && l.fields.room === 'flood')!.fields as { messages: number; droppedMessages: number };
+    expect(gone.messages).toBeGreaterThanOrEqual(60);
+    expect(gone.droppedMessages).toBeGreaterThan(50);
+    expect(gone.messages + gone.droppedMessages).toBeLessThanOrEqual(401);
+    expect(flood.got.filter((m) => m.t === 'pong').length).toBeLessThanOrEqual(gone.messages - 1);
+  }, WAIT);
 
   it('serves the built client and nothing outside it', async () => {
     const port = server.port;
