@@ -206,6 +206,11 @@ export class Skateboard {
 
 	/** One fixed tick, before the world steps. The input comes from the riding mode (SkateMode) this tick. */
 	step(dt) {
+		// FEATHERLESS 2026-12-03: Featherless steps PhysX at its fixed tick (TimeManager Fixed Timestep 0.02 s) and every
+		// module integrates with that same dt. Rapier steps its own default (1/60 s) unless told, so with the 50 Hz tick the
+		// body moved 5/6 of the way each tick and Rapier's gravity ran at 5/6 against the modules' forces. The world is the
+		// game's; better still, set world.timestep = TUNING.dt where the game makes it. The board is the only dynamic body.
+		if (this.world.timestep !== dt) this.world.timestep = dt;
 		this.time += dt;
 		if (this.mounting) {
 			this.mounting.t += dt;

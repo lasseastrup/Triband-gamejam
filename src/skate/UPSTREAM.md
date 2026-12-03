@@ -14,7 +14,7 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 | File | Upstream path | Local changes |
 |---|---|---|
 | `audio.js` | `skateshop/src/skate/audio.js` | none |
-| `board.js` | `skateshop/src/skate/board.js` | none |
+| `board.js` | `skateshop/src/skate/board.js` | Featherless changes, see below |
 | `camera.js` | `skateshop/src/skate/camera.js` | none |
 | `chassis.js` | `skateshop/src/skate/chassis.js` | none |
 | `drive.js` | `skateshop/src/skate/drive.js` | none |
@@ -52,6 +52,17 @@ That is all. Everything else the game needs is done from outside the vendored fi
   `Rider` an avatar with no mesh: the five bones it looks for and empty clips carrying the upstream clips' lengths.
 - **The camera.** `SkateCamera` is given a camera of the rig's own (a stand-in for the engine's `DioramaCamera`) and
   starts fully blended in (`w = 1`); the rig copies its pose out instead of letting it drive the scene camera.
+
+## Changes brought over from Featherless
+
+Applied after a cross-check of the port against Featherless's current Unity skateboard (docs/SKATE-CROSSCHECK.md).
+Each changed spot carries a `// FEATHERLESS yyyy-mm-dd:` comment (the date of the Featherless change, or 2026-11-09
+for something Featherless already had when the port was made and the port missed) instead of `// PLANET:`. When
+merging upstream, keep them unless upstream has made the same change.
+
+| File | What | Featherless source |
+|---|---|---|
+| `board.js` (`step`) | Rapier steps the board's tick: `world.timestep = dt` (Rapier's default is 1/60 s, the tick 0.02 s) | `ProjectSettings/TimeManager.asset`, Fixed Timestep 0.02 s |
 
 ## Updating from upstream
 
