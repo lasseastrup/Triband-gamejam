@@ -189,7 +189,8 @@ describe('Room', () => {
   });
 
   it('the round names its planet: poured or not, and its fingerprint', () => {
-    const h = new Harness();
+    // A classic room, whatever the TERRAFORM switch says (the poured one is the next test).
+    const h = new Harness(7, false, false);
     h.join('a');
     const r = h.last('a', 'welcome')!.round;
     expect(r.terraform).toBe(false);

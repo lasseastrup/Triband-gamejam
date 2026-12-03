@@ -145,8 +145,10 @@ of land is too small or too broken up is rolled again, because the sea is out of
 
 ### Where it is going: a city planet, terraformed by skaters
 
-The above is the first planet: a nature map with skate pieces on pads. It is being rebuilt (behind a switch in the
-shared world until it is ready) into a planet the skaters have poured, paved and built on:
+The above is the first planet: a nature map with skate pieces on pads (`?terraform=0` still plays it). It is being
+rebuilt into a planet the skaters have poured, paved and built on. The game plays on the first step of that now:
+the Loop, plazas, bowls, links and lanes are poured into the ground, and you start on the Loop. The city is planned
+and not built yet. Where it is going:
 
 1. **From orbit** you can tell at a glance who owns it: three quarters of it is city, with rings of streets round
    one big landmark, a concrete line right round the planet, bowls sunk in like craters, painted lines and coloured

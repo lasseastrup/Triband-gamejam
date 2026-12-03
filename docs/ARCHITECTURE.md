@@ -148,7 +148,8 @@ and the room build the same one, because a rail has to be in the same place on e
   ground, and the trees and rocks that stood on it are taken out of the world's props before anyone draws or collides
   with them. Spawn points keep clear of spots.
 - **Poured ground** (`shared/world/landforms`, behind the `TERRAFORM` switch in `shared/world/constants.ts`, which
-  is off until the game plays on it): after the terrain and props, the world plans landforms from the seed: the Loop
+  is on: the game plays on it, and `?terraform=0` is the planet as it was): after the terrain and props, the world
+  plans landforms from the seed: the Loop
   right round the planet, plazas, bowls, links and lanes. Each is a height function over its footprint.
   `groundRadius` answers the top poured surface where there is one (found through a cube-map index, `field.ts`),
   otherwise the coarse terrain, which is graded under and around the concrete. Renderer and colliders are built from
