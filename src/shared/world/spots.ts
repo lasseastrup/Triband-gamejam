@@ -77,6 +77,13 @@ export interface Spot {
   village: number;
   /** Spots laid out as one line share this number; -1 for none. */
   line: number;
+  /**
+   * False for a piece standing on poured ground (a plaza's), which needs no pad of its own; true (or absent) for a
+   * free-standing spot on its pad.
+   */
+  pad?: boolean;
+  /** The landform it stands on (index into `world.landforms`), when it stands on one. */
+  landform?: number;
 }
 
 /** What the layout asks of the world (GameWorld answers it). */
@@ -159,17 +166,30 @@ export function spotAxes(spot: Pick<Spot, 'up' | 'heading'>): { right: Vec3; up:
  * Lays out the world's spots, and the trees and rocks cleared to make room for them (the world removes those from its
  * props). Deterministic in the world.
  */
-export function layoutSpots(world: SpotWorld, seed: number): SpotLayout {
+/** Options for laying out spots on a terraformed planet: only a few free-standing "DIY" spots, clear of the concrete. */
+export interface SpotOptions {
+  /** At most this many spots (default: one per `areaPerSpot` of mainland, 10 to 70). */
+  maxSpots?: number;
+  /** The funbox and big piece by every village (default true). */
+  villagePieces?: boolean;
+  /** True when a spot reaching `metres` round `dir` would be in the way of something (poured ground). */
+  avoid?: (dir: Vec3, metres: number) => boolean;
+}
+
+export function layoutSpots(world: SpotWorld, seed: number, options: SpotOptions = {}): SpotLayout {
   const rng = new Rng(mixSeed(seed, 0x5b07));
   const R = world.radius;
   const solids = solidsOf(world.props, R);
   const spots: Spot[] = [];
   const cleared = new Map<number, number[]>();
   const area = world.mainlandShare * 4 * Math.PI * R * R;
-  const target = Math.max(LAYOUT.minSpots, Math.min(LAYOUT.maxSpots, Math.round(area / LAYOUT.areaPerSpot)));
+  let target = Math.max(LAYOUT.minSpots, Math.min(LAYOUT.maxSpots, Math.round(area / LAYOUT.areaPerSpot)));
+  if (options.maxSpots !== undefined) target = Math.min(target, options.maxSpots);
 
   const count = (kind: SpotKind) => spots.reduce((n, sp) => n + (sp.kind === kind ? 1 : 0), 0);
   const tryPlace = (kind: SpotKind, dir: Vec3, heading: Vec3, village: number, line: number): Spot | null => {
+    const sh = SPOT_SHAPES[kind];
+    if (options.avoid?.(dir, Math.hypot(sh.halfWidth, sh.halfLength) + SPOT_SKIRT + Math.max(sh.runIn, sh.runOut))) return null;
     const at = seat(world, kind, dir, heading, solids, spots);
     if (!at) return null;
     const spot: Spot = { id: spots.length, kind, dir, origin: at.origin, up: at.up, heading: at.heading, village, line };
@@ -183,7 +203,7 @@ export function layoutSpots(world: SpotWorld, seed: number): SpotLayout {
   };
 
   // Village pieces: a funbox in the fields by each village, and one more big piece; nearest the centre first.
-  world.villages.forEach((v, vi) => {
+  if (options.villagePieces !== false) world.villages.forEach((v, vi) => {
     const kinds: SpotKind[] = ['funbox', VILLAGE_KINDS[Math.floor(rng.next() * VILLAGE_KINDS.length)]];
     const start = rng.next() * Math.PI * 2;
     const toAny = normalize(cross(v.dir, Math.abs(v.dir[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));

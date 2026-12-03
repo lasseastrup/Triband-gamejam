@@ -5,6 +5,7 @@ import type { Frame } from '../shared/frame';
 import type { GameWorld } from '../shared/world';
 import { PlanetPark } from './PlanetPark';
 import { addPropColliders } from './propColliders';
+import { buildLandforms, type BuiltLandforms } from './landformMeshes';
 import { buildSpots, type BuiltSpots, type PieceTemplates } from './spotPieces';
 
 type Rapier = typeof RAPIER_NS;
@@ -43,11 +44,13 @@ export class PlanetWorld {
   /** The spots' pieces and pads, in PM: add `visuals` (scaled to planet units) under the planet's spin. */
   readonly visuals = new THREE.Group();
   readonly spots: BuiltSpots;
+  /** The landforms' surfaces and rails (empty on a world that is not terraformed). */
+  readonly landforms: BuiltLandforms;
   readonly terrainCollider: RAPIER_NS.Collider;
   /** The props' colliders (trees, rocks, houses, towers, cacti; bushes have none). */
   readonly propColliders: RAPIER_NS.Collider[];
   /** Milliseconds the colliders took to build. */
-  readonly buildMs: { terrain: number; props: number; spots: number };
+  readonly buildMs: { terrain: number; props: number; spots: number; landforms: number };
 
   constructor(
     readonly RAPIER: Rapier,
@@ -81,7 +84,11 @@ export class PlanetWorld {
     this.visuals.name = 'PlanetWorld';
     this.visuals.scale.setScalar(1 / this.R);
     this.visuals.add(this.spots.group);
-    this.buildMs = { terrain: terrainMs, props: propsMs, spots: performance.now() - t0 };
+    const spotsMs = performance.now() - t0;
+    t0 = performance.now();
+    this.landforms = buildLandforms(RAPIER, this.physics, this.planetBody, world.landforms, this.park);
+    this.visuals.add(this.landforms.group);
+    this.buildMs = { terrain: terrainMs, props: propsMs, spots: spotsMs, landforms: performance.now() - t0 };
     this.setFrame(this.frame);
   }
 
@@ -111,6 +118,7 @@ export class PlanetWorld {
   dispose(): void {
     this.visuals.removeFromParent();
     this.spots.dispose();
+    this.landforms.dispose();
     this.physics.free();
   }
 }

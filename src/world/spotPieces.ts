@@ -180,7 +180,8 @@ export function buildSpots(
     }
     rails.set(spot.id, spotRails);
 
-    // The pad: drawn and solid.
+    // The pad: drawn and solid (a piece on poured ground stands on that instead).
+    if (spot.pad === false) continue;
     const { positions: pad, colours } = padTriangles(world, spot);
     for (const v of pad) padPositions.push(v);
     for (const v of colours) padColours.push(v);

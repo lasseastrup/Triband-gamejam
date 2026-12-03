@@ -7,6 +7,7 @@ import { Rng, mixSeed } from '../../core/rng';
 import { propScale, sanitizeParams, type PlanetParams } from '../../planet/params';
 import { getPreset } from '../../planet/presets';
 import { randomPlanet } from '../../planet/randomize';
+import { TERRAFORM } from './constants';
 
 export interface WorldSpec {
   /** The round's seed. */
@@ -69,9 +70,14 @@ const SKATE = {
   treeFactor: 0.4,
   maxRocks: 0.3,
   seaDrop: 0.12,
+  /**
+   * A terraformed planet drains a little more of its sea (height units): the Loop wants a planet it can go round
+   * with few causeways, and the shallows near the coast become ground to pour on.
+   */
+  terraformSeaDrop: 0.06,
 };
 
-export function worldSpec(seed: number, attempt = 0): WorldSpec {
+export function worldSpec(seed: number, attempt = 0, terraform = TERRAFORM): WorldSpec {
   const planetSeed = attempt === 0 ? seed >>> 0 : mixSeed(seed, attempt);
   const rng = new Rng(mixSeed(planetSeed, 0x9a3e));
   const p = { ...randomPlanet('pocket', planetSeed) };
@@ -88,7 +94,7 @@ export function worldSpec(seed: number, attempt = 0): WorldSpec {
   p.moonSize = Math.min(p.moonSize, 0.18);
   p.trees *= SKATE.treeFactor;
   p.rocks = Math.min(p.rocks, SKATE.maxRocks);
-  p.seaLevel -= SKATE.seaDrop;
+  p.seaLevel -= SKATE.seaDrop + (terraform ? SKATE.terraformSeaDrop : 0);
   const params = { ...sanitizeParams(p, getPreset('pocket')!.params), spinSpeed: 0 };
   return {
     seed: seed >>> 0,

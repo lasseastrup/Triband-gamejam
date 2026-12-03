@@ -2,14 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { add, arcMetres, cross, dot, length, normalize, scale, sub, type Vec3 } from '../math';
 import { buildGameWorld, rectPoint, spotAxes, SPOT_SHAPES, SPOT_SKIRT } from './index';
 
+// The first planet's spots, on pads over the natural ground (the terraformed planet's are on its plazas and Loop:
+// landforms.test.ts).
 describe('skate spots', () => {
-  const world = buildGameWorld(1234);
+  const world = buildGameWorld(1234, { terraform: false });
   const R = world.radius;
 
   it('are laid out, the same every time', () => {
     console.log(`world 1234: ${world.spots.length} spots, ${world.spots.filter((s) => s.village >= 0).length} at villages`);
     expect(world.spots.length).toBeGreaterThan(20);
-    expect(buildGameWorld(1234).spots).toEqual(world.spots);
+    expect(buildGameWorld(1234, { terraform: false }).spots).toEqual(world.spots);
     expect(new Set(world.spots.map((s) => s.kind)).size).toBeGreaterThan(5);
     expect(world.spots.some((s) => s.kind === 'funbox' && s.village >= 0)).toBe(true);
   });

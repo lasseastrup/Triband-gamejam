@@ -48,14 +48,17 @@ describe('GameWorld', () => {
 
   it('re-rolls a world whose landmass is too poor', () => {
     // Seed 23 (attempt 0) is mostly islands: its main landmass is a fifth of the planet.
-    const poor = new GameWorld(worldSpec(23));
+    // (The first planet's sea: the terraformed one drains it a little, which makes seed 23 big enough.)
+    const poor = new GameWorld(worldSpec(23, 0, false), { terraform: false });
     expect(poor.mainlandShare).toBeLessThan(LANDMASS.minShare);
-    const w = buildGameWorld(23);
+    const w = buildGameWorld(23, { terraform: false });
     expect(w.spec.attempt).toBeGreaterThan(0);
     expect(w.mainlandShare).toBeGreaterThanOrEqual(LANDMASS.minShare);
   });
 
   it('has spawn points on flat mainland, spread out', () => {
+    // The first planet's spawns (the terraformed planet spawns on concrete: landforms.test.ts).
+    const world = buildGameWorld(1234, { terraform: false });
     expect(world.spawnPoints.length).toBeGreaterThan(20);
     for (const p of world.spawnPoints) {
       expect(world.onMainland(p)).toBe(true);

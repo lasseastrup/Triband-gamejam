@@ -51,13 +51,17 @@ async function ollie(page, heightOf) {
     if (up !== null && down === null && h < 0.05 && x.time > up + 0.1) down = x.time;
   });
   await g(page, () => window.__game.timeScale(1));
-  return { air: round(up !== null && down !== null ? down - up : 0), rise: round(peak), from: first.time };
+  return {
+    air: round(up !== null && down !== null ? down - up : 0),
+    rise: round(peak),
+    from: first.time,
+  };
 }
 
 async function yardBaseline(browser, base, c) {
   const { context, page, problems } = await open(browser, `${base}dev/yard.html`, 'planet: the yard baseline');
   try {
-    if (!(await waitFor(page, () => !!window.__game, null, 60000))) return c.fail('the yard never came up'), null;
+    if (!(await waitFor(page, () => !!window.__game, null, 60000))) return (c.fail('the yard never came up'), null);
     // The yard at the planet's timestep, and a wide floor far from its fence for a 4 s push (test-only, at runtime).
     await g(page, () => {
       window.__game.debug.world.timestep = 0.02;
@@ -77,16 +81,28 @@ async function yardBaseline(browser, base, c) {
   }
 }
 
-export async function run({ browser, base }) {
+/**
+ * Both worlds: the planet as it was (`?terraform=0`: the board against the yard, spots, sea, props, look) and the
+ * terraformed one (`?terraform=1`, terraformed() below). `PLANET_PART=classic|terraform` in the environment runs one.
+ */
+export async function run(ctx) {
+  const part = process.env.PLANET_PART ?? 'all';
+  if (part !== 'terraform') await classic(ctx);
+  if (part !== 'classic') await terraformed(ctx);
+}
+
+async function classic({ browser, base }) {
   const label = 'planet';
   const c = checks(label);
   const yard = await yardBaseline(browser, base, c);
-  const { context, page, problems } = await open(browser, `${base}dev/planet.html?seed=${SEED}`, label);
+  const { context, page, problems } = await open(browser, `${base}dev/planet.html?seed=${SEED}&terraform=0`, label);
   const numbers = {};
   try {
     if (!(await waitFor(page, () => !!window.__game, null, 120000))) return c.fail('window.__game never appeared');
     let s = await state(page);
-    c.pass(`the planet is up: seed ${s.seed}, R ${s.R} m, ${s.spots} spots; built: world ${s.build.worldMs} ms, colliders ${s.build.physicsMs} ms (terrain ${s.build.terrainMs}, props ${s.build.propsMs}, spots ${s.build.spotsMs})`);
+    c.pass(
+      `the planet is up: seed ${s.seed}, R ${s.R} m, ${s.spots} spots; built: world ${s.build.worldMs} ms, colliders ${s.build.physicsMs} ms (terrain ${s.build.terrainMs}, props ${s.build.propsMs}, spots ${s.build.spotsMs})`,
+    );
     await runGameTime(page, 1);
     s = await state(page);
     if (s.grounded && Math.abs(s.height) < 0.2) c.pass(`spawned on the ground (${s.height} m above it)`);
@@ -99,7 +115,10 @@ export async function run({ browser, base }) {
     await g(page, () => window.__game.solids(false));
     const tops = [];
     for (const heading of [circle.heading, neg(circle.heading)]) {
-      await g(page, (a) => window.__game.place(a.dir, a.heading), { dir: circle.dir, heading });
+      await g(page, (a) => window.__game.place(a.dir, a.heading), {
+        dir: circle.dir,
+        heading,
+      });
       await runGameTime(page, 0.6);
       tops.push(await push(page));
     }
@@ -113,15 +132,29 @@ export async function run({ browser, base }) {
       const imp = impacts((await state(page)).events.filter((e) => e.t >= air.from));
       const walls = imp.filter(([, up]) => up < 0.5);
       numbers.ollieImpacts = imp;
-      (walls.length === 0 ? c.pass : c.fail)(`the ollie's landing: ${imp.length ? imp.map(([v, up]) => `impact ${v} m/s, normal up ${up}`).join('; ') : 'no impact (the wheel springs took it)'}, ${walls.length} wall impacts`);
+      (walls.length === 0 ? c.pass : c.fail)(
+        `the ollie's landing: ${imp.length ? imp.map(([v, up]) => `impact ${v} m/s, normal up ${up}`).join('; ') : 'no impact (the wheel springs took it)'}, ${walls.length} wall impacts`,
+      );
     }
-    numbers.speed = { yard: yard?.top, planet: round(top), ways: tops.map((x) => round(x)) };
-    numbers.ollie = { yard: yard && { air: yard.air, rise: yard.rise }, planet: air, slope: round(flat.slope) };
+    numbers.speed = {
+      yard: yard?.top,
+      planet: round(top),
+      ways: tops.map((x) => round(x)),
+    };
+    numbers.ollie = {
+      yard: yard && { air: yard.air, rise: yard.rise },
+      planet: air,
+      slope: round(flat.slope),
+    };
     if (yard) {
       const within = (a, b) => Math.abs(a - b) <= MATCH * b;
-      (within(top, yard.top) ? c.pass : c.fail)(`top speed after a 4 s push: planet ${round(top, 2)} m/s (${tops.map((x) => round(x, 2)).join(' / ')} both ways), yard ${yard.top}`);
+      (within(top, yard.top) ? c.pass : c.fail)(
+        `top speed after a 4 s push: planet ${round(top, 2)} m/s (${tops.map((x) => round(x, 2)).join(' / ')} both ways), yard ${yard.top}`,
+      );
       (within(air.air, yard.air) ? c.pass : c.fail)(`full ollie airtime: planet ${air.air} s, yard ${yard.air} s`);
-      (within(air.rise, yard.rise) ? c.pass : c.fail)(`full ollie height: planet ${air.rise} m, yard ${yard.rise} m (planet ground slope ${round(flat.slope, 3)} rad)`);
+      (within(air.rise, yard.rise) ? c.pass : c.fail)(
+        `full ollie height: planet ${air.rise} m, yard ${yard.rise} m (planet ground slope ${round(flat.slope, 3)} rad)`,
+      );
     }
 
     // ---- Straight along a great circle, then the whole lap ----------------------------------------------------------
@@ -160,7 +193,15 @@ export async function run({ browser, base }) {
       }
       groundedShare[0] += x.grounded ? 1 : 0;
       groundedShare[1]++;
-      if (!at20 && x.time - t0 >= 20) at20 = { travelled, rolled, off, grounded: groundedShare[0] / groundedShare[1], lowest, highest };
+      if (!at20 && x.time - t0 >= 20)
+        at20 = {
+          travelled,
+          rolled,
+          off,
+          grounded: groundedShare[0] / groundedShare[1],
+          lowest,
+          highest,
+        };
       if (travelled > lap * 0.8) closest = Math.min(closest, arc(x.dir, start) * R);
       return false;
     });
@@ -172,11 +213,29 @@ export async function run({ browser, base }) {
     await shoot(page, 'planet-lap.png');
     if (at20) {
       const err = Math.abs(at20.travelled - at20.rolled) / at20.rolled;
-      numbers.straight = { seconds: 20, arcMetres: round(at20.travelled, 1), speedTimesTime: round(at20.rolled, 1), offCircle: round(at20.off, 2), grounded: round(at20.grounded, 3), height: [round(at20.lowest), round(at20.highest)] };
-      (err < 0.03 && at20.off < 1 && at20.grounded > 0.95 ? c.pass : c.fail)(`20 s along a great circle: ${round(at20.travelled, 1)} m of arc for ${round(at20.rolled, 1)} m of speed × time, ${round(at20.off, 2)} m off the circle at most, grounded ${round(at20.grounded * 100, 1)} % (height over the ground ${round(at20.lowest)}..${round(at20.highest)} m)`);
+      numbers.straight = {
+        seconds: 20,
+        arcMetres: round(at20.travelled, 1),
+        speedTimesTime: round(at20.rolled, 1),
+        offCircle: round(at20.off, 2),
+        grounded: round(at20.grounded, 3),
+        height: [round(at20.lowest), round(at20.highest)],
+      };
+      (err < 0.03 && at20.off < 1 && at20.grounded > 0.95 ? c.pass : c.fail)(
+        `20 s along a great circle: ${round(at20.travelled, 1)} m of arc for ${round(at20.rolled, 1)} m of speed × time, ${round(at20.off, 2)} m off the circle at most, grounded ${round(at20.grounded * 100, 1)} % (height over the ground ${round(at20.lowest)}..${round(at20.highest)} m)`,
+      );
     } else c.fail('the straight ride never reached 20 s');
-    numbers.lap = { metres: round(lap, 1), travelled: round(travelled, 1), closestToStart: round(closest, 2), offCircle: round(off, 2), frameNormError: worstNorm, frameAfter: s.frame };
-    (closest < 2 && off < 2 && worstNorm < 1e-5 ? c.pass : c.fail)(`a full lap (${round(lap, 1)} m): back within ${round(closest, 2)} m of the start, at most ${round(off, 2)} m off the great circle, |q| − 1 ≤ ${worstNorm.toExponential(1)}`);
+    numbers.lap = {
+      metres: round(lap, 1),
+      travelled: round(travelled, 1),
+      closestToStart: round(closest, 2),
+      offCircle: round(off, 2),
+      frameNormError: worstNorm,
+      frameAfter: s.frame,
+    };
+    (closest < 2 && off < 2 && worstNorm < 1e-5 ? c.pass : c.fail)(
+      `a full lap (${round(lap, 1)} m): back within ${round(closest, 2)} m of the start, at most ${round(off, 2)} m off the great circle, |q| − 1 ≤ ${worstNorm.toExponential(1)}`,
+    );
     await g(page, () => {
       window.__game.solids(true);
       window.__game.water(true);
@@ -192,26 +251,18 @@ export async function run({ browser, base }) {
         tried.add(rail.name);
         const res = await grindOnto(page, rail);
         numbers.grinds.push({ rail: rail.name, ...res });
-        (res.locked && res.off ? c.pass : c.fail)(`${rail.name} (${spot.kind}): ${res.locked ? `locked ${res.style}, grinded ${res.seconds} s, ${res.off ? 'came off and landed' : 'never came off'}` : 'never locked on'}`);
+        (res.locked && res.off ? c.pass : c.fail)(
+          `${rail.name} (${spot.kind}): ${res.locked ? `locked ${res.style}, grinded ${res.seconds} s, ${res.off ? 'came off and landed' : 'never came off'}` : 'never locked on'}`,
+        );
         if (rail.name.includes('FunBox')) await shoot(page, 'planet-grind.png');
       }
     }
 
-    // The grind jump assist: an ollie 0.6 m beside the flat bar, the stick toward it, lands in a grind; without it, not.
-    numbers.assist = {};
-    for (const on of [true, false]) {
-      await g(page, (a) => {
-        window.__game.jumpAssist(a);
-        window.__game.railJump('FlatBar', { side: 0.6 });
-      }, on);
-      const t0 = (await state(page)).time;
-      const x = await runGameTime(page, 3.2);
-      const grind = x.events.find((e) => e.t >= t0 && e.type === 'grindStart');
-      numbers.assist[on ? 'on' : 'off'] = grind?.detail ?? null;
-      ((on ? !!grind : !grind) ? c.pass : c.fail)(`ollie 0.6 m beside the flat bar, stick toward it, jump assist ${on ? 'on' : 'off'}: ${grind ? `grinds (${grind.detail})` : 'no grind'}`);
-      if (on) await shoot(page, 'planet-assist.png');
-    }
-    await g(page, () => window.__game.jumpAssist(true));
+    // The grind jump assist: an ollie 0.45 m beside the flat bar, the stick toward it, lands in a grind; without it,
+    // not. One side only here: the bar's spot slopes ~9° across it and an ollie pops along the ground's normal, so the
+    // downhill side grinds without the assist and the uphill side misses with it (the skate agent's finding). The
+    // terraformed planet checks both sides on a level plaza bar.
+    numbers.assist = await assistChecks(page, c, null, 'planet-assist.png', [0.45]);
 
     // ---- Quarter pipe and kicker ---------------------------------------------------------------------------------------
     for (const kind of ['quarter', 'kicker']) {
@@ -223,7 +274,8 @@ export async function run({ browser, base }) {
       // The small quarter wants speed: at 9 m/s the board stalls at its lip (as in the yard); at 12 it pops.
       const res = await rideInto(page, spot.i, kind === 'quarter' ? 12 : 7, kind === 'quarter' ? 6 : 9);
       numbers[kind] = res;
-      if (kind === 'quarter') (res.vertPop ? c.pass : c.fail)(`quarter pipe: ${res.vertPop ? `vertPop (${res.vertPop})` : 'no vertPop'}, ${res.air} s in the air`);
+      if (kind === 'quarter')
+        (res.vertPop ? c.pass : c.fail)(`quarter pipe: ${res.vertPop ? `vertPop (${res.vertPop})` : 'no vertPop'}, ${res.air} s in the air`);
       else (res.air >= 0.3 ? c.pass : c.fail)(`kicker: ${res.air} s in the air, rose ${res.rise} m`);
       await shoot(page, `planet-${kind}.png`);
     }
@@ -234,16 +286,39 @@ export async function run({ browser, base }) {
     if (!sea) c.fail('no sea near the start');
     else {
       const before = (await state(page)).bails.length;
-      await g(page, (d) => window.__game.placeAt(d.map((x) => x * (window.__game.state().waterRadius + 1)), null, 0), sea);
+      await g(
+        page,
+        (d) =>
+          window.__game.placeAt(
+            d.map((x) => x * (window.__game.state().waterRadius + 1)),
+            null,
+            0,
+          ),
+        sea,
+      );
       s = await runGameTime(page, 2);
       const bail = s.bails[before];
-      (bail?.reason === 'water' && s.land && s.grounded ? c.pass : c.fail)(`dropped into the sea: ${bail ? `bail '${bail.reason}'` : 'no bail'}, then ${s.land ? 'on land' : 'still at sea'}, ${s.grounded ? 'grounded' : 'not grounded'}`);
+      (bail?.reason === 'water' && s.land && s.grounded ? c.pass : c.fail)(
+        `dropped into the sea: ${bail ? `bail '${bail.reason}'` : 'no bail'}, then ${s.land ? 'on land' : 'still at sea'}, ${s.grounded ? 'grounded' : 'not grounded'}`,
+      );
       const shore = await g(page, (d) => window.__game.nearestShore(d), sea);
-      await g(page, (a) => window.__game.place(a.dir, a.heading.map((x) => -x), 6), shore);
+      await g(
+        page,
+        (a) =>
+          window.__game.place(
+            a.dir,
+            a.heading.map((x) => -x),
+            6,
+          ),
+        shore,
+      );
       const n = (await state(page)).bails.length;
       s = await runGameTime(page, 6);
       const ridden = s.bails[n];
-      numbers.sea = { dropped: bail?.reason ?? null, riddenIn: ridden?.reason ?? null };
+      numbers.sea = {
+        dropped: bail?.reason ?? null,
+        riddenIn: ridden?.reason ?? null,
+      };
       (ridden?.reason === 'water' ? c.pass : c.fail)(`rode off the shore into the sea: ${ridden ? `bail '${ridden.reason}', back on land` : 'no bail'}`);
       await shoot(page, 'planet-shore.png');
     }
@@ -269,10 +344,14 @@ export async function run({ browser, base }) {
       const res = await rideAt(page, prop, from, 0);
       numbers.props[kind] = { scale: round(prop.scale, 2), ...res };
       const [lo, hi] = [held[0] * (kind === 'house' ? 1 : prop.scale), held[1] * prop.scale];
-      (res.closest > lo && res.closest < hi ? c.pass : c.fail)(`a ${kind} (model scale ${round(prop.scale, 1)} m) stops the board ${res.closest} m from its foot at ${res.speedIn} m/s (expected ${round(lo, 2)}..${hi === Infinity ? '' : round(hi, 2)} m)`);
+      (res.closest > lo && res.closest < hi ? c.pass : c.fail)(
+        `a ${kind} (model scale ${round(prop.scale, 1)} m) stops the board ${res.closest} m from its foot at ${res.speedIn} m/s (expected ${round(lo, 2)}..${hi === Infinity ? '' : round(hi, 2)} m)`,
+      );
       const wall = walls(res)[0];
       // The impact's speed is the relative velocity going in; a hit on a round trunk off its middle reads lower.
-      (wall && wall[0] > 0.15 * res.speedIn && wall[0] < 1.1 * res.speedIn ? c.pass : c.fail)(`riding into a ${kind} at ${res.speedIn} m/s: ${wall ? `an impact at ${wall[0]} m/s (normal up ${wall[1]})` : 'no wall impact'}`);
+      (wall && wall[0] > 0.15 * res.speedIn && wall[0] < 1.1 * res.speedIn ? c.pass : c.fail)(
+        `riding into a ${kind} at ${res.speedIn} m/s: ${wall ? `an impact at ${wall[0]} m/s (normal up ${wall[1]})` : 'no wall impact'}`,
+      );
       await shoot(page, `planet-${kind}.png`);
       if (leaves !== null) {
         // Beside the trunk, through the leaves: nothing in the way.
@@ -280,7 +359,9 @@ export async function run({ browser, base }) {
         const past = await rideAt(page, prop, from, aside);
         numbers.props[`${kind}Leaves`] = past;
         const hit = walls(past)[0];
-        (!hit && past.closest < aside + 0.5 ? c.pass : c.fail)(`riding through a ${kind}'s leaves, ${past.closest} m from its foot: ${hit ? `an impact at ${hit[0]} m/s` : 'nothing in the way'}`);
+        (!hit && past.closest < aside + 0.5 ? c.pass : c.fail)(
+          `riding through a ${kind}'s leaves, ${past.closest} m from its foot: ${hit ? `an impact at ${hit[0]} m/s` : 'nothing in the way'}`,
+        );
         await shoot(page, `planet-${kind}-leaves.png`);
       }
     }
@@ -290,7 +371,9 @@ export async function run({ browser, base }) {
 
     // ---- Cost ----------------------------------------------------------------------------------------------------------
     s = await state(page);
-    (s.planetLinvel === 0 ? c.pass : c.fail)(`the planet body's linvel and angvel read ${s.planetLinvel} at most over every tick (contacts and impacts see still ground)`);
+    (s.planetLinvel === 0 ? c.pass : c.fail)(
+      `the planet body's linvel and angvel read ${s.planetLinvel} at most over every tick (contacts and impacts see still ground)`,
+    );
     numbers.cost = { fps: s.fps, frameMs: s.frameMs, physicsMs: s.physicsMs };
     c.pass(`frame: ${s.fps} fps, ${s.frameMs} ms per frame on the skater, ${s.physicsMs} ms per physics tick`);
     if (s.errors.length) c.fail(`page errors: ${s.errors.join(' | ')}`);
@@ -353,10 +436,14 @@ async function lookChecks(page, c) {
       window.__game.look([0, 14, -4]);
     });
     await page.waitForTimeout(250);
-    const [pad, ground] = await g(page, (n) => {
-      const p = window.__game.spotSamples(n);
-      return window.__game.screenOf([p.pad, p.ground]);
-    }, spot.i);
+    const [pad, ground] = await g(
+      page,
+      (n) => {
+        const p = window.__game.spotSamples(n);
+        return window.__game.screenOf([p.pad, p.ground]);
+      },
+      spot.i,
+    );
     const png = decodePng(await page.screenshot({ type: 'png' }));
     await g(page, () => {
       window.__game.look(null);
@@ -370,20 +457,32 @@ async function lookChecks(page, c) {
     if (!kind || seen[kind] !== null) continue;
     seen[kind] = spot.i;
     const contrast = round(luma(gc) - luma(pc), 1);
-    out.pads.push({ ground: kind, spot: spot.kind, pad: pc.map(Math.round), beside: gc.map(Math.round), contrast });
+    out.pads.push({
+      ground: kind,
+      spot: spot.kind,
+      pad: pc.map(Math.round),
+      beside: gc.map(Math.round),
+      contrast,
+    });
     await shoot(page, `planet-look-${kind}.png`);
-    (contrast > 70 ? c.pass : c.fail)(`a ${spot.kind} pad on ${kind} stands out: asphalt ${pc.map(Math.round).join(',')} against ${gc.map(Math.round).join(',')} beside it (Δ brightness ${contrast})`);
+    (contrast > 70 ? c.pass : c.fail)(
+      `a ${spot.kind} pad on ${kind} stands out: asphalt ${pc.map(Math.round).join(',')} against ${gc.map(Math.round).join(',')} beside it (Δ brightness ${contrast})`,
+    );
   }
-  for (const kind of ["snow", "sand"]) if (seen[kind] === null) c.fail(`no spot on ${kind} found to look at (the look check could not run there)`);
+  for (const kind of ['snow', 'sand']) if (seen[kind] === null) c.fail(`no spot on ${kind} found to look at (the look check could not run there)`);
 
   // Detail near the camera: the bottom of the screen while riding open ground, with and without it.
   const circle = await g(page, () => window.__game.flatCircle());
   const busy = {};
   for (const on of [true, false]) {
-    await g(page, (a) => {
-      window.__game.nearDetail(a.on);
-      window.__game.place(a.dir, a.heading, 0);
-    }, { ...circle, on });
+    await g(
+      page,
+      (a) => {
+        window.__game.nearDetail(a.on);
+        window.__game.place(a.dir, a.heading, 0);
+      },
+      { ...circle, on },
+    );
     await runGameTime(page, 0.8);
     await g(page, () => window.__game.pause(true));
     await page.waitForTimeout(200);
@@ -394,12 +493,572 @@ async function lookChecks(page, c) {
   }
   await g(page, () => window.__game.nearDetail(true));
   out.busy = busy;
-  (busy.on > busy.off * 1.4 ? c.pass : c.fail)(`the ground near the camera has detail: ${busy.on} with it, ${busy.off} without (mean step between neighbouring pixels)`);
+  (busy.on > busy.off * 1.4 ? c.pass : c.fail)(
+    `the ground near the camera has detail: ${busy.on} with it, ${busy.off} without (mean step between neighbouring pixels)`,
+  );
+  return out;
+}
+
+// ---- The terraformed planet ------------------------------------------------------------------------------------------
+
+/** The default world (small, autumn), a snowy tiny one and a sandy (hot, dry) small one. */
+const TERRAFORM_SEEDS = process.env.PLANET_TF_SEEDS?.split(',').map(Number) ?? [1234, 22, 52];
+/** `PLANET_TF_ONLY=rays,spawns,orbit,lap,seams,bowl,plaza` in the environment runs only those parts (while tuning). */
+const ONLY = process.env.PLANET_TF_ONLY?.split(',');
+const want = (part) => !ONLY || ONLY.includes(part);
+/** The collider and groundRadius agree within this (metres). */
+const GROUND_TRUTH = 0.05;
+
+/**
+ * The terraformed planet, per seed: ground truth (rays against groundRadius), a lap of the Loop on the autopilot,
+ * seams ridden at 15°, 45° and 90°, a bowl ridden wall to wall, aired and its coping grinded, the jump assist on a
+ * plaza's flat bar (level ground), spawns, cost, and screenshots from orbit and the chase camera.
+ */
+async function terraformed({ browser, base }) {
+  const c = checks('planet-terraform');
+  const numbers = {};
+  for (const seed of TERRAFORM_SEEDS) {
+    const label = `planet-terraform-${seed}`;
+    const { context, page, problems } = await open(browser, `${base}dev/planet.html?seed=${seed}&terraform=1`, label);
+    const n = (numbers[seed] = {});
+    const shot = (what) => shoot(page, `planet-tf-${seed}-${what}.png`);
+    try {
+      if (!(await waitFor(page, () => !!window.__game, null, 120000))) {
+        c.fail(`seed ${seed}: window.__game never appeared`);
+        continue;
+      }
+      await runGameTime(page, 1);
+      let s = await state(page);
+      const t = await g(page, () => window.__game.terrain());
+      const lfs = await g(page, () => window.__game.landforms());
+      const loop = lfs.find((l) => l.kind === 'loop');
+      const kinds = lfs.reduce((o, l) => ({ ...o, [l.kind]: (o[l.kind] ?? 0) + 1 }), {});
+      n.world = {
+        R: s.R,
+        build: s.build,
+        terraformMs: t.terraformMs,
+        shaped: t.shapedShare,
+        kinds,
+        districts: t.districts.length,
+        loop: t.loop,
+        triangles: t.triangles,
+        spawns: t.spawns,
+      };
+      c.pass(
+        `seed ${seed}: R ${s.R} m, ${Object.entries(kinds)
+          .map(([k, v]) => `${v} ${k}`)
+          .join(
+            ', ',
+          )}; Loop ${t.loop?.length} m with ${t.loop?.features} features; shaped ${t.shapedShare}; built: world ${s.build.worldMs} ms (terraform ${t.terraformMs}), colliders ${s.build.physicsMs} ms (landforms ${s.build.landformsMs})`,
+      );
+      for (const note of t.notes) console.log(`       ${note}`);
+      if (!loop) {
+        c.fail(`seed ${seed}: no Loop`);
+        continue;
+      }
+      (s.build.worldMs <= 1500 ? c.pass : c.fail)(`seed ${seed}: the shared world builds in ${s.build.worldMs} ms (budget 1500)`);
+
+      // Ground truth: the colliders and groundRadius agree.
+      if (want('rays')) {
+        const rays = await g(page, () => window.__game.groundRays(3000, 7));
+        n.rays = rays;
+        (rays.misses === 0 && rays.worst <= GROUND_TRUTH ? c.pass : c.fail)(
+          `seed ${seed}: ${rays.rays} rays down onto the terrain and the landforms: worst ${rays.worst} m from groundRadius (mean ${rays.mean}), ${rays.over3cm} over 3 cm, ${rays.misses} missed${rays.worstAt.length ? `; worst at ${JSON.stringify(rays.worstAt.slice(0, 3))}` : ''}`,
+        );
+        n.groundSpeed = await g(page, () => window.__game.groundSpeed());
+        c.pass(`seed ${seed}: groundRadius ${n.groundSpeed.anywhere} calls/ms anywhere, ${n.groundSpeed.loop} on the Loop`);
+      }
+      // Spawns: on concrete, and a clear run from the first few.
+      if (want('spawns')) {
+        (t.spawnsPoured === t.spawns ? c.pass : c.fail)(`seed ${seed}: ${t.spawnsPoured} of ${t.spawns} spawn points on poured ground`);
+        n.spawnRuns = await spawnRuns(page, 3);
+        const blocked = n.spawnRuns.filter((r) => r.walls > 0 || r.metres < 8);
+        (blocked.length === 0 ? c.pass : c.fail)(
+          `seed ${seed}: a 3 s push from each of the first spawns: ${n.spawnRuns.map((r) => `${r.metres} m${r.walls ? `, ${r.walls} wall hits` : ''}`).join('; ')}`,
+        );
+      }
+      // From orbit, on the day side and at the terminator.
+      if (want('orbit')) {
+        for (const view of ['day', 'terminator']) {
+          await g(page, (v) => window.__game.orbit(v, 3), view);
+          await page.waitForTimeout(500);
+          await shot(`orbit-${view}`);
+        }
+        await g(page, () => window.__game.orbit(null));
+      }
+      // The Loop, all the way round on the autopilot.
+      if (want('lap')) {
+        n.lap = await loopLap(page, loop, shot);
+        const L = n.lap;
+        (L.progress >= loop.length && L.offLoop === 0 && L.maxOff <= 3 && L.bails === 0 && L.minSpeed >= 5 ? c.pass : c.fail)(
+          `seed ${seed}: a lap of the Loop (${loop.length} m) on the autopilot: ${L.progress} m in ${L.seconds} s, at most ${L.maxOff} m off its centre line, ${L.offLoop} ticks off it, slowest ${L.minSpeed} m/s (at s ${L.slowAt}), ${L.bails} bails, ${L.walls} wall impacts, ${L.airTicks} ticks in the air`,
+        );
+      }
+      // Seams: on and off the Loop's poured edge.
+      if (want('seams')) {
+        n.seams = {};
+        for (const angle of [15, 45, 90]) {
+          const res = await seamRide(page, angle, angle === 45 ? shot : null);
+          n.seams[angle] = res;
+          if (!res) {
+            c.fail(`seed ${seed}: no stretch of the Loop to cross at ${angle}°`);
+            continue;
+          }
+          // The jolt (the change in the board's climb from one 0.02 s tick to the next) as the crease that would give it
+          // in one tick at 8 m/s: GEOMETRY.md 8 asks creases under 10°.
+          const crease = (j) => round((Math.asin(Math.min(1, j / (0.02 * 8))) * 180) / Math.PI, 1);
+          // Air: none longer than 3 ticks (a 0.06 s lift off the feather's foot at 8 m/s, a centimetre or two).
+          const ok = res.impacts.length === 0 && res.airTicks <= 3 && crease(res.seamJolt) < 10 && res.crossings >= (res.across ? 2 : 1);
+          (ok ? c.pass : c.fail)(
+            `seed ${seed}: across the Loop at ${angle}°, 8 m/s (${res.metres} m from s ${res.s}): ${res.crossings} edges crossed${res.across ? '' : ' (onto it only)'} (at ${res.edgesAt.join(', ')} m), ${res.impacts.length} impacts${res.impacts.length ? ` (${res.impacts.map((e) => e.detail).join('; ')})` : ''}, ${res.airTicks} ticks in the air at the edges${res.airAt ? ` (in the air anywhere: ${res.airAt} m along, + on the Loop)` : ''}, the board's height change per tick at the edges at most ${res.seamStep} m, its jolt ${res.seamJolt} m/tick² (at ${res.seamJoltAt}; a ${crease(res.seamJolt)}° crease in one tick; plain ground before it ${crease(res.plainJolt)}°)`,
+          );
+        }
+      }
+      // A bowl: wall to wall, an air back in, the coping.
+      if (want('bowl')) {
+        const bowl = lfs.find((l) => l.kind === 'bowl');
+        if (!bowl) c.fail(`seed ${seed}: no bowl`);
+        else {
+          n.bowl = await bowlChecks(page, c, seed, bowl, shot);
+        }
+      }
+      // A plaza: the jump assist on a flat bar on level ground.
+      if (want('plaza')) {
+        const spots = await g(page, () => window.__game.spots());
+        // A plaza's flat bar with a clear run-up: no other rail within 2 m of the 4 m before it (plaza pieces stand in lines).
+        const ends = spots.flatMap((x) => x.rails.map((r) => ({ spot: x.i, a: r.a, b: r.b })));
+        const near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+        const bar = spots.find((x) => {
+          const r = x.rails.find((y) => y.name === 'FlatBar');
+          if (x.landform < 0 || !r) return false;
+          const len = near(r.a, r.b);
+          const back = r.a.map((v, i) => v - ((r.b[i] - v) / len) * 4);
+          return !ends.some((e) => e.spot !== x.i && Math.min(near(e.a, back), near(e.b, back), near(e.a, r.a), near(e.b, r.a)) < 2.5);
+        });
+        // The assist first: the plaza shot's ride may end in a bail, and a board still bailing does not ollie.
+        if (bar) n.assist = await assistChecks(page, c, bar.i, `planet-tf-${seed}-bar.png`);
+        else c.fail(`seed ${seed}: no flat bar on a plaza`);
+        const plaza = lfs.find((l) => l.kind === 'plaza');
+        if (plaza) {
+          await g(page, (id) => window.__game.placeLocal(id, 0, -8, 0, 1, 4), plaza.id);
+          await runGameTime(page, 1.2);
+          await shot('plaza');
+        } else c.fail(`seed ${seed}: no plaza`);
+      }
+
+      s = await state(page);
+      n.cost = {
+        fps: s.fps,
+        frameMs: s.frameMs,
+        physicsMs: s.physicsMs,
+        drawn: s.drawn,
+      };
+      c.pass(
+        `seed ${seed}: ${s.fps} fps, ${s.frameMs} ms per frame on the skater, ${s.physicsMs} ms per physics tick, ${s.drawn.calls} draw calls, ${s.drawn.triangles} triangles (landforms ${t.triangles})`,
+      );
+      if (s.errors.length) c.fail(`seed ${seed}: page errors: ${s.errors.join(' | ')}`);
+      c.report(problems);
+    } finally {
+      await context.close();
+    }
+  }
+  console.log(`  numbers ${JSON.stringify(numbers)}`);
+}
+
+/** Pushes for 3 s from each of the first `count` spawn points along its heading: metres made and wall impacts. */
+async function spawnRuns(page, count) {
+  const out = [];
+  for (let k = 0; k < count; k++) {
+    const ok = await g(
+      page,
+      (i) => {
+        const G = window.__game;
+        const w = G.debug.gameWorld;
+        if (i >= w.spawnPoints.length) return false;
+        G.place(w.spawnPoints[i], w.spawnHeadings[i] ?? null, 0);
+        G.record(true);
+        return true;
+      },
+      k,
+    );
+    if (!ok) break;
+    await runGameTime(page, 0.3);
+    await g(page, () => window.__game.input.stick(0, 1, 3));
+    await runGameTime(page, 3);
+    const { ticks, events } = await g(page, () => ({
+      ticks: window.__game.recorded(),
+      events: window.__game.recordedEvents(),
+    }));
+    await g(page, () => window.__game.record(false));
+    let metres = 0;
+    for (let i = 1; i < ticks.length; i++) metres += arc(ticks[i - 1].d, ticks[i].d) * ticks[i].r;
+    out.push({
+      metres: round(metres, 1),
+      walls: impacts(events).filter(([, up]) => up < 0.5).length,
+    });
+  }
+  return out;
+}
+
+/** The Loop's longest stretch with no feature: the middle of it (arc length). */
+function quietS(loop) {
+  const f = [...loop.features].sort((a, b) => a.s0 - b.s0);
+  if (!f.length) return 0;
+  let best = { gap: -1, s: 0 };
+  for (let i = 0; i < f.length; i++) {
+    const next = i + 1 < f.length ? f[i + 1].s0 : f[0].s0 + loop.length;
+    const gap = next - f[i].s1;
+    if (gap > best.gap) best = { gap, s: (f[i].s1 + gap / 2) % loop.length };
+  }
+  return best.s;
+}
+
+/** One lap of the Loop on the page's Loop autopilot (7.5 m/s), recorded per tick. */
+async function loopLap(page, loop, shot) {
+  const s0 = quietS(loop);
+  await g(page, (s) => window.__game.placeLoop(s, 0, 6), s0);
+  await runGameTime(page, 0.4);
+  await g(page, () => {
+    window.__game.record(true);
+    window.__game.loopPilot({ speed: 7.5 });
+  });
+  await runGameTime(page, 3);
+  await shot('loop');
+  await g(page, () => window.__game.timeScale(3));
+  // Until the recorded arc length has come round once (unwrapped), or far too long.
+  const L = loop.length;
+  let progress = 0;
+  let last = null;
+  let seen = 0;
+  const deadline = (await state(page)).time + L / 4 + 30;
+  for (;;) {
+    const { ticks, time } = await g(
+      page,
+      (from) => ({
+        ticks: window.__game.recorded().slice(from),
+        time: window.__game.state().time,
+      }),
+      seen,
+    );
+    seen += ticks.length;
+    for (const x of ticks) {
+      if (x.s === null) continue;
+      if (last !== null) {
+        let ds = x.s - last;
+        if (ds < -L / 2) ds += L;
+        if (ds > L / 2) ds -= L;
+        progress += ds;
+      }
+      last = x.s;
+    }
+    if (progress >= L + 5 || time > deadline) break;
+    await page.waitForTimeout(500);
+  }
+  await g(page, () => {
+    window.__game.timeScale(1);
+    window.__game.loopPilot(null);
+  });
+  const { ticks, events } = await g(page, () => ({
+    ticks: window.__game.recorded(),
+    events: window.__game.recordedEvents(),
+  }));
+  await g(page, () => window.__game.record(false));
+  let maxOff = 0;
+  let offLoop = 0;
+  let minSpeed = Infinity;
+  let slowAt = null;
+  let airTicks = 0;
+  const t0 = ticks[0]?.t ?? 0;
+  for (const x of ticks) {
+    if (x.s === null || (x.lf !== loop.id && Math.abs(x.u) > 3.4)) offLoop++;
+    if (x.u !== null) maxOff = Math.max(maxOff, Math.abs(x.u));
+    if (x.airborne) airTicks++;
+    // After the first 3 s (the push up from 6 m/s).
+    if (x.t - t0 > 3 && x.speed < minSpeed) {
+      minSpeed = x.speed;
+      slowAt = x.s;
+    }
+  }
+  return {
+    progress: round(progress, 1),
+    seconds: round((ticks[ticks.length - 1]?.t ?? t0) - t0, 1),
+    maxOff: round(maxOff, 2),
+    offLoop,
+    minSpeed: round(minSpeed, 2),
+    slowAt,
+    airTicks,
+    bails: events.filter((e) => e.type.startsWith('bail')).length,
+    walls: impacts(events).filter(([, up]) => up < 0.5).length,
+  };
+}
+
+/**
+ * Crosses the Loop at `angle` degrees on a straight line at 8 m/s (the great-circle autopilot) from plain ground to
+ * plain ground: impacts, air, and the board's radius per tick, its step and its jolt (second difference) within 3 ticks
+ * of each edge against the same on the plain ground before it.
+ */
+async function seamRide(page, angle, shot) {
+  // Gentle ground beside the Loop first; else across its graded banks (20°), the seam is the same; else 5 m either side.
+  const plan =
+    (await g(page, (a) => window.__game.seamPlan(a), angle)) ??
+    (await g(page, (a) => window.__game.seamPlan(a, 0.37), angle)) ??
+    (await g(page, (a) => window.__game.seamPlan(a, 0.37, 5), angle)) ??
+    (await g(page, (a) => window.__game.seamPlan(a, 0.37, 3), angle)) ??
+    // Else onto the Loop only, to its centre line: one edge.
+    (await g(page, (a) => window.__game.seamPlan(a, 0.37, 8, false), angle));
+  if (!plan) return null;
+  await g(
+    page,
+    (p) => {
+      window.__game.place(p.dir, p.heading, 8);
+      window.__game.autopilot(p.normal, true, 8);
+    },
+    plan,
+  );
+  await runGameTime(page, 0.3);
+  await g(page, () => window.__game.record(true));
+  // The whole line and a second more: off the far edge onto plain ground (or on along the Loop, onto it only).
+  const seconds = plan.metres / 8 + (plan.across ? 1 : 0.3);
+  if (shot) {
+    await runGameTime(page, seconds / 2);
+    await shot(`seam-${angle}`);
+    await runGameTime(page, seconds / 2);
+  } else await runGameTime(page, seconds);
+  await g(page, () => window.__game.autopilot(null));
+  const { ticks, events } = await g(page, () => ({
+    ticks: window.__game.recorded(),
+    events: window.__game.recordedEvents(),
+  }));
+  await g(page, () => window.__game.record(false));
+  const on = ticks.map((x) => x.lf >= 0);
+  const edges = [];
+  for (let i = 1; i < ticks.length; i++) if (on[i] !== on[i - 1]) edges.push(i);
+  let seamJolt = 0;
+  let seamJoltAt = '';
+  let seamStep = 0;
+  let plainJolt = 0;
+  for (let i = 2; i < ticks.length; i++) {
+    const step = ticks[i].r - ticks[i - 1].r;
+    const jolt = Math.abs(step - (ticks[i - 1].r - ticks[i - 2].r));
+    const nearEdge = edges.some((e) => Math.abs(e - i) <= 3);
+    if (nearEdge) {
+      if (jolt > seamJolt) seamJoltAt = `${round(arc(plan.dir, ticks[i].d) * ticks[i].r, 1)} m, ${round(ticks[i - 1].r - ticks[i - 2].r, 4)} then ${round(step, 4)} m/tick`;
+      seamJolt = Math.max(seamJolt, jolt);
+      seamStep = Math.max(seamStep, Math.abs(step));
+    } else if (!on[i] && edges.length && i < edges[0] - 3) plainJolt = Math.max(plainJolt, jolt);
+  }
+  return {
+    s: plan.s,
+    metres: round(plan.metres, 1),
+    across: plan.across,
+    crossings: edges.length,
+    edgesAt: edges.map((i) => round(arc(plan.dir, ticks[i].d) * ticks[i].r, 1)),
+    impacts: events.filter((e) => e.type === 'impact'),
+    bails: events.filter((e) => e.type.startsWith('bail')).length,
+    // Air the seams start: ticks of a flight that took off within 6 ticks of an edge (a landing there from a jump off the
+    // ground before it is the ground's, listed in airAt).
+    airTicks: ticks.filter((x, i) => {
+      if (!x.airborne) return false;
+      let k = i;
+      while (k > 0 && ticks[k - 1].airborne) k--;
+      return edges.some((e) => Math.abs(e - k) <= 6);
+    }).length,
+    // Where the board was in the air (metres along the line, + on the Loop): the ground's own bumps show here too.
+    airAt: ticks
+      .map((x, i) => (x.airborne ? `${round(arc(plan.dir, x.d) * x.r, 1)}${on[i] ? '+' : ''}` : null))
+      .filter(Boolean)
+      .join(' '),
+    seamStep: round(seamStep, 4),
+    seamJolt: round(seamJolt, 4),
+    seamJoltAt,
+    plainJolt: round(plainJolt, 4),
+  };
+}
+
+/**
+ * A bowl: from the middle of its floor across it at 7 m/s (what a drop-in from the deck gives: 2.2 m of fall is
+ * 6.6 m/s; from 6 the board reaches the lip barely moving and pops some runs, not others) with the stick held along
+ * travel (the transition pump needs it, src/skate/GEOMETRY.md 2): wall to wall three times without losing speed, and
+ * airs off the lip that land back in. Then its coping, got onto from the deck rolling in at 20° (GEOMETRY.md 4): a grind of 2 s or more.
+ */
+async function bowlChecks(page, c, seed, bowl, shot) {
+  const out = {};
+  await g(
+    page,
+    (id) => {
+      window.__game.placeLocal(id, 0, 0, 1, 0, 7);
+      window.__game.record(true);
+      window.__game.input.stick(0, 1, 12);
+    },
+    bowl.id,
+  );
+  await runGameTime(page, 1.5);
+  await shot('bowl');
+  await runGameTime(page, 10.5);
+  let { ticks, events } = await g(page, () => ({
+    ticks: window.__game.recorded(),
+    events: window.__game.recordedEvents(),
+  }));
+  const floor = Math.min(...ticks.map((x) => x.r));
+  // Climbs: each excursion more than a metre up a wall; and the top speed over the floor between them.
+  const climbs = [];
+  const passes = [];
+  let up = false;
+  for (const x of ticks) {
+    const h = x.r - floor;
+    if (!up && h > 1) {
+      up = true;
+      climbs.push(h);
+    } else if (up && h > climbs[climbs.length - 1]) climbs[climbs.length - 1] = h;
+    if (up && h < 0.3) {
+      up = false;
+      passes.push(0);
+    }
+    if (!up && passes.length && h < 0.3) passes[passes.length - 1] = Math.max(passes[passes.length - 1], x.speed);
+  }
+  const pops = events.filter((e) => e.type === 'vertPop');
+  // An air lands back in when, after the board's next landing, it rides down the wall to under a metre without leaving
+  // the bowl (its walls and floor, not the deck) within 1.5 s. Pops in the last 2 s of the ride (landing after it) are not counted.
+  let landedIn = 0;
+  const end = ticks[ticks.length - 1].t;
+  const counted = pops.filter((p) => p.t < end - 2);
+  for (const p of counted) {
+    const land = events.find((e) => (e.type === 'land' || e.type === 'vertLanded') && e.t > p.t);
+    if (!land) continue;
+    const after = ticks.filter((x) => x.t >= land.t && x.t <= land.t + 1.5);
+    const down = after.findIndex((x) => x.r < floor + 1);
+    if (down >= 0 && after.slice(0, down + 1).every((x) => x.lf === bowl.id)) landedIn++;
+  }
+  out.ride = {
+    climbs: climbs.map((h) => round(h, 2)),
+    floorSpeeds: passes.map((v) => round(v, 2)),
+    pops: counted.length,
+    landedIn,
+    impacts: events.filter((e) => e.type === 'impact').map((e) => e.detail),
+    bails: events.filter((e) => e.type.startsWith('bail')).length,
+  };
+  const W = out.ride;
+  // Speed kept: every pass over the floor between walls at least the 7 m/s it started with (less 10 %: the pump's gain varies with the line). A climb that ends in
+  // the carve grind on the coping (grind.js) is a wall reached, with no pass after it.
+  const kept = W.floorSpeeds.length >= 1 && W.floorSpeeds.every((v) => v >= 0.9 * 7);
+  W.trace = ticks
+    .filter((_, i) => i % 10 === 0)
+    .map((x) => `${round(x.r - floor, 1)}m@${round(x.speed, 1)}${x.lf === bowl.id ? '' : '*'}${x.grinding ? 'G' : x.airborne ? 'A' : ''}`)
+    .join(' ');
+  // A climb that comes up under the coping at a slant locks onto it in the carve grind (grind.js, GEOMETRY.md 4), which
+  // carries the board round the closed coping and ends the line: wall to wall three times, or until that grind (2 s+).
+  let held = 0;
+  let longest = 0;
+  for (const x of ticks) longest = Math.max(longest, (held = x.grinding ? held + 1 : 0));
+  W.copingGrind = round(longest * 0.02, 1);
+  const walls = climbs.length >= 3 || (climbs.length >= 2 && W.copingGrind >= 2);
+  (walls && kept && W.bails === 0 ? c.pass : c.fail)(
+    `seed ${seed}: ${bowl.shape} bowl ${bowl.name}, stick along travel from 7 m/s: climbs ${W.climbs.join(', ')} m${W.copingGrind ? ` (then carve-grinds the coping ${W.copingGrind} s)` : ''}, speed over the floor ${W.floorSpeeds.join(', ')} m/s, ${W.bails} bails, impacts ${W.impacts.length ? W.impacts.join('; ') : 'none'}; height@speed every 0.2 s (* off the bowl, G grinding, A in the air): ${W.trace}; events ${events.filter((e) => !['push', 'pump'].includes(e.type)).map((e) => `${e.type}@${round(e.t - ticks[0].t, 1)}`).join(' ')}`,
+  );
+  (W.pops > 0 && W.landedIn === W.pops ? c.pass : c.fail)(`seed ${seed}: airs in the ${bowl.shape} bowl: ${W.pops} vert pops, ${W.landedIn} landed back in`);
+  await g(page, () => window.__game.input.stick(0, 0, 0.1));
+
+  // The coping, from the deck: 4 m back along the lip and 1.4 m out, rolling at it 20° off its line at 6 m/s.
+  const rails = await g(page, () => window.__game.landformRails());
+  const coping = rails.find((r) => r.landform === bowl.id);
+  if (!coping || bowl.lipX === null) c.fail(`seed ${seed}: the bowl has no coping rail`);
+  else {
+    const a = (20 * Math.PI) / 180;
+    await g(
+      page,
+      (o) => {
+        window.__game.placeLocal(o.id, o.lip + 1.4, -4, -Math.sin(o.a), Math.cos(o.a), 6);
+        window.__game.record(true);
+      },
+      { id: bowl.id, lip: bowl.lipX, a },
+    );
+    await runGameTime(page, 1.2);
+    await shot('coping');
+    await runGameTime(page, 3);
+    ({ ticks, events } = await g(page, () => ({
+      ticks: window.__game.recorded(),
+      events: window.__game.recordedEvents(),
+    })));
+    let run = 0;
+    let longest = 0;
+    for (const x of ticks) {
+      run = x.grinding ? run + 1 : 0;
+      longest = Math.max(longest, run);
+    }
+    const style = events.find((e) => e.type === 'grindStart')?.detail ?? null;
+    out.coping = {
+      seconds: round(longest * 0.02, 2),
+      style,
+      bails: events.filter((e) => e.type.startsWith('bail')).length,
+    };
+    (longest * 0.02 >= 2 ? c.pass : c.fail)(
+      `seed ${seed}: the bowl's coping (${coping.length} m round), rolled into from the deck at 20°, 6 m/s: grinded ${out.coping.seconds} s${style ? ` (${style})` : ''}`,
+    );
+  }
+  await g(page, () => window.__game.record(false));
+  return out;
+}
+
+/**
+ * The grind jump assist on a flat bar (of spot `spot`, or the first one): an ollie 0.45 m to either side of it, the
+ * stick toward it, grinds with the assist on and not with it off. Only a grind the ollie comes down in counts: a
+ * grindStart while the board is still in the air from that ollie (dev/yard.ts's rule).
+ */
+async function assistChecks(page, c, spot, shot, sides = [0.45, -0.45]) {
+  const out = {};
+  for (const on of [true, false]) {
+    for (const side of sides) {
+      await g(
+        page,
+        (a) => {
+          window.__game.jumpAssist(a.on);
+          window.__game.railJump('FlatBar', {
+            side: a.side,
+            ...(a.spot === null ? {} : { spot: a.spot }),
+          });
+        },
+        { on, side, spot },
+      );
+      const t0 = (await state(page)).time;
+      // The shot is of the run-up (+ side, assist on), where a problem with the start shows.
+      const first = on && side > 0 && shot;
+      // Every 0.1 s: grounded (g), airborne (a) or neither (-), charging (c), height and speed: why, if no ollie.
+      const trace = [];
+      let last = -1;
+      const sample = (s) => {
+        if (s.time - last < 0.1) return;
+        last = s.time;
+        trace.push(`${s.grounded ? 'g' : s.airborne ? 'a' : '-'}${s.charging ? 'c' : ''}${round(s.height, 2)}@${round(s.speed, 1)}`);
+      };
+      if (first) {
+        await runGameTime(page, 0.6, sample);
+        await shoot(page, shot);
+      }
+      const x = await runGameTime(page, first ? 2.6 : 3.2, sample);
+      const evs = x.events.filter((e) => e.t >= t0);
+      const ollieAt = evs.find((e) => e.type === 'ollie')?.t;
+      const landAt = evs.find((e) => e.type === 'land' && ollieAt !== undefined && e.t > ollieAt)?.t ?? Infinity;
+      const grind = evs.find((e) => e.type === 'grindStart' && ollieAt !== undefined && e.t > ollieAt && e.t <= landAt);
+      out[`${on ? 'on' : 'off'}${side > 0 ? '+' : '-'}`] = grind?.detail ?? null;
+      ((on ? !!grind : !grind) ? c.pass : c.fail)(
+        `ollie ${side} m beside the flat bar${spot === null ? '' : ` (spot ${spot})`}, stick toward it, jump assist ${on ? 'on' : 'off'}: ${grind ? `grinds (${grind.detail})` : ollieAt === undefined ? `no ollie (events ${evs.map((e) => e.type).join(' ') || 'none'}; every 0.1 s ${trace.join(' ')})` : on ? `no grind (events ${evs.map((e) => `${e.type}${e.detail ? `:${e.detail}` : ''}`).join(' ')}; every 0.1 s ${trace.join(' ')})` : 'no grind'}`,
+      );
+    }
+  }
+  await g(page, () => window.__game.jumpAssist(true));
   return out;
 }
 
 /** The impacts among events: [speed, how much the normal points up]. */
-const impacts = (events) => events.filter((e) => e.type === 'impact').map((e) => e.detail.match(/([\d.]+) m\/s up (-?[\d.]+)/).slice(1).map(Number));
+const impacts = (events) =>
+  events
+    .filter((e) => e.type === 'impact')
+    .map((e) =>
+      e.detail
+        .match(/([\d.]+) m\/s up (-?[\d.]+)/)
+        .slice(1)
+        .map(Number),
+    );
 
 /** Polls the page's state until `done(state)` says so or `seconds` of game time pass. */
 async function until(page, seconds, done) {
@@ -413,16 +1072,24 @@ async function until(page, seconds, done) {
 
 /** Drops the board just above a rail 15 % along it, rolling along it at 5 m/s: does it lock, grind and come off? */
 async function grindOnto(page, rail) {
-  const res = await g(page, (r) => {
-    const G = window.__game;
-    const at = r.at;
-    const up = at.map((x) => x / Math.hypot(...at));
-    const along = r.tangent;
-    const k = along[0] * up[0] + along[1] * up[1] + along[2] * up[2];
-    const h = along.map((x, i) => x - up[i] * k);
-    G.placeAt(at.map((x, i) => x + up[i] * 0.45), h.map((x) => x / Math.hypot(...h)), 5);
-    return G.state().events.length ? G.state().events[G.state().events.length - 1].t : 0;
-  }, rail);
+  const res = await g(
+    page,
+    (r) => {
+      const G = window.__game;
+      const at = r.at;
+      const up = at.map((x) => x / Math.hypot(...at));
+      const along = r.tangent;
+      const k = along[0] * up[0] + along[1] * up[1] + along[2] * up[2];
+      const h = along.map((x, i) => x - up[i] * k);
+      G.placeAt(
+        at.map((x, i) => x + up[i] * 0.45),
+        h.map((x) => x / Math.hypot(...h)),
+        5,
+      );
+      return G.state().events.length ? G.state().events[G.state().events.length - 1].t : 0;
+    },
+    rail,
+  );
   void res;
   const t0 = (await state(page)).time;
   const s = await runGameTime(page, 3);
@@ -444,7 +1111,11 @@ async function rideInto(page, n, speed, back) {
   const s = await runGameTime(page, 4);
   const evs = s.events.filter((e) => e.t > before.time);
   const pop = evs.find((e) => e.type === 'vertPop');
-  return { air: round((s.airborneTicks - before.airborneTicks) * 0.02, 2), rise: s.lastAir?.rise ?? 0, vertPop: pop?.detail ?? null };
+  return {
+    air: round((s.airborneTicks - before.airborneTicks) * 0.02, 2),
+    rise: s.lastAir?.rise ?? 0,
+    vertPop: pop?.detail ?? null,
+  };
 }
 
 /**
@@ -452,23 +1123,27 @@ async function rideInto(page, n, speed, back) {
  * at it): how close the board got to the foot, and whether it was held off.
  */
 async function rideAt(page, prop, from, aside) {
-  await g(page, ({ p, from, aside }) => {
-    const G = window.__game;
-    const here = G.state().dir;
-    const R = G.state().R;
-    const unit = (v) => v.map((x) => x / (Math.hypot(...v) || 1));
-    // Start on the board's side of the prop, heading at it.
-    const away = unit(p.dir.map((x, i) => here[i] - x * (here[0] * p.dir[0] + here[1] * p.dir[1] + here[2] * p.dir[2])));
-    const a = from / R;
-    const d = p.dir.map((x, i) => x * Math.cos(a) + away[i] * Math.sin(a));
-    const k = p.dir[0] * d[0] + p.dir[1] * d[1] + p.dir[2] * d[2];
-    const heading = unit(p.dir.map((x, i) => x - d[i] * k));
-    // The same line moved sideways.
-    const side = [d[1] * heading[2] - d[2] * heading[1], d[2] * heading[0] - d[0] * heading[2], d[0] * heading[1] - d[1] * heading[0]];
-    const start = unit(d.map((x, i) => x + (side[i] * aside) / R));
-    const hk = heading[0] * start[0] + heading[1] * start[1] + heading[2] * start[2];
-    G.place(start, unit(heading.map((x, i) => x - start[i] * hk)), 7);
-  }, { p: prop, from, aside });
+  await g(
+    page,
+    ({ p, from, aside }) => {
+      const G = window.__game;
+      const here = G.state().dir;
+      const R = G.state().R;
+      const unit = (v) => v.map((x) => x / (Math.hypot(...v) || 1));
+      // Start on the board's side of the prop, heading at it.
+      const away = unit(p.dir.map((x, i) => here[i] - x * (here[0] * p.dir[0] + here[1] * p.dir[1] + here[2] * p.dir[2])));
+      const a = from / R;
+      const d = p.dir.map((x, i) => x * Math.cos(a) + away[i] * Math.sin(a));
+      const k = p.dir[0] * d[0] + p.dir[1] * d[1] + p.dir[2] * d[2];
+      const heading = unit(p.dir.map((x, i) => x - d[i] * k));
+      // The same line moved sideways.
+      const side = [d[1] * heading[2] - d[2] * heading[1], d[2] * heading[0] - d[0] * heading[2], d[0] * heading[1] - d[1] * heading[0]];
+      const start = unit(d.map((x, i) => x + (side[i] * aside) / R));
+      const hk = heading[0] * start[0] + heading[1] * start[1] + heading[2] * start[2];
+      G.place(start, unit(heading.map((x, i) => x - start[i] * hk)), 7);
+    },
+    { p: prop, from, aside },
+  );
   const t0 = (await state(page)).time;
   let closest = Infinity;
   let speedIn = 0;
@@ -477,7 +1152,12 @@ async function rideAt(page, prop, from, aside) {
     speedIn = Math.max(speedIn, x.speed);
   });
   const evs = (await state(page)).events.filter((e) => e.t >= t0);
-  return { closest: round(closest, 2), speedIn: round(speedIn, 2), stopped: closest > 0.4, impacts: impacts(evs) };
+  return {
+    closest: round(closest, 2),
+    speedIn: round(speedIn, 2),
+    stopped: closest > 0.4,
+    impacts: impacts(evs),
+  };
 }
 
 /** Seconds of riding that take the board from `from` metres to the prop and a little past it. */
@@ -491,10 +1171,21 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const { failures, OUT } = await import('./lib.mjs');
   const { mkdirSync, existsSync } = await import('node:fs');
   mkdirSync(OUT, { recursive: true });
-  const path = ['C:/Program Files/Google/Chrome/Application/chrome.exe', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/usr/bin/google-chrome'].find((p) => existsSync(p));
-  const browser = await chromium.launch({ executablePath: path, headless: !process.argv.includes('--headed'), args: ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=default', '--autoplay-policy=no-user-gesture-required'] });
+  const path = [
+    'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/usr/bin/google-chrome',
+  ].find((p) => existsSync(p));
+  const browser = await chromium.launch({
+    executablePath: path,
+    headless: !process.argv.includes('--headed'),
+    args: ['--enable-gpu', '--ignore-gpu-blocklist', '--use-angle=default', '--autoplay-policy=no-user-gesture-required'],
+  });
   try {
-    await run({ browser, base: process.argv.find((a) => a.startsWith('http')) ?? 'http://127.0.0.1:5220/' });
+    await run({
+      browser,
+      base: process.argv.find((a) => a.startsWith('http')) ?? 'http://127.0.0.1:5220/',
+    });
   } finally {
     await browser.close();
   }

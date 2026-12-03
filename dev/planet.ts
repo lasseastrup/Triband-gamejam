@@ -11,7 +11,7 @@ import { TrickHud } from '../src/skate/tricks.js';
 import { GRIND } from '../src/skate/tuning.js';
 import { playerColor } from '../src/rider/playerColors';
 import type { BoardEvent } from '../src/rider/SkaterRig';
-import { anyTangent, dirToPlanet, planetHeading } from '../src/shared/frame';
+import { anyTangent, dirToPlanet, planetHeading, toFlat, toPlanet } from '../src/shared/frame';
 import { cross, dot, length, moveAlong, normalize, turnTangent, type Vec3 } from '../src/shared/math';
 import { buildGameWorld, spotAxes, SPOT_SHAPES, SPOT_SKIRT, type GameWorld } from '../src/shared/world';
 import { LocalSkater, type BailEvent } from '../src/world/LocalSkater';
@@ -24,7 +24,8 @@ import { makePieceTemplates } from '../src/world/spotPieces';
  * places the board anywhere (a direction and a heading, or a run-up to a spot), scripts input and steers along a great
  * circle for tests (tools/smoke/planet.mjs).
  *
- * Query options: `?seed=<n>` (default 1234), `?quality=low|medium|high`, `?rider=headless`.
+ * Query options: `?seed=<n>` (default 1234), `?quality=low|medium|high`, `?rider=headless`, `?terraform=1|0` (the
+ * terraformed planet on or off, whatever the shared world's TERRAFORM switch says).
  */
 
 const params = new URLSearchParams(location.search);
@@ -57,7 +58,8 @@ async function main(): Promise<void> {
   // The round's world, once: the same GameWorld feeds the renderer (terrain, props), the physics and the spots.
   await RAPIER.init();
   let t0 = performance.now();
-  const world = buildGameWorld(seed);
+  // `?terraform=1` (or 0) overrides the shared world's switch (TERRAFORM) for this page.
+  const world = buildGameWorld(seed, params.has('terraform') ? { terraform: params.get('terraform') !== '0' } : {});
   const worldMs = performance.now() - t0;
   const templates = makePieceTemplates((await loadFBX('models/Skatepark.fbx')) as THREE.Object3D);
   t0 = performance.now();
@@ -89,6 +91,8 @@ async function main(): Promise<void> {
   /** Tests: the terrain's near-camera detail off (false), to see that it is there. */
   let nearDetail = true;
   const log: LoggedEvent[] = [];
+  /** Every board event and bail while a test records (the log keeps the last 60 only). */
+  let recEvents: LoggedEvent[] = [];
   const bails: (BailEvent & { t: number })[] = [];
   const riderStates: { t: number; state: string }[] = [];
   let airborneTicks = 0;
@@ -100,6 +104,7 @@ async function main(): Promise<void> {
   rig.onEvent((e: BoardEvent) => {
     log.push({ t: round(skater.time), type: e.type, detail: describe(e) });
     if (log.length > 60) log.shift();
+    if (recording && recEvents.length < 5000) recEvents.push(log[log.length - 1]);
     if (pauseOn === e.type) {
       paused = true;
       pauseOn = null;
@@ -109,6 +114,7 @@ async function main(): Promise<void> {
     bails.push({ ...e, t: round(skater.time) });
     if (bails.length > 20) bails.shift();
     log.push({ t: round(skater.time), type: `bail:${e.reason}` });
+    if (recording) recEvents.push(log[log.length - 1]);
   });
 
   /** After every tick: the air bookkeeping (radial height, so it reads the same anywhere on the planet). */
@@ -139,18 +145,26 @@ async function main(): Promise<void> {
   let fpsFrames = 0;
   const debugEl = document.getElementById('debug') as HTMLPreElement;
   let acc = 0;
+  let drawn = { calls: 0, triangles: 0 };
+  app.renderer.info.autoReset = false;
   app.setCameraRig({
     update: (dt) => {
+      // What the last frame drew (shadows and post passes included): the renderer counts across a frame.
+      const info = app.renderer.info;
+      drawn = { calls: info.render.calls, triangles: info.render.triangles };
+      info.reset();
       const f0 = performance.now();
       const frameDt = paused ? 0 : dt * timeScale;
       acc = Math.min(acc + frameDt, PHYSICS_DT * 5);
       while (acc >= PHYSICS_DT && !paused) {
         skater.tick();
         afterTick();
+        recordTick();
         acc -= PHYSICS_DT;
       }
       skater.render(acc / PHYSICS_DT, frameDt);
       if (lookFrom) lookAtBoard(lookFrom);
+      if (orbitView) orbitCamera(orbitView.view, orbitView.distance);
       if (!nearDetail) app.planet.uniforms.uNearDetail.value.y = 0;
       if (riderStates[riderStates.length - 1]?.state !== rig.riderState) {
         riderStates.push({ t: round(skater.time), state: rig.riderState });
@@ -172,6 +186,27 @@ async function main(): Promise<void> {
       }
     },
   });
+
+  /** Tests: the camera in orbit (screenshots of the whole planet), or null. */
+  let orbitView: { view: 'day' | 'terminator'; distance: number } | null = null;
+  function orbitCamera(view: 'day' | 'terminator', distance: number): void {
+    const centre = app.planet.uniforms.uPlanetCenter.value;
+    const rs = new THREE.Vector3(1, 0, 0).applyMatrix4(app.planet.spin.matrixWorld).distanceTo(centre);
+    const sun = app.planet.uniforms.uSunDir.value.clone().normalize();
+    const v = sun.clone();
+    if (view === 'terminator') {
+      // Side on to the sun, a little toward it: half the disc lit, the line between day and night across the middle.
+      const side = new THREE.Vector3(0, 1, 0).cross(sun);
+      if (side.lengthSq() < 1e-6) side.set(1, 0, 0).cross(sun);
+      v.copy(side.normalize()).addScaledVector(sun, 0.3).normalize();
+    }
+    app.camera.position.copy(centre).addScaledVector(v, rs * distance);
+    app.camera.up.set(0, 1, 0);
+    app.camera.lookAt(centre);
+    app.camera.far = Math.max(app.camera.far, rs * (distance + 2));
+    app.camera.updateProjectionMatrix();
+    app.camera.updateMatrixWorld();
+  }
 
   /** A test's fixed view: the camera at an offset (metres, in the skater's flat frame) from the board's chest height. */
   function lookAtBoard(offset: THREE.Vector3): void {
@@ -200,6 +235,7 @@ async function main(): Promise<void> {
       /** Milliseconds per frame on the skater (ticks, rig, camera, light), and per tick in Rapier's step. */
       frameMs: round(frameMs),
       physicsMs: round(skater.physicsMs),
+      drawn,
       planetLinvel,
       build: { worldMs: Math.round(worldMs), physicsMs: Math.round(physicsBuildMs), ...mapRound(pw.buildMs) },
       R: round(pw.R),
@@ -287,8 +323,10 @@ async function main(): Promise<void> {
    * An ollie beside a rail: the board rolls parallel to it, `side` metres beside it, from `back` metres before its
    * start at `speed`, crouches at once for `hold` seconds and pops, the stick held toward the rail from the pop on.
    */
-  function railJump(name: string, o: { side?: number; back?: number; speed?: number; hold?: number; flip?: boolean } = {}) {
-    const rail = pw.park.railList.find((r) => r.name === name);
+  function railJump(name: string, o: { side?: number; back?: number; speed?: number; hold?: number; flip?: boolean; spot?: number } = {}) {
+    // A spot's own rail when `spot` (an index into world.spots) is given: plazas repeat the pieces.
+    const list = o.spot === undefined ? pw.park.railList : (pw.spots.rails.get(world.spots[o.spot]?.id) ?? []);
+    const rail = list.find((r) => r.name === name);
     if (!rail) throw new Error(`no rail ${name}`);
     const pts = rail.pm.points;
     const a = pts[0].toArray() as Vec3;
@@ -343,7 +381,7 @@ async function main(): Promise<void> {
    * Steers along the great circle with this normal (the stick forward if `push`), or gives the stick back (null).
    * The stick is camera-relative and the skate camera follows the board, so "right" is the board's right.
    */
-  function autopilot(normal: Vec3 | null, push = true): void {
+  function autopilot(normal: Vec3 | null, push = true, speed = Infinity): void {
     if (!normal) {
       input.override = null;
       return;
@@ -355,7 +393,8 @@ async function main(): Promise<void> {
       const ang = Math.atan2(dot(cross(cur, want), pu), dot(cur, want));
       const off = dot(pu, normal) * pw.R;
       const x = Math.max(-1, Math.min(1, -(2.5 * ang - 0.15 * off)));
-      return { move: { x, y: push ? 1 : 0 }, action: false };
+      // Pushing up to `speed` (m/s), coasting above it.
+      return { move: { x, y: push && skater.speed < speed ? 1 : 0 }, action: false };
     };
   }
 
@@ -417,6 +456,305 @@ async function main(): Promise<void> {
     return null;
   }
 
+  // ---- The terraformed planet: landforms, the Loop, per-tick recording ---------------------------------------------
+
+  /** One physics tick, recorded: the board's radius and the ground's under it, its speed and state, where it is. */
+  interface TickSample {
+    t: number;
+    /** The board's distance from the centre, and the shared world's ground radius under it (metres). */
+    r: number;
+    g: number;
+    speed: number;
+    grounded: boolean;
+    airborne: boolean;
+    grinding: boolean;
+    /** On the Loop: its arc length and the lateral offset (metres, + right); null off it. */
+    s: number | null;
+    u: number | null;
+    /** The landform under the board (-1: none). */
+    lf: number;
+    /** The board's direction from the centre. */
+    d: Vec3;
+  }
+  let recording: TickSample[] | null = null;
+  function recordTick(): void {
+    if (!recording || recording.length >= 20000) return;
+    const d = skater.dir;
+    const p = world.loop?.project(d, -1, -1, 12) ?? null;
+    recording.push({
+      t: round(skater.time),
+      r: round6(length(skater.boardPM)),
+      g: round6(world.groundRadius(d)),
+      speed: round(skater.speed),
+      grounded: skater.grounded,
+      airborne: skater.airborne,
+      grinding: skater.grinding,
+      s: p ? round(p.s) : null,
+      u: p ? round(p.t) : null,
+      lf: world.landformAt(d)?.id ?? -1,
+      d: d.map(round6) as Vec3,
+    });
+  }
+
+  /** The Loop's (arc length, lateral offset) as a planet direction and the heading along it there. */
+  function loopPoint(s: number, t: number): { dir: Vec3; heading: Vec3 } {
+    const loop = world.loop;
+    if (!loop) throw new Error('this world has no Loop (not terraformed)');
+    const L = loop.length;
+    const ss = ((s % L) + L) % L;
+    const i = loop.knotAtS(ss);
+    const j = (i + 1) % loop.n;
+    const sj = j === 0 ? L : loop.s[j];
+    const u = Math.max(0, Math.min(1, (ss - loop.s[i]) / (sj - loop.s[i] || 1)));
+    const dir = loop.pointAtSU(i, u, t);
+    const ahead = loop.pointAtSU(j, 0, t);
+    const h = sub3(ahead, scale3(dir, dot(ahead, dir)));
+    return { dir, heading: normalize(dot(h, h) > 1e-20 ? h : anyTangent(dir)) };
+  }
+
+  /** The board on the Loop at (s, t), heading along it turned `angle` degrees to the right, rolling at `speed`. */
+  function placeLoop(s: number, t = 0, speed = 0, angle = 0) {
+    const { dir, heading } = loopPoint(s, t);
+    const h = turnTangent(dir, heading, (-angle * Math.PI) / 180);
+    skater.placeAt(scale3(dir, world.groundRadius(dir) + 0.05), h, speed);
+    return { dir, heading: h, normal: normalize(cross(dir, h)) };
+  }
+
+  /**
+   * Rides the Loop: steers for a point `ahead` metres on along it, `t` metres off its centre line, pushing while
+   * slower than `speed` (null: the stick back).
+   */
+  function loopPilot(o: { speed?: number; t?: number; ahead?: number } | null): void {
+    if (!o) {
+      input.override = null;
+      return;
+    }
+    const loop = world.loop;
+    if (!loop) throw new Error('this world has no Loop');
+    const want = o.speed ?? 7;
+    input.override = () => {
+      const pu = skater.dir;
+      const p = loop.project(pu, -1, -1, 20);
+      if (!p) return { move: { x: 0, y: 0 }, action: false };
+      const target = loopPoint(p.s + (o.ahead ?? 7), o.t ?? 0).dir;
+      const toward = normalize(sub3(target, scale3(pu, dot(target, pu))));
+      const cur = headingPM();
+      const ang = Math.atan2(dot(cross(cur, toward), pu), dot(cur, toward));
+      const x = Math.max(-1, Math.min(1, -2.5 * ang));
+      return { move: { x, y: skater.speed < want ? 1 : 0 }, action: false };
+    };
+  }
+
+  /** The landforms: kind, name, district, centre, and the kind's own numbers. */
+  function landformList() {
+    return world.landforms.map((lf) => {
+      const any = lf as unknown as Record<string, unknown>;
+      return {
+        id: lf.id,
+        kind: lf.kind,
+        name: lf.name,
+        district: lf.district,
+        centre: lf.centre.map(round6),
+        rim: lf.rim.length,
+        rails: (pw.landforms.rails.get(lf.id) ?? []).map((r) => r.name),
+        level: typeof any.level === 'number' ? round(any.level) : null,
+        shape: typeof any.shape === 'string' ? any.shape : null,
+        /** A bowl's lip: metres from its centre along local +x. */
+        lipX: typeof any.lipAt === 'function' ? round((any.lipAt as (phi: number) => number)(Math.PI / 2)) : null,
+        length: typeof any.length === 'number' ? round(any.length) : null,
+        features: lf === world.loop ? world.loop.features.map((f) => ({ ...f, s0: round(f.s0), s1: round(f.s1) })) : undefined,
+      };
+    });
+  }
+
+  /** A landform's tangent plane (plazas and bowls). */
+  function planeOf(id: number): { toDir(x: number, z: number): Vec3 } {
+    const lf = world.landforms.find((l) => l.id === id) as unknown as { plane?: { toDir(x: number, z: number): Vec3 } } | undefined;
+    if (!lf?.plane) throw new Error(`landform ${id} has no plane`);
+    return lf.plane;
+  }
+
+  /** The board at local (x, z) of a plaza or bowl, heading toward local direction (hx, hz), rolling at `speed`. */
+  function placeLocal(id: number, x: number, z: number, hx: number, hz: number, speed = 0, lift = 0.05) {
+    const plane = planeOf(id);
+    const d = plane.toDir(x, z);
+    const ahead = plane.toDir(x + hx * 0.5, z + hz * 0.5);
+    const h = normalize(sub3(ahead, scale3(d, dot(ahead, d))));
+    skater.placeAt(scale3(d, world.groundRadius(d) + lift), h, speed);
+    return { dir: d, heading: h, normal: normalize(cross(d, h)) };
+  }
+
+  /** Every landform rail (copings, curbs): its name, length, and a point 15 % along it with the tangent there (PM). */
+  function landformRails() {
+    const out: { landform: number; name: string; length: number; closed: boolean; at: number[]; tangent: number[] }[] = [];
+    for (const [id, list] of pw.landforms.rails) {
+      for (const r of list) {
+        const at = new THREE.Vector3();
+        const tangent = new THREE.Vector3();
+        r.pm.sample(0.15, at, tangent);
+        out.push({ landform: id, name: r.name, length: round(r.length), closed: r.closed, at: at.toArray(), tangent: tangent.toArray() });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Ground truth: `n` rays straight down (toward the centre) at random directions, half on or beside landforms, half
+   * anywhere on land; each hit on the terrain or a landform's surface (no props, spots or rails) against
+   * `world.groundRadius`: the worst differences, and how many missed.
+   */
+  function groundRays(n = 2000, seedR = 1) {
+    let x = seedR >>> 0 || 1;
+    const rnd = () => (x = (Math.imul(x, 1664525) + 1013904223) >>> 0) / 4294967296;
+    const allowed = new Set<number>([pw.terrainCollider.handle]);
+    for (const c of pw.landforms.colliders) if (!pw.park.railOf(c)) allowed.add(c.handle);
+    const dirs: Vec3[] = [];
+    const lfs = world.landforms;
+    let tries = 0;
+    while (dirs.length < n && tries++ < n * 50) {
+      let d: Vec3;
+      if (lfs.length && dirs.length % 2 === 0) {
+        // Near a landform: a random direction near its centre (or a knot of a ribbon), kept within 10 m of poured ground.
+        const lf = lfs[Math.floor(rnd() * lfs.length)];
+        const rib = lf as unknown as { n?: number; knot?(i: number): Vec3 };
+        const c = rib.knot && rib.n ? rib.knot(Math.floor(rnd() * rib.n)) : lf.centre;
+        const a = rnd() * Math.PI * 2;
+        const m = rnd() * (rib.knot ? 8 : 22);
+        d = moveAlong(c, turnTangent(c, anyTangent(c), a), m / pw.R);
+        if (world.pouredDistance(d, 12) > 10) continue;
+      } else {
+        const z = 2 * rnd() - 1;
+        const a = rnd() * Math.PI * 2;
+        const s = Math.sqrt(1 - z * z);
+        d = [s * Math.cos(a), z, s * Math.sin(a)];
+        if (!world.isLand(d)) continue;
+      }
+      dirs.push(d);
+    }
+    const f = skater.frame;
+    let worst = 0;
+    let sum = 0;
+    let hits = 0;
+    let misses = 0;
+    const worstAt: { dir: Vec3; diff: number; poured: boolean }[] = [];
+    for (const d of dirs) {
+      const g = world.groundRadius(d);
+      const o = toFlat(f, scale3(d, g + 3));
+      const e = toFlat(f, scale3(d, g - 3));
+      const dl = normalize(sub3(e, o));
+      const ray = new RAPIER.Ray({ x: o[0], y: o[1], z: o[2] }, { x: dl[0], y: dl[1], z: dl[2] });
+      const hit = pw.physics.castRay(ray, 6, true, undefined, undefined, undefined, undefined, (c) => allowed.has(c.handle));
+      if (!hit) {
+        misses++;
+        continue;
+      }
+      const h = hit as unknown as { timeOfImpact?: number; toi?: number };
+      const toi = h.timeOfImpact ?? h.toi ?? 0;
+      const r = length(toPlanet(f, [o[0] + dl[0] * toi, o[1] + dl[1] * toi, o[2] + dl[2] * toi]));
+      const diff = r - g;
+      hits++;
+      sum += Math.abs(diff);
+      worst = Math.max(worst, Math.abs(diff));
+      if (Math.abs(diff) > 0.03) worstAt.push({ dir: d, diff: round(diff), poured: world.pouredDistance(d, 2) <= 0 });
+    }
+    worstAt.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
+    return { rays: dirs.length, hits, misses, worst: round(worst), mean: round6(sum / Math.max(1, hits)), over3cm: worstAt.length, worstAt: worstAt.slice(0, 8) };
+  }
+
+  /**
+   * A seam ride: a straight line (a great circle) that crosses the Loop at `angle` degrees to it, from `before` metres
+   * of plain ground before its edge to as many after the far one, where the ground beside is dry and gentle (under
+   * `maxSlope` radians) and no feature, other landform or prop is near. The start, its heading, the circle's normal and
+   * the line's length; null if the Loop has no such stretch. Both turns (left and right of the Loop) are tried at each s.
+   * With `across` false the line only rides onto the Loop, to its centre line (one edge; a shallow angle needs a long
+   * straight stretch to cross it whole).
+   */
+  function seamPlan(angle: number, maxSlope = 0.25, before = 8, across = true) {
+    const loop = world.loop;
+    if (!loop) return null;
+    const theta = (angle * Math.PI) / 180;
+    const hw = loop.halfWidth;
+    // Props the board would hit within 1.5 m of the line: a house's walls reach 0.8 of its scale, a rock's 0.5, a tree's
+    // trunk 0.12, a bush's 0.3 (ridden through, but its leaves report an impact).
+    const R0 = pw.R;
+    const solid: { d: Vec3; clear: number }[] = [];
+    for (const set of world.props.sets) {
+      for (let i = 0; i < set.count; i++) {
+        const d = normalize([set.positions[i * 3], set.positions[i * 3 + 1], set.positions[i * 3 + 2]]);
+        const reach = set.kind === 'house' || set.kind === 'tower' ? 0.8 : set.kind === 'rock' ? 0.5 : set.kind === 'bush' ? 0.3 : 0.12;
+        solid.push({ d, clear: 1.5 + reach * set.scales[i] * R0 });
+      }
+    }
+    // Spots off the landforms (their pads and pieces stand on the ground).
+    for (const sp of world.spots) solid.push({ d: sp.dir, clear: 7 });
+    const metres = across ? 2 * before + (2 * hw) / Math.sin(theta) : before + hw / Math.sin(theta);
+    // From the start to the Loop's centre line.
+    const toMid = across ? metres / 2 : metres;
+    const features = loop.features;
+    for (let k = 0; k < 2 * Math.ceil(loop.length / 2.5); k++) {
+      const s = Math.floor(k / 2) * 2.5;
+      const turn = k % 2 ? theta : -theta;
+      // Nothing of a feature (on the Loop, at its edges) along the stretch the line is on it for, and 6 m more.
+      const reach = (Math.cos(theta) * hw) / Math.sin(theta) + 6;
+      const near = features.some((f) => {
+        const a = f.s0 - reach;
+        const b = f.s1 + reach;
+        return (s >= a && s <= b) || (s + loop.length >= a && s + loop.length <= b) || (s - loop.length >= a && s - loop.length <= b);
+      });
+      if (near) continue;
+      // The line through the Loop's centre at s, turned `angle` degrees right (or left) of it; it starts `metres / 2` back.
+      const { dir: mid, heading: along } = loopPoint(s, 0);
+      const h = turnTangent(mid, along, turn);
+      const start = moveAlong(mid, h, -toMid / pw.R);
+      const hs = normalize(sub3(mid, scale3(start, dot(mid, start))));
+      let ok = true;
+      // Onto the Loop once and off it once (a bend can keep the line on it, or bring it back).
+      let edges = 0;
+      let wasOn = !!world.landformAt(start);
+      if (wasOn) ok = false;
+      for (let m = 0; m <= metres && ok; m += 0.5) {
+        const d = moveAlong(start, hs, m / pw.R);
+        const lf = world.landformAt(d);
+        if (lf && lf !== loop) ok = false;
+        else if (!world.isLand(d) || world.slope(d) > maxSlope) ok = false;
+        if (!!lf !== wasOn) edges++;
+        wasOn = !!lf;
+      }
+      if (across ? edges !== 2 || wasOn : edges !== 1 || !wasOn) ok = false;
+      for (let m = 0; m <= metres && ok; m += 1) {
+        const d = moveAlong(start, hs, m / pw.R);
+        // Chord distance is close enough at these few metres.
+        if (solid.some((x) => (1 - dot(x.d, d)) * 2 * R0 * R0 < x.clear * x.clear)) ok = false;
+      }
+      if (!ok) continue;
+      return { s, dir: start, heading: hs, normal: normalize(cross(start, hs)), metres, across };
+    }
+    return null;
+  }
+
+  /** groundRadius calls per millisecond: on the Loop's centre line and anywhere on the planet. */
+  function groundSpeed() {
+    const loopDirs: Vec3[] = [];
+    if (world.loop) for (let i = 0; i < world.loop.n; i += 7) loopDirs.push(world.loop.knot(i));
+    const any: Vec3[] = [];
+    for (let k = 0; k < 4000; k++) {
+      const z = 1 - (2 * (k + 0.5)) / 4000;
+      const a = k * 2.399963;
+      const s = Math.sqrt(1 - z * z);
+      any.push([s * Math.cos(a), z, s * Math.sin(a)]);
+    }
+    const time = (dirs: Vec3[]) => {
+      if (!dirs.length) return 0;
+      let acc = 0;
+      let calls = 0;
+      const t0 = performance.now();
+      while (performance.now() - t0 < 150) for (const d of dirs) (acc += world.groundRadius(d)), calls++;
+      void acc;
+      return Math.round(calls / (performance.now() - t0));
+    };
+    return { anywhere: time(any), loop: time(loopDirs) };
+  }
+
   window.__game = {
     state,
     input: scriptedInput(gameInput),
@@ -445,6 +783,7 @@ async function main(): Promise<void> {
         heading: s.heading,
         village: s.village,
         line: s.line,
+        landform: s.landform ?? -1,
         rails: (pw.spots.rails.get(s.id) ?? []).map((r) => {
           // A point 15 % along the rail and the rail's direction there (PM): where a test drops onto it.
           const at = new THREE.Vector3();
@@ -458,6 +797,41 @@ async function main(): Promise<void> {
     flatCircle,
     flattest,
     autopilot,
+    // The terraformed planet (`?terraform=1`): see the helpers above.
+    landforms: landformList,
+    landformRails,
+    placeLoop,
+    loopPoint,
+    loopPilot,
+    placeLocal,
+    groundRays,
+    groundSpeed,
+    seamPlan,
+    /**
+     * The camera out in orbit, `distance` planet radii from the centre: on the sun's side ('day') or looking at the
+     * terminator ('terminator'); null: back to the skate camera.
+     */
+    orbit: (view: 'day' | 'terminator' | null, distance = 3) => {
+      orbitView = view ? { view, distance } : null;
+    },
+    /** Per-tick recording on (cleared) or off; `recorded()` returns the ticks so far. */
+    record: (on: boolean) => {
+      recording = on ? [] : null;
+      recEvents = [];
+    },
+    recorded: () => recording ?? [],
+    recordedEvents: () => recEvents,
+    terrain: () => ({
+      terraformed: world.landforms.length > 0,
+      shapedShare: round(world.shapedShare),
+      terraformMs: Math.round(world.terraformMs),
+      notes: world.terraformNotes,
+      districts: world.districts.map((d) => ({ id: d.id, name: d.name, village: d.village })),
+      spawns: world.spawnPoints.length,
+      spawnsPoured: world.spawnPoints.filter((p) => world.nearPoured(p, 0)).length,
+      triangles: pw.landforms.triangles,
+      loop: world.loop ? { length: round(world.loop.length), features: world.loop.features.length } : null,
+    }),
     propNear,
     seaNear,
     nearestShore: (dir: Vec3) => world.nearestShore(dir),

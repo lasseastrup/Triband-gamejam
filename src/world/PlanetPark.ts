@@ -41,6 +41,32 @@ class PlanetSurface implements Surface {
   }
 }
 
+/**
+ * A transition whose lip is level (a constant radius, like a bowl's coping): its `topY` is that level under the board
+ * (the frame keeps the planet's centre straight under it), and `topYAt(p)` the level along the ray from the centre
+ * through `p`, so a probe on a far wall of a wide bowl reads the lip it is riding toward (src/skate/GEOMETRY.md 2).
+ */
+class LevelSurface implements Surface {
+  constructor(
+    readonly name: string,
+    readonly transition: Surface['transition'],
+    private readonly topRadius: number,
+    private readonly frames: FrameSource,
+  ) {}
+
+  get topY(): number {
+    return this.frames.frame.c[1] + this.topRadius;
+  }
+
+  topYAt(p: THREE.Vector3): number {
+    const c = this.frames.frame.c;
+    const dx = p.x - c[0];
+    const dy = p.y - c[1];
+    const dz = p.z - c[2];
+    return c[1] + (this.topRadius * dy) / (Math.hypot(dx, dy, dz) || 1);
+  }
+}
+
 /** Ground with no top worth pumping to (the terrain, pads, props): upstream's pump only runs on transitions. */
 const plain = (name: string): Surface => ({ name, transition: null, topY: -Infinity });
 
@@ -153,6 +179,11 @@ export class PlanetPark {
   /** A piece's surface with its top point in PM (a transition when `transition` is set). */
   addSurface(collider: RAPIER.Collider, name: string, transition: Surface['transition'], topPM: Vec3): void {
     this.surfaces.set(collider.handle, new PlanetSurface(name, transition, topPM, this.frames));
+  }
+
+  /** A transition topping out at a level (radius in metres): a bowl's walls. */
+  addLevelSurface(collider: RAPIER.Collider, name: string, transition: Surface['transition'], topRadius: number): void {
+    this.surfaces.set(collider.handle, new LevelSurface(name, transition, topRadius, this.frames));
   }
 
   /** A rail built by upstream in PM, grindable through `collider`. */

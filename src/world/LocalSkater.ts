@@ -137,6 +137,9 @@ export class LocalSkater {
     const R = this.world.R;
     const r = length(pm);
     const dir = normalize(pm);
+    // A grind holds the board to its rail, which is somewhere else now: left on, it drags the board back across the
+    // planet the next tick (a 'flew' bail every tick until the grind gives up). board.place leaves it on.
+    this.rig.board.grind.endGrind(false);
     this.setFrame(spawnFrame(dir, heading, R), true);
     this.rig.place({ x: 0, y: r - R, z: 0 }, 0);
     if (speed !== 0) this.rig.board.chassis.setLinearVelocity(new THREE.Vector3(0, 0, speed));
