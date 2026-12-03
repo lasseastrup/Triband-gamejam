@@ -22,6 +22,10 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    // The stylesheets ship as written. Vite's CSS minifier (Lightning CSS) folds `translate` into `transform` when a
+    // rule has both, or drops it, which put the HUD's death notice and combo banners off centre on the built site only.
+    // Minified they would be about 3 KB smaller over the wire.
+    cssMinify: false,
     // Rapier's compat build carries its WebAssembly inline (about 3 MB of the yard's chunk).
     chunkSizeWarningLimit: 5000,
     rolldownOptions: {
