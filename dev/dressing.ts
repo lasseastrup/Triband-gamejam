@@ -2,7 +2,7 @@ import './yard.css';
 import './dressing.css';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
-import { loadFBX } from '@engine/render/look.js';
+import { loadFBX, toonGradient } from '@engine/render/look.js';
 import { App } from '../src/app/App';
 import { detectDefaultQuality, type QualityLevel } from '../src/render/quality';
 import { collectErrors } from '../src/game/testing';
@@ -22,7 +22,8 @@ import { TEAM_PAIRS } from '../src/dressing/palette';
  * tools/smoke/dressing.mjs: views, the layout's rules checked against the real rails, draw calls and triangles, build
  * times, and the same layout twice.
  *
- * Query options: `?seed=<n>` (default 1234), `?quality=low|medium|high`, `?kit`, `?view=village|spot|orbit-day|orbit-night|monument`.
+ * Query options: `?seed=<n>` (default 1234), `?quality=low|medium|high`, `?kit`, `?view=village|spot|orbit-day|orbit-night|monument`,
+ * `?cold` (no Dressing.prewarm while loading: the first build pays for the models).
  */
 
 const params = new URLSearchParams(location.search);
@@ -58,6 +59,9 @@ async function planetPage(): Promise<void> {
   const quality = qualityFrom(params.get('quality'));
   await RAPIER.init();
   const world: GameWorld = buildGameWorld(seed);
+  // The game would prewarm while the round loads (the kit, and the layout of its world); `?cold` shows the first
+  // build without it.
+  const prewarmMs = params.has('cold') ? 0 : Dressing.prewarm(world);
   const R = world.radius;
   const templates = makePieceTemplates((await loadFBX('models/Skatepark.fbx')) as THREE.Object3D);
   const pw = new PlanetWorld(RAPIER, world, templates);
@@ -70,6 +74,35 @@ async function planetPage(): Promise<void> {
   pw.visuals.add(dressing.group);
   let colliders = dressing.addColliders(RAPIER, pw.physics, pw.planetBody, pw.park);
   const firstBuild = { ...dressing.stats.ms };
+
+  // Toon-material stand-ins for a rider and a piece (the game's own look) in the pool of a spot's first mast: what the
+  // lamps' point lights are for.
+  const standIns = new THREE.Group();
+  standIns.name = 'StandIns';
+  {
+    const mast = dressing.layout.items.find((it) => it.kind === 'floodlight' && it.at.startsWith('spot'));
+    if (mast) {
+      const toon = (color: number) => new THREE.MeshToonMaterial({ color, gradientMap: toonGradient() });
+      const right = cross(mast.up, mast.forward);
+      const shapes: [THREE.BufferGeometry, number, number, number][] = [
+        [new THREE.BoxGeometry(1.1, 1.1, 1.1).translate(0, 0.55, 0), 0xd9cdb8, -1.3, 4.2],
+        [new THREE.CapsuleGeometry(0.32, 1.0, 4, 10).translate(0, 0.82, 0), 0x6fa8ff, 1.0, 4.6],
+        [new THREE.BoxGeometry(2.4, 0.5, 0.9).translate(0, 0.25, 0), 0xe8e2d4, 0, 6.6],
+      ];
+      for (const [geometry, color, x, z] of shapes) {
+        const p = add(mast.pos, add(scale(right, x), scale(mast.forward, z)));
+        const dir = normalize(p);
+        const mesh = new THREE.Mesh(geometry, toon(color));
+        mesh.position.set(...scale(dir, world.groundRadius(dir)));
+        const e1 = new THREE.Vector3(...right);
+        const e2 = new THREE.Vector3(...dir);
+        mesh.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(e1, e2, e1.clone().cross(e2)));
+        mesh.castShadow = mesh.receiveShadow = true;
+        standIns.add(mesh);
+      }
+    }
+  }
+  pw.visuals.add(standIns);
 
   // Draw calls of the dressing's meshes, counted in the frame's main pass and in the shadow pass.
   const calls = { main: 0, shadow: 0, lastMain: 0, lastShadow: 0 };
@@ -96,6 +129,12 @@ async function planetPage(): Promise<void> {
   for (const s of arenas) places.push({ name: `spot ${s.id} (${s.kind})`, target: s.dir, side: spotAxes(s).right, yaw: 0.7, pitch: 0.42, dist: 26 });
   const mon = items().find((it) => it.kind === 'monument');
   if (mon) places.push({ name: 'monument', target: normalize(mon.pos), side: mon.forward, yaw: 0.4, pitch: 0.18, dist: 24 });
+  const firstMast = items().find((it) => it.kind === 'floodlight' && it.at.startsWith('spot'));
+  if (firstMast) {
+    // Under a mast at night: the stand-ins in its pool.
+    const at = normalize(add(firstMast.pos, scale(firstMast.forward, 4.5)));
+    places.push({ name: `lamp (${firstMast.at})`, target: at, side: firstMast.forward, yaw: -1.05, pitch: 0.5, dist: 16 });
+  }
   if (!places.length) places.push({ name: 'spawn', target: world.spawnPoints[0], side: tangent(world.spawnPoints[0]), yaw: 0, pitch: 0.4, dist: 20 });
 
   // ---- The camera and the sun -----------------------------------------------------------------------------------
@@ -111,6 +150,8 @@ async function planetPage(): Promise<void> {
     orbitDist: 3.1,
     night: false,
     view: 'village',
+    /** The sun's height over the horizon where the camera looks (radians), when a view sets it; else by day or night. */
+    sunEl: null as number | null,
   };
   const go = (i: number) => {
     const p = places[((i % places.length) + places.length) % places.length];
@@ -119,11 +160,33 @@ async function planetPage(): Promise<void> {
   };
   const view = (name: string) => {
     cam.view = name;
-    if (name === 'village') {
+    cam.sunEl = null;
+    const lampPlace = () => {
+      const i = places.findIndex((p) => p.name.startsWith('lamp'));
+      go(i >= 0 ? i : 0);
+    };
+    if (name === 'noon' || name === 'midnight' || name === 'terminator') {
+      // The same camera under a mast, the sun overhead, under the feet, or on the horizon.
+      lampPlace();
+      cam.sunEl = name === 'noon' ? 1.5 : name === 'midnight' ? -1.5 : 0;
+      cam.night = name !== 'noon';
+    } else if (name === 'village-night') {
+      go(0);
+      cam.night = true;
+      cam.sunEl = -1.2;
+    } else if (name === 'orbit-terminator') {
+      cam.mode = 'orbit';
+      cam.night = false;
+      cam.sunEl = 0;
+    } else if (name === 'village') {
       go(0);
       cam.night = false;
     } else if (name === 'spot') {
       const i = places.findIndex((p) => p.name.startsWith('spot'));
+      go(i >= 0 ? i : 0);
+      cam.night = true;
+    } else if (name === 'lamp') {
+      const i = places.findIndex((p) => p.name.startsWith('lamp'));
       go(i >= 0 ? i : 0);
       cam.night = true;
     } else if (name === 'monument') {
@@ -147,6 +210,7 @@ async function planetPage(): Promise<void> {
   /** The sun in planet space: high over `at` by day, well under its horizon by night. */
   const sunOver = (at: Vec3, night: boolean, orbit: boolean): Vec3 => {
     const t = tangent(at);
+    if (cam.sunEl !== null) return normalize(add(scale(at, Math.sin(cam.sunEl)), scale(t, Math.cos(cam.sunEl))));
     if (orbit) return normalize(add(scale(at, night ? -0.85 : 0.85), scale(t, 0.5)));
     const el = night ? -0.6 : 0.9;
     return normalize(add(scale(at, Math.sin(el)), scale(t, Math.cos(el))));
@@ -158,6 +222,10 @@ async function planetPage(): Promise<void> {
   let acc = 0;
   let frameMs = 0;
   let updateMs = 0;
+  /** Where the point lights gather (the camera's target on the ground, as the game hands over its skater). */
+  let nearPM: Vec3 | undefined;
+  /** Lights forced dark, for the before and after of what they light. */
+  let lightsOff = false;
   const debugEl = document.getElementById('debug') as HTMLPreElement;
   app.setCameraRig({
     update: (dt) => {
@@ -178,6 +246,7 @@ async function planetPage(): Promise<void> {
         const e2 = cross(up, e1);
         const T = scale(up, world.groundRadius(up) + 1.2);
         const off = add(scale(add(scale(e1, Math.cos(cam.yaw)), scale(e2, Math.sin(cam.yaw))), Math.cos(cam.pitch)), scale(up, Math.sin(cam.pitch)));
+        nearPM = T;
         let C = add(T, scale(off, cam.dist));
         const cd = normalize(C);
         const floor = world.groundRadius(cd) + 1.0;
@@ -207,12 +276,14 @@ async function planetPage(): Promise<void> {
           c.updateProjectionMatrix();
         }
         app.planet.uniforms.uNearDetail.value.set(1 / R, 0);
+        nearPM = undefined;
         app.planet.setCloudNearFade(0);
         light.update(toWorld(scale(cam.orbitDir, R), _t), dirToWorld(cam.orbitDir, _up));
       }
       c.updateMatrixWorld();
       const u0 = performance.now();
-      dressing.update(time, app.planet.uniforms.uSunDir.value);
+      dressing.update(time, app.planet.uniforms.uSunDir.value, nearPM);
+      if (lightsOff) for (const l of dressing.lights) l.intensity = 0;
       updateMs += (performance.now() - u0 - updateMs) * 0.1;
       frameMs += (performance.now() - f0 - frameMs) * 0.1;
       acc += dt;
@@ -278,6 +349,7 @@ async function planetPage(): Promise<void> {
       `${cam.mode === 'orbit' ? 'orbit' : places[cam.place]?.name} · ${cam.night ? 'night' : 'day'}`,
       `dressing: ${s.drawn}/${s.items} items · ${s.triangles.total} triangles · ${calls.lastMain} + ${calls.lastShadow} draws`,
       `built in ${s.ms.total.toFixed(1)} ms (layout ${s.ms.layout.toFixed(1)}, bake ${s.ms.bake.toFixed(1)}) · ${colliders.length} colliders`,
+      `lights: ${dressing.lights.map((l) => (l.intensity > 0 ? '●' : '○')).join('')} · prewarm ${prewarmMs.toFixed(1)} ms`,
     ].join('\n');
   }
 
@@ -299,7 +371,8 @@ async function planetPage(): Promise<void> {
       triangles: s.triangles,
       meshes: s.drawCalls,
       drawCalls: { main: calls.lastMain, shadow: calls.lastShadow },
-      ms: { ...s.ms, first: firstBuild },
+      ms: { ...s.ms, first: firstBuild, prewarm: prewarmMs, cold: params.has('cold'), prelaid: dressing.prelaid },
+      lights: dressing.lights.map((l) => ({ intensity: l.intensity, perMetre: round(l.intensity * R * R, 100) })),
       updateMs: round(updateMs, 1e4),
       colliders: colliders.length,
       monument: !!dressing.layout.monument,
@@ -363,8 +436,67 @@ async function planetPage(): Promise<void> {
     return dressing.stats.ms;
   }
 
+  /**
+   * What the point lights cost a frame: the scene drawn synchronously with them and without them (taken out, so the
+   * shaders count fewer lights), the best of a few rounds each, the drawing finished (readPixels) inside the timing.
+   */
+  function lightCost() {
+    const r = app.renderer;
+    const gl = r.getContext();
+    const px = new Uint8Array(4);
+    const draw = (n: number) => {
+      const t0 = performance.now();
+      for (let i = 0; i < n; i++) {
+        r.render(app.scene, app.camera);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+      }
+      return (performance.now() - t0) / n;
+    };
+    const lights = dressing.lights.slice();
+    let on = Infinity;
+    let off = Infinity;
+    for (let round = 0; round < 3; round++) {
+      draw(3);
+      on = Math.min(on, draw(20));
+      for (const l of lights) l.removeFromParent();
+      draw(3);
+      off = Math.min(off, draw(20));
+      for (const l of lights) dressing.group.add(l);
+    }
+    draw(3);
+    const u0 = performance.now();
+    for (let i = 0; i < 1000; i++) dressing.update(time, app.planet.uniforms.uSunDir.value, nearPM);
+    const update = (performance.now() - u0) / 1000;
+    return { lights: lights.length, on: round(on, 100), off: round(off, 100), delta: round(on - off, 100), updateMs: round(update, 1e4) };
+  }
+
   window.__dressing = {
     ready: false,
+    lightCost,
+    lightsOff: (on: boolean) => {
+      lightsOff = on;
+    },
+    /** The full moon's strength (PlanetView's uMoonlightStrength; 0: the night as it was before the moon). Returns the old one. */
+    moon: (strength?: number) => {
+      const u = app.planet.uniforms.uMoonlightStrength;
+      const old = u.value;
+      if (strength !== undefined) u.value = strength;
+      return old;
+    },
+    /**
+     * Where on screen (fractions) the lamp place's pool centre and a point of open ground beside it (8 m behind its
+     * mast, outside the pool) are: for the pool's brightness against the ground's.
+     */
+    probe: () => {
+      const mast = items().find((it) => it.kind === 'floodlight' && it.at.startsWith('spot'));
+      if (!mast) return null;
+      const onScreen = (p: Vec3) => {
+        const d = normalize(p);
+        const v = toWorld(scale(d, world.groundRadius(d) + 0.05), new THREE.Vector3()).project(app.camera);
+        return { x: (v.x + 1) / 2, y: (1 - v.y) / 2 };
+      };
+      return { pool: onScreen(add(mast.pos, scale(mast.forward, 5))), beside: onScreen(add(mast.pos, scale(mast.forward, -8))) };
+    },
     state,
     check,
     rebuild,

@@ -1,5 +1,5 @@
 // The set dressing: what says skaters live on this planet. See Dressing.ts (drawing, colliders) and layout.ts (where).
-export { Dressing, bakeItems, itemsToDraw, type DressingParams, type DressingStats } from './Dressing';
+export { Dressing, bakeItems, itemsToDraw, prewarmDressing, type DressingParams, type DressingStats } from './Dressing';
 export {
   DRESSING_KINDS,
   KIND_INFO,

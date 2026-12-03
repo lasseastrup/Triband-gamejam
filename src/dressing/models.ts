@@ -9,7 +9,7 @@
  * own, with a wave per vertex, because it is drawn by a material that moves it.
  */
 import * as THREE from 'three';
-import { BUNTING_HEIGHT, FLOODLIGHT_HEIGHT, type DressingKind } from './layout';
+import { BUNTING_HEIGHT, FLOODLIGHT_HEIGHT, SHOP_BUNTING_POSTS, type DressingKind } from './layout';
 import { MATERIAL, PAINT } from './palette';
 
 export type V3 = [number, number, number];
@@ -41,6 +41,11 @@ export interface GlowSpec {
   size: number;
   /** The pool's centre on the ground (model x and z) and radius in metres; radius 0: no pool. */
   pool: { x: number; z: number; radius: number };
+  /**
+   * Where a real point light stands in for this lamp when it is one of the nearest (model space), and its strength
+   * relative to a floodlight's. None: the lamp lights only through its pool.
+   */
+  light?: { at: V3; power: number };
 }
 
 /** A solid part, model space: a box (half-extents) or an upright cylinder, posed by `matrix` when given. */
@@ -340,7 +345,9 @@ function floodlight(): Template {
   return {
     solid: m.part,
     cloth: null,
-    glows: [{ head: [0, H - 0.05, 0.45], size: 1.1, pool: { x: 0, z: 5, radius: 8.5 } }],
+    // The point light hangs a little in front of and under the head, over the pool: what stands in the pool is lit
+    // from above, as by the lamps, not from beside the mast.
+    glows: [{ head: [0, H - 0.05, 0.45], size: 1.1, pool: { x: 0, z: 5, radius: 8.5 }, light: { at: [0, H - 1.2, 2.6], power: 1 } }],
     colliders: [{ type: 'cylinder', centre: [0, H / 2, 0], radius: 0.22, halfHeight: H / 2 }],
   };
 }
@@ -469,6 +476,10 @@ function shop(variant: number): Template {
   m.box(-1.75, -1.69, rf + 0.14, rf + 1.16, zf - 0.21, zf - 0.04);
   m.box(1.69, 1.75, rf + 0.14, rf + 1.16, zf - 0.21, zf - 0.04);
   m.emissive = 0;
+  // Two posts on the roof's front corners for the village's bunting to tie to.
+  m.ao = () => 1;
+  m.colour(MATERIAL.darkSteel);
+  for (const [x, z] of SHOP_BUNTING_POSTS) m.cyl([x, rf - 0.1, z], [x, BUNTING_HEIGHT + 0.2, z], 0.05, 0.04, 5, true);
   // A board rack on the side wall: five decks standing in it.
   m.ao = (p) => 0.7 + 0.3 * smooth(0, 1, p[1]);
   m.colour(MATERIAL.darkSteel);
@@ -489,7 +500,7 @@ function shop(variant: number): Template {
   return {
     solid: m.part,
     cloth: c.part,
-    glows: [{ head: [0, rf + 0.65, zf + 0.25], size: 1.3, pool: { x: 0, z: hz + 2.4, radius: 4.5 } }],
+    glows: [{ head: [0, rf + 0.65, zf + 0.25], size: 1.3, pool: { x: 0, z: hz + 2.4, radius: 4.5 }, light: { at: [0, rf + 0.4, zf + 1.4], power: 0.35 } }],
     colliders: [{ type: 'box', centre: [0, 1.4, 0], half: [hx + 0.15, 1.5, hz + 0.15] }],
   };
 }
@@ -525,7 +536,7 @@ function monument(): Template {
     cloth: null,
     // Uplights at the plinth's front corners: the monument stands out on the night side too.
     glows: [
-      { head: [-2.2, 2.6, 2.2], size: 1.0, pool: { x: 0, z: 0, radius: 7 } },
+      { head: [-2.2, 2.6, 2.2], size: 1.0, pool: { x: 0, z: 0, radius: 7 }, light: { at: [0, 4.5, 4.5], power: 0.5 } },
       { head: [2.2, 2.6, 2.2], size: 1.0, pool: { x: 0, z: 0, radius: 0 } },
     ],
     colliders: [
@@ -697,27 +708,38 @@ function deckLean(): Template {
 }
 
 function arrowSign(variant: number): Template {
+  // Read from a board at 15 m and 8 m/s: a two-metre arrow in the pads' yellow, outlined in ink so it holds against
+  // sky and grass alike, over a second, smaller arrow in the item's colours at eye height.
   const m = new Mesher(131 + variant);
   m.ao = (p) => 0.7 + 0.3 * smooth(0, 1.5, p[1]);
   m.colour(MATERIAL.darkSteel);
-  m.box(-0.05, 0.05, -0.3, 2.6, -0.05, 0.05);
+  m.box(-0.07, 0.07, -0.3, 3.15, -0.07, 0.07);
   m.ao = () => 1;
-  // The arrow board in the y-z plane, pointing +z, readable from both sides.
-  const y0 = 1.9;
-  const y1 = 2.3;
-  const mid = (y0 + y1) / 2;
+  /** An arrow pointing +x between heights y0 and y1, its tail at x0, its tip at x1, extruded ±t. */
+  const arrow = (x0: number, x1: number, y0: number, y1: number, t: number, body: Paint, line: Paint) => {
+    const mid = (y0 + y1) / 2;
+    const h = (y1 - y0) / 2;
+    const neck = x1 - h * 1.6;
+    const o = 0.07;
+    // The ink outline: the same arrow a little bigger and thinner, so its edge shows round the paint.
+    m.colour(PAINT.ink);
+    m.prismZ([[x0 - o, y0 - o], [neck + o, y0 - o], [neck + o, y1 + o], [x0 - o, y1 + o]], -t * 0.6, t * 0.6);
+    m.prismZ([[neck - o, mid - h * 1.85 - o], [x1 + o * 1.6, mid], [neck - o, mid + h * 1.85 + o]], -t * 0.6, t * 0.6);
+    m.colour(body);
+    m.prismZ([[x0, y0], [neck + 0.02, y0], [neck + 0.02, y1], [x0, y1]], -t, t);
+    m.prismZ([[neck, mid - h * 1.85], [x1, mid], [neck, mid + h * 1.85]], -t, t);
+    m.colour(line);
+    m.prismZ([[x0 + 0.15, mid - h * 0.22], [neck - 0.05, mid - h * 0.22], [neck - 0.05, mid + h * 0.22], [x0 + 0.15, mid + h * 0.22]], -t - 0.01, t + 0.01);
+  };
   // Built along x and turned so +x points +z; model z (its thickness) becomes x.
   m.push(rotY(-Math.PI / 2));
-  m.colour('A');
-  m.prismZ([[-0.55, y0], [0.42, y0], [0.42, y1], [-0.55, y1]], -0.04, 0.04);
-  m.prismZ([[0.4, y0 - 0.17], [0.85, mid], [0.4, y1 + 0.17]], -0.04, 0.04);
-  m.colour('B');
-  m.prismZ([[-0.4, mid - 0.05], [0.3, mid - 0.05], [0.3, mid + 0.05], [-0.4, mid + 0.05]], -0.05, 0.05);
+  arrow(-1.0, 1.25, 2.4, 2.9, 0.045, PAINT.padLine, PAINT.ink);
+  arrow(-0.7, 0.85, 1.45, 1.75, 0.04, 'A', 'B');
   m.pop();
   if (variant === 1) {
-    // The monument's sign carries a little deck on top, lying along the arrow.
-    m.push(move(0, 2.64, 0).multiply(rotX(Math.PI / 2)).multiply(move(0, -0.4, 0)));
-    deck(m, 0.8, 0.21, 'stripes');
+    // The monument's sign carries a deck on top, lying along the arrow.
+    m.push(move(0, 3.22, 0).multiply(rotX(Math.PI / 2)).multiply(move(0, -0.5, 0)));
+    deck(m, 1.0, 0.26, 'stripes');
     m.pop();
   }
   return { solid: m.part, cloth: null, glows: [], colliders: [] };

@@ -5,10 +5,10 @@ import { SHADOW_LAYER } from '../render/SunShadow';
 import type { QualityLevel } from '../render/quality';
 import { normalize, type Vec3 } from '../shared/math';
 import { SPOT_SHAPES, type GameWorld, type Spot } from '../shared/world';
-import { KIND_INFO, layoutDressing, spotLocal, type DressingItem, type DressingLayout, type DressingOptions } from './layout';
+import { DRESSING_KINDS, KIND_INFO, layoutDressing, spotLocal, type DressingItem, type DressingLayout, type DressingOptions } from './layout';
 import { createDressingMaterials, type DressingLight, type DressingUniforms } from './material';
 import { buntingParts, Mesher, template, type Part } from './models';
-import { BUNTING } from './palette';
+import { BUNTING, LAMP_LIGHT } from './palette';
 
 type Rapier = typeof RAPIER_NS;
 
@@ -29,6 +29,11 @@ export interface DressingParams {
   keepClear?: DressingOptions['keepClear'];
   /** The planet's light uniforms (PlanetView.uniforms): shared, so the dressing follows the planet's sun colour and sky. */
   light?: DressingLight;
+  /**
+   * Real point lights that follow the lamps nearest the point handed to `update` (they light the toon-material
+   * things: riders, boards, the spots' pieces). By default 3, and 1 on low.
+   */
+  lights?: number;
 }
 
 export interface DressingStats {
@@ -66,6 +71,8 @@ export interface Baked {
   solid: THREE.BufferGeometry;
   cloth: THREE.BufferGeometry;
   glow: THREE.BufferGeometry;
+  /** The lamps a real light may stand in for: x, y, z (PM) and power, four floats each. */
+  lamps: Float32Array;
 }
 
 const _x = new THREE.Vector3();
@@ -195,12 +202,18 @@ export function bakeItems(items: readonly DressingItem[], ground: BakeGround | n
   let nSolid = bSolid.part.pos.length / 3;
   let nCloth = bCloth.part.pos.length / 3;
   let nGlow = 0;
+  let nLamps = 0;
   for (const it of items) {
     const t = template(it.kind, it.variant);
     nSolid += t.solid.pos.length / 3;
     if (t.cloth) nCloth += t.cloth.pos.length / 3;
-    for (const g of t.glows) nGlow += 6 + (g.pool.radius > 0 ? POOL_SIDES * 3 : 0);
+    for (const g of t.glows) {
+      nGlow += 6 + (g.pool.radius > 0 ? POOL_SIDES * 3 : 0);
+      if (g.light) nLamps++;
+    }
   }
+  const lamps = new Float32Array(nLamps * 4);
+  let nl = 0;
   const solid = newOut(nSolid, false);
   const cloth = newOut(nCloth, true);
   const glowPos = new Float32Array(nGlow * 3);
@@ -230,6 +243,11 @@ export function bakeItems(items: readonly DressingItem[], ground: BakeGround | n
     const at = (x: number, y: number, z: number): THREE.Vector3 =>
       _p.set(it.pos[0], it.pos[1], it.pos[2]).addScaledVector(_x, x * it.scale).addScaledVector(_y, y * it.scale).addScaledVector(_z, z * it.scale);
     for (const g of t.glows) {
+      if (g.light) {
+        const l = at(g.light.at[0], g.light.at[1], g.light.at[2]);
+        lamps.set([l.x, l.y, l.z, g.light.power * it.scale], nl * 4);
+        nl++;
+      }
       const h = at(g.head[0], g.head[1], g.head[2]);
       const size = g.size * it.scale;
       for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) glowVertex(h.x, h.y, h.z, a, b, 1, size);
@@ -263,13 +281,181 @@ export function bakeItems(items: readonly DressingItem[], ground: BakeGround | n
   glow.setAttribute('position', new THREE.BufferAttribute(glowPos.subarray(0, ng * 3), 3));
   glow.setAttribute('aGlow', new THREE.BufferAttribute(glowAttr.subarray(0, ng * 4), 4));
   glow.computeBoundingSphere();
-  return { solid: geometryOf(solid), cloth: geometryOf(cloth), glow };
+  return { solid: geometryOf(solid), cloth: geometryOf(cloth), glow, lamps };
+}
+
+/** A floodlight's point light, in metres: its strength (candela) and how far it reaches. */
+const LAMP_CANDELA = 70;
+const LAMP_REACH = 24;
+/** Lamps further than this from the point handed to `update` get no light (metres); they fade out over the last quarter. */
+const LAMP_RANGE = 48;
+/** Seconds for a light to fade in on a lamp, or out of one. */
+const LAMP_FADE = 0.7;
+
+/**
+ * A fixed pool of point lights on the lamps nearest a point. Always the same lights in the scene (an unused one at
+ * intensity 0), so moving them never changes the shaders' light count and nothing recompiles. A light leaving a lamp
+ * fades out before it fades in on the next; each is dimmed by its lamp's night (none by day) and by distance from
+ * the point, so nothing pops.
+ */
+class LampLights {
+  readonly lights: THREE.PointLight[] = [];
+  /** Per light: the lamp it is on (-1: none) and its fade. */
+  private readonly on: Int32Array;
+  private readonly weight: Float32Array;
+  /** The nearest lamps this frame and their squared distances. */
+  private readonly want: Int32Array;
+  private readonly wantD: Float32Array;
+  private last = NaN;
+
+  constructor(
+    private readonly lamps: Float32Array,
+    count: number,
+    parent: THREE.Object3D,
+  ) {
+    this.on = new Int32Array(count).fill(-1);
+    this.weight = new Float32Array(count);
+    this.want = new Int32Array(count);
+    this.wantD = new Float32Array(count);
+    for (let k = 0; k < count; k++) {
+      const light = new THREE.PointLight(LAMP_LIGHT, 0, 0, 2);
+      light.name = `DressingLamp${k}`;
+      light.castShadow = false;
+      this.lights.push(light);
+      parent.add(light);
+    }
+  }
+
+  update(time: number, sunDir: THREE.Vector3, near: Vec3 | undefined, world: THREE.Matrix4): void {
+    const K = this.lights.length;
+    if (K === 0) return;
+    const dt = Number.isNaN(this.last) ? 0 : Math.min(0.25, Math.max(0, time - this.last));
+    this.last = time;
+    const L = this.lamps;
+    const n = L.length / 4;
+    // The nearest lamps (kept sorted: K is tiny).
+    this.want.fill(-1);
+    this.wantD.fill(Infinity);
+    if (near) {
+      for (let i = 0; i < n; i++) {
+        const dx = L[i * 4] - near[0];
+        const dy = L[i * 4 + 1] - near[1];
+        const dz = L[i * 4 + 2] - near[2];
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > LAMP_RANGE * LAMP_RANGE || d2 >= this.wantD[K - 1]) continue;
+        let j = K - 1;
+        while (j > 0 && this.wantD[j - 1] > d2) {
+          this.wantD[j] = this.wantD[j - 1];
+          this.want[j] = this.want[j - 1];
+          j--;
+        }
+        this.wantD[j] = d2;
+        this.want[j] = i;
+      }
+    }
+    const step = dt / LAMP_FADE;
+    for (let k = 0; k < K; k++) {
+      const lamp = this.on[k];
+      if (lamp < 0) continue;
+      const wanted = this.want.includes(lamp);
+      this.weight[k] = wanted ? Math.min(1, this.weight[k] + step) : Math.max(0, this.weight[k] - step);
+      if (!wanted && this.weight[k] === 0) this.on[k] = -1;
+    }
+    // A lamp wanted and not lit takes a light that has faded out.
+    for (let j = 0; j < K; j++) {
+      const lamp = this.want[j];
+      if (lamp < 0 || this.on.includes(lamp)) continue;
+      const free = this.on.indexOf(-1);
+      if (free < 0) break;
+      this.on[free] = lamp;
+      this.weight[free] = 0;
+    }
+    // World units per metre (the group hangs under the planet's 1/R scale): three's lights attenuate in world units.
+    const e = world.elements;
+    const perMetre = Math.hypot(e[0], e[1], e[2]);
+    for (let k = 0; k < K; k++) {
+      const light = this.lights[k];
+      const lamp = this.on[k];
+      if (lamp < 0 || this.weight[k] === 0) {
+        light.intensity = 0;
+        continue;
+      }
+      const x = L[lamp * 4];
+      const y = L[lamp * 4 + 1];
+      const z = L[lamp * 4 + 2];
+      light.position.set(x, y, z);
+      // The lamp's own night, as its glow has it: its up (from the planet's centre, in world space) against the sun.
+      const ux = e[0] * x + e[4] * y + e[8] * z;
+      const uy = e[1] * x + e[5] * y + e[9] * z;
+      const uz = e[2] * x + e[6] * y + e[10] * z;
+      const sunDot = (ux * sunDir.x + uy * sunDir.y + uz * sunDir.z) / (Math.hypot(ux, uy, uz) || 1);
+      const night = 1 - THREE.MathUtils.smoothstep(sunDot, -0.18, 0.04);
+      const d = near ? Math.hypot(x - near[0], y - near[1], z - near[2]) : LAMP_RANGE;
+      const range = 1 - THREE.MathUtils.smoothstep(d, LAMP_RANGE * 0.75, LAMP_RANGE);
+      light.intensity = LAMP_CANDELA * L[lamp * 4 + 3] * perMetre * perMetre * this.weight[k] * night * range;
+      light.distance = LAMP_REACH * perMetre;
+    }
+  }
+
+  dispose(): void {
+    for (const light of this.lights) {
+      light.removeFromParent();
+      light.dispose();
+    }
+  }
+}
+
+/** Layouts made while loading, for the next `new Dressing` of that world and seed to take (once). */
+const laidOut = new WeakMap<GameWorld, Map<number, DressingLayout>>();
+
+/**
+ * Builds every model of the kit once and bakes one of each, so a page's first `new Dressing` does not pay for them
+ * (nor for its code warming up): call it while the round loads. Given the round's world (and seed, the world's own by
+ * default), it lays the dressing out too and keeps the layout for the next `new Dressing` of that world and seed
+ * without `keepClear`, which then only bakes. Milliseconds it took.
+ */
+export function prewarmDressing(world?: GameWorld, seed?: number): number {
+  const t0 = performance.now();
+  if (world) {
+    const s = seed ?? world.spec.params.seed;
+    const byWorld = laidOut.get(world) ?? new Map<number, DressingLayout>();
+    byWorld.set(s, layoutDressing(world, s));
+    laidOut.set(world, byWorld);
+  }
+  const items: DressingItem[] = [];
+  const item = (kind: DressingItem['kind'], variant: number, pos: Vec3, to?: Vec3): DressingItem => ({
+    id: items.length,
+    kind,
+    pos,
+    up: [0, 1, 0],
+    forward: [0, 0, 1],
+    scale: 1,
+    colours: [0xffffff, 0x000000],
+    variant,
+    to,
+    radius: 0,
+    at: 'prewarm',
+  });
+  for (const kind of DRESSING_KINDS) {
+    if (kind === 'bunting') continue;
+    for (let v = 0; v < KIND_INFO[kind].variants; v++) items.push(item(kind, v, [0, 100, 0]));
+  }
+  items.push(item('bunting', 0, [-4, 100, 0], [4, 100, 0]));
+  const baked = bakeItems(items, null);
+  baked.solid.dispose();
+  baked.cloth.dispose();
+  baked.glow.dispose();
+  return performance.now() - t0;
 }
 
 export class Dressing {
+  /** Builds the kit's models ahead of the first dressing (see prewarmDressing). */
+  static prewarm = prewarmDressing;
+
   /** Everything drawn, in planet metres: add it under a group scaled to planet units (PlanetWorld.visuals). */
   readonly group = new THREE.Group();
   readonly layout: DressingLayout;
+  readonly prelaid: boolean;
   /** The items this quality draws (all of them but on low). */
   readonly drawn: readonly DressingItem[];
   readonly stats: DressingStats;
@@ -277,11 +463,17 @@ export class Dressing {
   readonly meshes: { solid: THREE.Mesh; cloth: THREE.Mesh; glow: THREE.Mesh };
   private readonly disposables: { dispose(): void }[] = [];
   private readonly size = new THREE.Vector2();
+  private readonly lamps: LampLights;
 
   constructor(params: DressingParams) {
     const t0 = performance.now();
     const { world } = params;
-    this.layout = layoutDressing(world, params.seed ?? world.spec.params.seed, { keepClear: params.keepClear });
+    const seed = params.seed ?? world.spec.params.seed;
+    const ready = params.keepClear ? undefined : laidOut.get(world)?.get(seed);
+    if (ready) laidOut.get(world)!.delete(seed);
+    this.layout = ready ?? layoutDressing(world, seed, { keepClear: params.keepClear });
+    /** Whether the layout came from `prewarm` (laid out while loading: not part of this build's time). */
+    this.prelaid = !!ready;
     this.drawn = itemsToDraw(this.layout.items, params.quality);
     const t1 = performance.now();
     const baked = bakeItems(this.drawn, world);
@@ -310,6 +502,7 @@ export class Dressing {
       this.group.add(m);
     }
     this.meshes = { solid, cloth, glow };
+    this.lamps = new LampLights(baked.lamps, params.lights ?? (params.quality === 'low' ? 1 : 3), this.group);
     this.disposables.push(baked.solid, baked.cloth, baked.glow, mats.solid, mats.cloth, mats.glow);
 
     const byKind: Record<string, number> = {};
@@ -324,14 +517,24 @@ export class Dressing {
       solids: this.layout.items.filter((it) => KIND_INFO[it.kind].solid).length,
       triangles,
       drawCalls: [solid, cloth, glow].filter((m) => m.visible).length,
-      ms: { layout: this.layout.ms, bake: t2 - t1, total: performance.now() - t0 },
+      ms: { layout: ready ? 0 : this.layout.ms, bake: t2 - t1, total: performance.now() - t0 },
     };
   }
 
-  /** Per frame: the time (seconds, for the flags) and the sun's direction in world space (PlanetView's uSunDir). */
-  update(time: number, sunDir: THREE.Vector3): void {
+  /** The point lights that follow the nearest lamps (always in the scene; unused ones at intensity 0). */
+  get lights(): readonly THREE.PointLight[] {
+    return this.lamps.lights;
+  }
+
+  /**
+   * Per frame: the time (seconds, for the flags and the lights' fades), the sun's direction in world space
+   * (PlanetView's uSunDir) and, for the point lights, where light matters most in PM (the local skater). The group's
+   * world matrix is last frame's, which is plenty for a light's strength.
+   */
+  update(time: number, sunDir: THREE.Vector3, nearPM?: Vec3): void {
     this.uniforms.uTime.value = time;
     this.uniforms.uSunDir.value.copy(sunDir);
+    this.lamps.update(time, sunDir, nearPM, this.group.matrixWorld);
   }
 
   /**
@@ -380,6 +583,7 @@ export class Dressing {
 
   dispose(): void {
     this.group.removeFromParent();
+    this.lamps.dispose();
     for (const d of this.disposables) d.dispose();
   }
 }

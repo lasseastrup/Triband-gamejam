@@ -31,6 +31,12 @@ export interface SharedUniforms {
   uSunColor: THREE.IUniform<THREE.Color>;
   uAmbient: THREE.IUniform<THREE.Color>;
   uSkyLight: THREE.IUniform<THREE.Color>;
+  /**
+   * The full moon's light on the night side (shaders/common.ts MOON_GLSL, PlanetLight): its colour and strength. The one
+   * place to tune the night: `app.planet.uniforms.uMoonlightStrength.value` at the console.
+   */
+  uMoonlight: THREE.IUniform<THREE.Color>;
+  uMoonlightStrength: THREE.IUniform<number>;
   uPlanetCenter: THREE.IUniform<THREE.Vector3>;
   uPlanetRadius: THREE.IUniform<number>;
   uAtmoOn: THREE.IUniform<number>;
@@ -76,6 +82,9 @@ function createSharedUniforms(): SharedUniforms {
     uSunColor: { value: new THREE.Color(1, 1, 1) },
     uAmbient: { value: new THREE.Color(0.02, 0.03, 0.05) },
     uSkyLight: { value: new THREE.Color(0.1, 0.12, 0.16) },
+    // Cool blue-white, as moonlit ground looks to the eye.
+    uMoonlight: { value: new THREE.Color(0.5, 0.64, 1.0) },
+    uMoonlightStrength: { value: 0.4 },
     uPlanetCenter: { value: new THREE.Vector3() },
     uPlanetRadius: { value: 1 },
     uAtmoOn: { value: 1 },

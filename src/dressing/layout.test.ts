@@ -1,7 +1,8 @@
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { arcMetres, length, normalize, type Vec3 } from '../shared/math';
 import { buildGameWorld, type GameWorld } from '../shared/world';
-import { bakeItems, itemsToDraw } from './Dressing';
+import { Dressing, bakeItems, itemsToDraw } from './Dressing';
 import { DRESSING_KINDS, KIND_INFO, RAIL_CLEAR, SPAWN_CLEAR, inSpotLane, layoutDressing, padDistance, type DressingItem } from './layout';
 import { template } from './models';
 
@@ -93,15 +94,26 @@ describe('the dressing layout', () => {
     }
   });
 
-  it('bunting hangs between two poles', () => {
-    const world = worlds.get(1234)!;
-    const layout = layoutDressing(world, 1234);
-    const poles = layout.items.filter((it) => it.kind === 'floodlight' || it.kind === 'flagpole');
-    for (const b of layout.items.filter((it) => it.kind === 'bunting')) {
-      expect(poles.some((p) => p.pos === b.pos)).toBe(true);
-      expect(poles.some((p) => p.pos === b.to)).toBe(true);
+  it('bunting hangs between two poles, or from a pole to a post on a shop roof', () => {
+    for (const [seed, world] of worlds) {
+      const layout = layoutDressing(world, seed);
+      const poles = layout.items.filter((it) => it.kind === 'floodlight' || it.kind === 'flagpole');
+      const shops = layout.items.filter((it) => it.kind === 'shop');
+      // A shop's posts stand at its roof's front corners: within 3.5 m of its foot.
+      const onShop = (p: readonly number[]) => shops.some((sh) => Math.hypot(p[0] - sh.pos[0], p[1] - sh.pos[1], p[2] - sh.pos[2]) < 3.5);
+      for (const b of layout.items.filter((it) => it.kind === 'bunting')) {
+        expect(poles.some((p) => p.pos === b.pos)).toBe(true);
+        expect(poles.some((p) => p.pos === b.to) || onShop(b.to!)).toBe(true);
+      }
+      // Every village with room for its flags is strung: at least two strings, round its flags or to its shop.
+      for (let v = 0; v < world.villages.length; v++) {
+        const here = layout.items.filter((it) => it.at === `village ${v}`);
+        if (here.filter((it) => it.kind === 'flagpole').length < 2) continue;
+        expect(here.filter((it) => it.kind === 'bunting').length, `seed ${seed} village ${v}`).toBeGreaterThanOrEqual(2);
+      }
     }
   });
+
 });
 
 describe('the dressing models', () => {
@@ -134,5 +146,53 @@ describe('the dressing models', () => {
       const a = baked[k].getAttribute('position').array as Float32Array;
       expect(a.every(Number.isFinite)).toBe(true);
     }
+  });
+
+  it('point lights follow the nearest lamps at night: a fixed number, faded in and out, dark by day', () => {
+    const world = worlds.get(1234)!;
+    const d = new Dressing({ world, quality: 'medium' });
+    const lights = () => d.lights.map((l) => l.intensity);
+    expect(d.lights.length).toBe(3);
+    expect(new Dressing({ world, quality: 'low' }).lights.length).toBe(1);
+    const mast = d.layout.items.find((it) => it.kind === 'floodlight')!;
+    const up = normalize(mast.pos);
+    const near: Vec3 = [mast.pos[0] + up[0], mast.pos[1] + up[1], mast.pos[2] + up[2]];
+    const night = new THREE.Vector3(-up[0], -up[1], -up[2]);
+    const day = new THREE.Vector3(up[0], up[1], up[2]);
+    d.group.updateMatrixWorld();
+    // At night: they fade in (not on at once), then hold.
+    d.update(10, night, near);
+    d.update(10.1, night, near);
+    const early = Math.max(...lights());
+    for (let t = 10.2; t <= 12; t += 0.1) d.update(t, night, near);
+    const full = Math.max(...lights());
+    expect(early).toBeGreaterThan(0);
+    expect(early).toBeLessThan(full * 0.5);
+    expect(d.lights.some((l) => l.position.distanceTo(new THREE.Vector3(...mast.pos)) < 12)).toBe(true);
+    // By day: none, however near.
+    d.update(12, day, near);
+    expect(Math.max(...lights())).toBe(0);
+    // Riding away at 8 m/s, past other lamps and out of reach of all: each light changes smoothly (no pops), they end
+    // dark, and they stay in the scene.
+    for (let t = 12.1; t <= 14; t += 0.1) d.update(t, night, near);
+    const side = new THREE.Vector3(...up).cross(new THREE.Vector3(0, 1, 0)).normalize();
+    let prev = lights();
+    let jump = 0;
+    for (let i = 1; i <= 400; i++) {
+      const x = i * 0.8;
+      const p: Vec3 = [near[0] + side.x * x, near[1] + side.y * x, near[2] + side.z * x];
+      // Over the curve of the planet: back onto its sphere.
+      const k = length(near) / length(p);
+      d.update(14 + i * 0.1, night, [p[0] * k, p[1] * k, p[2] * k]);
+      const now = lights();
+      for (let j = 0; j < now.length; j++) jump = Math.max(jump, Math.abs(now[j] - prev[j]));
+      prev = now;
+    }
+    expect(jump).toBeLessThan(full * 0.2);
+    // Then no lamp near at all: off.
+    for (let t = 60; t <= 62; t += 0.1) d.update(t, night, undefined);
+    expect(Math.max(...lights())).toBe(0);
+    expect(d.group.children.filter((c) => (c as THREE.PointLight).isPointLight).length).toBe(3);
+    d.dispose();
   });
 });

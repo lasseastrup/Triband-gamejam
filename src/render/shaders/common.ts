@@ -3,6 +3,31 @@
  * transmittance, cloud density, and shadows from clouds, rings, moons and the planet.
  * Requires NOISE_GLSL to be included first.
  */
+
+/**
+ * Moonlight, shared by every material that lights itself by uSunDir (COMMON_GLSL includes it; the dressing's material
+ * includes it on its own). A full moon stands opposite the sun, so it lights exactly the night side: a wrapped N·L
+ * toward it, so hills, trees and ramps keep their shape, and a little light from the moonlit sky above. It rises in as
+ * the day sky fades out, so there is no dark ring at the terminator. Tuned in one place: PlanetView's shared
+ * `uMoonlight` and `uMoonlightStrength` (and PlanetLight follows them for the toon-lit things). Needs `uSunDir`.
+ */
+export const MOON_GLSL = /* glsl */ `
+uniform vec3 uMoonlight;
+uniform float uMoonlightStrength;
+
+// How much the full moon stands over a point whose local up is \`up\` (0 by day, 1 at midnight).
+float moonUp(vec3 up) {
+  return smoothstep(-0.2, 0.2, -dot(up, uSunDir));
+}
+
+vec3 moonLight(vec3 N, vec3 up) {
+  vec3 M = -uSunDir;
+  float wrap = max(dot(N, M) + 0.45, 0.0) / 1.45;
+  float fill = 0.6 + 0.4 * dot(N, up);
+  return uMoonlight * uMoonlightStrength * moonUp(up) * (0.6 * wrap + 0.4 * fill);
+}
+`;
+
 export const COMMON_GLSL = /* glsl */ `
 #define PI 3.14159265359
 
@@ -116,10 +141,13 @@ float sunShadowMap(vec3 p, vec3 n) {
 }
 #endif
 
-// Light from the sky dome: strongest on surfaces facing up, fading out through twilight.
+${MOON_GLSL}
+
+// Light from the sky dome: strongest on surfaces facing up, fading out through twilight. At night the full moon
+// takes over (moonLight), so everything lit by the sky is moonlit too.
 vec3 skyLight(vec3 N, vec3 up, float sunDot) {
   float day = smoothstep(-0.18, 0.3, sunDot);
-  return uSkyLight * day * (0.55 + 0.45 * dot(N, up));
+  return uSkyLight * day * (0.55 + 0.45 * dot(N, up)) + moonLight(N, up);
 }
 
 // Soft shadow from a sphere (c, r) for a point p lit along uSunDir.

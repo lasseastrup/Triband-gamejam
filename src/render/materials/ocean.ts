@@ -135,6 +135,16 @@ void main() {
   float spec = D * F / (4.0 * max(NdotV, 0.2)) * max(dot(N, L), 0.0);
   col += sunLight * min(spec, 60.0);
 
+  // The full moon's glint (opposite the sun): a broader, dimmer path on the night sea, and the moonlit sky in it.
+  vec3 moon = uMoonlight * uMoonlightStrength * moonUp(up);
+  vec3 Hm = normalize(V - L);
+  float NdotHm = max(dot(N, Hm), 0.0);
+  float am = 0.3 * 0.3 * 0.3 * 0.3 + a2;
+  float ddm = NdotHm * NdotHm * (am - 1.0) + 1.0;
+  float Fm = 0.02 + 0.98 * pow(1.0 - max(dot(Hm, V), 0.0), 5.0);
+  col += moon * min(am / (PI * ddm * ddm) * Fm / (4.0 * max(NdotV, 0.2)) * max(-dot(N, L), 0.0), 12.0) * 0.8;
+  col = mix(col, col + moon * 0.35, fres * 0.55);
+
   // Shoreline foam.
 #ifdef FLAT_SHADED
   float alpha = mix(0.82, 1.0, deepT);

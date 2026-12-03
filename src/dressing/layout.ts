@@ -68,13 +68,15 @@ export const KIND_INFO: Readonly<Record<DressingKind, KindInfo>> = {
   cone: { radius: 0.25, solid: false, maxSlope: 0.5, detail: true, variants: 1 },
   barrel: { radius: 0.35, solid: false, maxSlope: 0.45, detail: true, variants: 1 },
   deckLean: { radius: 0.6, solid: false, maxSlope: 0.6, detail: true, variants: 1 },
-  arrowSign: { radius: 0.4, solid: false, maxSlope: 0.45, detail: false, variants: 2 },
+  arrowSign: { radius: 1.0, solid: false, maxSlope: 0.45, detail: false, variants: 2 },
   wallBoard: { radius: 0.3, solid: false, maxSlope: Math.PI, detail: true, variants: 3 },
 };
 
 /** Floodlight and flagpole heights (metres): bunting is strung at BUNTING_HEIGHT on both. */
 export const FLOODLIGHT_HEIGHT = 9;
 export const BUNTING_HEIGHT = 4.2;
+/** Where the shop shack's bunting posts stand (model x, z: the front corners of its roof), for strings from the flags. */
+export const SHOP_BUNTING_POSTS: readonly (readonly [number, number])[] = [[-2.7, 2.05], [2.7, 2.05]];
 
 export interface DressingItem {
   /** Index in the layout's list. */
@@ -398,6 +400,26 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
     return item;
   };
 
+  /** What bunting ties between: a foot and its up. */
+  type Anchor = { pos: Vec3; up: Vec3 };
+
+  /** Would a string between two feet cross no lane (of `spots`) and no house or tree? */
+  const trackClear = (a: Vec3, b: Vec3, spots: readonly Spot[]): boolean => {
+    for (let k = 1; k < 8; k++) {
+      const q = normalize(add(scale(a, 1 - k / 8), scale(b, k / 8)));
+      for (const spot of spots) {
+        // Near enough to matter (a chord of 30 m), then the lane itself.
+        const dx = spot.dir[0] - q[0];
+        const dy = spot.dir[1] - q[1];
+        const dz = spot.dir[2] - q[2];
+        if ((dx * dx + dy * dy + dz * dz) * R * R < 900 && inSpotLane(spot, q, 0.3)) return false;
+      }
+      const qp = scale(q, R);
+      if (solidProps.some(qp, (o) => !o.low && near(qp, o.p[0], o.p[1], o.p[2], o.r + 0.3))) return false;
+    }
+    return true;
+  };
+
   /** Tries the candidates in order; the first that fits wins. */
   const putFirst = (kind: DressingKind, candidates: [Vec3, Vec3][], want: Want): DressingItem | null => {
     for (const [p, f] of candidates) {
@@ -407,17 +429,15 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
     return null;
   };
 
-  /** Strings bunting between two poles' feet, if nothing (a lane, a house, a tree) stands under the string. */
-  const string = (a: DressingItem | null, b: DressingItem | null, at: string): void => {
-    if (!a || !b) return;
+  /**
+   * Strings bunting between two poles' feet (or any anchor whose foot is BUNTING_HEIGHT under where the string ties
+   * on), if nothing (a lane, a house, a tree) stands under the string. Whether it did.
+   */
+  const string = (a: Anchor | null, b: Anchor | null, at: string): boolean => {
+    if (!a || !b) return false;
     const span = length(sub(a.pos, b.pos));
-    if (span < 3 || span > 16) return;
-    for (let k = 1; k < 8; k++) {
-      const q = normalize(add(scale(a.pos, 1 - k / 8), scale(b.pos, k / 8)));
-      for (const spot of world.spots) if (arcMetres(spot.dir, q, R) < 30 && inSpotLane(spot, q, 0.3)) return;
-      const qp = scale(q, R);
-      if (solidProps.some(qp, (o) => !o.low && near(qp, o.p[0], o.p[1], o.p[2], o.r + 0.3))) return;
-    }
+    if (span < 3 || span > 16) return false;
+    if (!trackClear(a.pos, b.pos, world.spots)) return false;
     items.push({
       id: items.length,
       kind: 'bunting',
@@ -431,6 +451,7 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
       radius: 0,
       at,
     });
+    return true;
   };
 
   // ---- The monument: on the highest flat ground, away from the villages ---------------------------------------
@@ -501,22 +522,98 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
       putFirst('cone', [[off(-4.3, 3.5), f], [off(4.3, 3.6), f]], { at, colours: [PAINT.orange, PAINT.white] });
     }
 
-    // Three tall flags round the square in the village's colours, bunting strung between them.
-    const flags: (DressingItem | null)[] = [];
-    for (let k = 0; k < 3; k++) {
-      let flag: DressingItem | null = null;
-      // Round the square if there is room, else further out among the houses and fields.
-      for (const frac of [0.3, 0.4, 0.5, 0.22, 0.62, 0.75, 0.9, 1.05, 1.2]) {
-        for (const da of [0, 0.25, -0.25, 0.5, -0.5]) {
-          const p = ring(frac, start + Math.PI / 3 + (k / 3) * Math.PI * 2 + da);
-          flag = put('flagpole', p, toAny, { at, colours, variant: 0 });
-          if (flag) break;
-        }
-        if (flag) break;
-      }
-      flags.push(flag);
+    // Three tall flags in the village's colours with bunting strung between them. Houses crowd a square, so the flags
+    // are chosen with the strings: every spot round the village where a flag could stand (and the posts on the shop's
+    // roof), the pairs whose string no house or lane would cut, and of those the triangle (or else the chain of two)
+    // nearest the square.
+    const fInfo = KIND_INFO.flagpole;
+    interface Node {
+      p: Vec3;
+      frac: number;
+      post: Anchor | null;
     }
-    for (let k = 0; k < 3; k++) string(flags[k], flags[(k + 1) % 3], at);
+    const nodes: Node[] = [];
+    for (const frac of [0.28, 0.46, 0.64, 0.82, 1.0, 1.18]) {
+      for (let k = 0; k < 10; k++) {
+        const dir = ring(frac, start + Math.PI / 3 + (k / 10) * Math.PI * 2 + frac * 0.9);
+        // The ground under its middle only: `put` seats it properly once chosen.
+        if (clear(dir, fInfo.radius) && seat(dir, 0, fInfo.maxSlope) !== null) nodes.push({ p: scale(dir, R), frac, post: null });
+      }
+    }
+    if (shop) {
+      const sf = shop.forward;
+      const sr = normalize(cross(shop.up, sf));
+      for (const [x, z] of SHOP_BUNTING_POSTS) {
+        const pos = add(shop.pos, add(scale(sr, x), scale(sf, z)));
+        nodes.push({ p: pos, frac: 0.7, post: { pos, up: normalize(pos) } });
+      }
+    }
+    const nearSpots = world.spots.filter((spot) => arcMetres(spot.dir, v.dir, R) < v.radius * 1.4 + 40);
+    const n = nodes.length;
+    // Edges found as asked (-1: not looked at yet): the inner rings are searched first, and a triangle there ends it.
+    const edge = new Int8Array(n * n).fill(-1);
+    const span = new Float32Array(n * n);
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) span[i * n + j] = span[j * n + i] = length(sub(nodes[i].p, nodes[j].p));
+    }
+    const linked = (i: number, j: number): boolean => {
+      const k = i * n + j;
+      if (edge[k] < 0) {
+        const d = span[k];
+        const ok = !(nodes[i].post && nodes[j].post) && d >= 6 && d <= 14 && trackClear(nodes[i].p, nodes[j].p, nearSpots);
+        edge[k] = edge[j * n + i] = ok ? 1 : 0;
+      }
+      return edge[k] === 1;
+    };
+    // The best: most strings, then nearest the square (posts count as on its edge); flags at least 6 m apart.
+    let best: number[] = [];
+    for (const limit of [0.7, Infinity]) {
+      const inner = nodes.map((_, i) => i).filter((i) => nodes[i].frac <= limit);
+      const links = inner.map((i) => inner.filter((j) => j !== i && linked(i, j)));
+      let bestScore = -Infinity;
+      inner.forEach((b, bi) => {
+        for (const a of links[bi]) {
+          for (const c of links[bi]) {
+            if (c <= a || span[a * n + c] < 6) continue;
+            const posts = Number(!!nodes[a].post) + Number(!!nodes[b].post) + Number(!!nodes[c].post);
+            if (posts > 1) continue;
+            const closed = linked(a, c);
+            const score = (closed ? 30 : 20) - (nodes[a].frac + nodes[b].frac + nodes[c].frac);
+            if (score > bestScore) {
+              bestScore = score;
+              best = closed ? [a, b, c, a] : [a, b, c];
+            }
+          }
+        }
+      });
+      if (best.length === 4) break;
+    }
+    if (best.length) {
+      const anchor = new Map<number, Anchor | null>();
+      for (const i of best) {
+        if (anchor.has(i)) continue;
+        anchor.set(i, nodes[i].post ?? put('flagpole', nodes[i].p, toAny, { at, colours, variant: 0 }));
+      }
+      // The flag at a string's start: bunting items stand on a pole (a post on the shop is only ever the far end).
+      for (let k = 0; k + 1 < best.length; k++) {
+        const a = anchor.get(best[k]) ?? null;
+        const b = anchor.get(best[k + 1]) ?? null;
+        if (nodes[best[k]].post) string(b, a, at);
+        else string(a, b, at);
+      }
+    } else {
+      // Nowhere to string: three flags round the square anyway, the village's colours.
+      for (let k = 0; k < 3; k++) {
+        let placed = false;
+        for (const frac of [0.3, 0.5, 0.75, 1.0, 1.2]) {
+          for (const da of [0, 0.4, -0.4]) {
+            placed = !!put('flagpole', ring(frac, start + Math.PI / 3 + (k / 3) * Math.PI * 2 + da), toAny, { at, colours, variant: 0 });
+            if (placed) break;
+          }
+          if (placed) break;
+        }
+      }
+    }
 
     // A sign on the way out, pointing at the monument.
     if (monument) {
@@ -668,7 +765,7 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
     for (const a of [Math.PI / 2, -Math.PI / 2, Math.PI / 3, -Math.PI / 3, (2 * Math.PI) / 3, (-2 * Math.PI) / 3]) {
       const p = normalize(add(sp, scale(turnTangent(sp, toward, a), (SPAWN_CLEAR + 1.6) / R)));
       const f = tangentToward(p, nearest.dir) ?? toward;
-      if (put('arrowSign', p, f, { at: `spawn ${i}`, variant: 0, colours: [PAINT.yellow, PAINT.ink] })) break;
+      if (put('arrowSign', p, f, { at: `spawn ${i}`, variant: 0, colours: [PAINT.cyan, PAINT.ink] })) break;
     }
   });
 

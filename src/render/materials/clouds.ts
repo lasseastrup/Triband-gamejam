@@ -83,7 +83,8 @@ void main() {
   float diff = mix(0.55, 0.25, thickness) * wrap + max(dot(N, L), 0.0) * mix(0.45, 0.75, thickness);
   float thick = mix(1.0, 0.78, smoothstep(0.6, 1.0, d));
   vec3 ambient = uAmbient * (0.15 + 0.85 * smoothstep(-0.3, 0.5, sunDot));
-  vec3 col = uCloudColor * 0.82 * (sunLight * diff * thick + ambient * 0.6);
+  // By night the full moon lights them dimly from above.
+  vec3 col = uCloudColor * 0.82 * (sunLight * diff * thick + ambient * 0.6 + moonLight(N, up) * 0.6 * thick);
 
   // Bright edges when the clouds are backlit by the sun.
   vec3 V = normalize(cameraPosition - vWorldPos);
