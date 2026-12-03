@@ -1,0 +1,60 @@
+# The vendored skateboard
+
+The web port of the skateboard from Triband's *Featherless* (a function-by-function port of its Unity skateboard onto
+a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in later.
+
+- **Upstream:** Triband's `flamingo-jobs-web`, commit `fa6d1a264bfe38ab746e798a434553bb95a1ff53` (`fa6d1a2`).
+- **Rule:** byte-identical to upstream (tabs, LF, upstream's style) except where a change is unavoidable to build and
+  run here. Every changed line carries a `// PLANET:` comment saying why and is listed below. Do not reformat, rename
+  or tidy anything: someone may be preparing patches against the pristine files.
+- **Engine imports** (`@engine/...`) resolve to `src/engine/`, see [src/engine/UPSTREAM.md](../engine/UPSTREAM.md).
+
+## Files
+
+| File | Upstream path | Local changes |
+|---|---|---|
+| `audio.js` | `skateshop/src/skate/audio.js` | none |
+| `board.js` | `skateshop/src/skate/board.js` | none |
+| `camera.js` | `skateshop/src/skate/camera.js` | none |
+| `chassis.js` | `skateshop/src/skate/chassis.js` | none |
+| `drive.js` | `skateshop/src/skate/drive.js` | none |
+| `flips.js` | `skateshop/src/skate/flips.js` | none |
+| `grind.js` | `skateshop/src/skate/grind.js` | none |
+| `look.js` | `skateshop/src/skate/look.js` | none |
+| `ollie.js` | `skateshop/src/skate/ollie.js` | none |
+| `park.js` | `skateshop/src/skate/park.js` | none |
+| `pump.js` | `skateshop/src/skate/pump.js` | none |
+| `rail.js` | `skateshop/src/skate/rail.js` | none |
+| `rider.js` | `skateshop/src/skate/rider.js` | none |
+| `riding.js` | `skateshop/src/skate/riding.js` | none (not used: see below) |
+| `stickers.js` | `skateshop/src/skate/stickers.js` | none |
+| `tuning.js` | `skateshop/src/skate/tuning.js` | none |
+| `tricks.js` | `skatepark/src/tricks.js` | 2 import paths |
+| `mirror.js` | `skatepark/src/together/mirror.js` | 3 import paths |
+
+## Local changes
+
+1. `tricks.js`, lines 7 and 8: `GRIND_NAMES` and `TRICKS` are imported from `./grind.js` and `./tuning.js` instead of
+   `../../skateshop/src/skate/...`, because the file now sits next to the board instead of in the skatepark app.
+2. `mirror.js`, lines 13 to 15: `makeState`, `FLIPS` and `TRICKS` are imported from `./board.js`, `./flips.js` and
+   `./tuning.js` instead of `../../../skateshop/src/skate/...`, for the same reason.
+
+That is all. Everything else the game needs is done from outside the vendored files:
+
+- **Always mounted.** Nobody gets off the board in this game, so the walking player, the Ride pin, the hop on and the
+  leave button are not used. `src/rider/SkaterRig.ts` sets what upstream's `Skateboard.mount()` ends in
+  (`board.riding = true`, `board.input.hasDriver = true`, the rider's body collider on) and fills `board.input` each
+  tick itself, as upstream's `SkateMode.step` does (`src/game/input/Input.ts`, `toBoardInput`). `riding.js` (which
+  wires the walking player, the pin and the leave button) is vendored unchanged for completeness but nothing imports it.
+- **No rider model yet.** Upstream's `Rider` (rider.js) is more than looks: its animator state machine decides when the
+  skater pushes (the push clips' foot-down frame calls `board.pump.handlePump()`), poses the board model (deck roll,
+  flip turns) and emits the `push` events. Until the bear rides, `src/rider/headlessAvatar.ts` gives the unchanged
+  `Rider` an avatar with no mesh: the five bones it looks for and empty clips carrying the upstream clips' lengths.
+- **The camera.** `SkateCamera` is given a camera of the rig's own (a stand-in for the engine's `DioramaCamera`) and
+  starts fully blended in (`w = 1`); the rig copies its pose out instead of letting it drive the scene camera.
+
+## Updating from upstream
+
+Copy the upstream files over these, re-apply the changes above (each is marked `// PLANET:`), run `npm run smoke`, and
+ride the yard (`/dev/yard.html`). Upstream's own app code (main.js, yard.js) is not vendored; `dev/yard.ts` and
+`dev/yardScene.ts` are their TypeScript counterparts here.

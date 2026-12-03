@@ -15,11 +15,16 @@ Needs Node 22 or newer.
 
 ```bash
 npm install
-npm run dev        # http://localhost:5173
+npm run dev        # the game at http://localhost:5173 (?seed=<n> fixes the world, ?quality=low|medium|high)
+                   # the skateboard on flat ground at http://localhost:5173/dev/yard.html
 npm run typecheck
 npm test
-npm run build
+npm run build      # into dist/, which runs from any folder (GitHub Pages)
+npm run smoke      # opens the pages in Chrome (or Edge) and checks they run; --dist checks the build, --headed shows it
 ```
+
+In the yard: WASD or the arrows push and steer, hold Space to crouch and let go to ollie, draw on the stick just before
+letting go for a flip. A gamepad (left stick, A) and touch (a stick on the left half, a button on the right) work too.
 
 ## Built from
 
