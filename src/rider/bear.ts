@@ -187,8 +187,10 @@ export class BearAvatar implements RiderAvatar {
     this.root.removeFromParent();
     this.mixer.stopAllAction();
     this.mixer.uncacheRoot(this.model);
-    // The geometry is shared with the source and every other bear; the material is this bear's own.
+    // The geometry is shared with the source and every other bear; the material is this bear's own, and so is its
+    // skeleton (cloned): its bone texture, uploaded on the first draw, would otherwise stay on the GPU, one per bear.
     this.material.dispose();
+    this.model.traverse((o) => (o as THREE.SkinnedMesh).isSkinnedMesh && (o as THREE.SkinnedMesh).skeleton.dispose());
   }
 }
 

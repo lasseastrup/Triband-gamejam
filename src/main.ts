@@ -5,7 +5,7 @@ import { detectDefaultQuality, type QualityLevel } from './render/quality';
 import { Hud } from './hud';
 import { Game, terraformFrom } from './game/Game';
 import { GameInput } from './game/input/Input';
-import type { ScriptStep } from './game/TestDrive';
+import type { FollowLine, ScriptStep } from './game/TestDrive';
 import { collectErrors, scriptedInput } from './game/testing';
 import { worldSpec } from './shared/world';
 import { PHYSICS_DT } from './world/PlanetWorld';
@@ -87,6 +87,13 @@ window.__game = {
     room: () => game.loopbackRoom(),
     /** Steer toward a unit direction on the planet (null: hands off), pushing unless `push` is false. */
     drive: (dir: Vec3 | null, push = true) => game.steer.steer(game.match?.view?.skater ?? null, dir, push),
+    /** Ride a line of unit directions (null: hands off): { line, closed?, ahead?, speed? } (the planet's radius is filled in). */
+    follow: (o: Omit<FollowLine, 'radius'> | null) => {
+      const view = game.match?.view;
+      game.steer.follow(view?.skater ?? null, o && view ? { ...o, radius: view.skater.world.world.radius } : null);
+    },
+    /** The line follower's metres along its line and metres off it now (null when not following). */
+    followed: () => game.steer.followed,
     /** Runs a script of input steps timed in game ticks: [{ at, hold: [action, s] | stick: [x, y, s] | tap }]. */
     script: (steps: ScriptStep[]) => game.steer.run(steps),
     scriptBusy: () => game.steer.busy,

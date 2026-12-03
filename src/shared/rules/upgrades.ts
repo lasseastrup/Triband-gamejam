@@ -5,7 +5,10 @@
  */
 import type { Rng } from '../../core/rng';
 import { COMBO } from './combo';
-import { STARTING_TRICKS } from './tricks';
+import { GRIND_PAID_SECONDS, GRIND_POINTS_PER_SECOND, STARTING_TRICKS } from './tricks';
+
+/** What a grind card says of the pay a second (a grind on a closed rail never ends: it is paid for so long). */
+const GRIND_PAY = `: ${GRIND_POINTS_PER_SECOND} points a second on the rail, for its first ${GRIND_PAID_SECONDS} s`;
 
 export type UpgradeFamily = 'trick' | 'board' | 'accessory' | 'stat' | 'wild';
 
@@ -106,12 +109,12 @@ export const CARDS: readonly UpgradeCard[] = [
   trick('t-hardflip', 'Hardflip', ['hardflip'], 'Unlocks the hardflip (↑←↓).'),
   trick('t-inward', 'Inward Heelflip', ['inwardHeel'], 'Unlocks the inward heelflip (↑→↓).'),
   trick('t-impossible', 'Impossible', ['impossible'], 'Unlocks the impossible (↑↓).'),
-  trick('t-50', '5-0', ['5-0'], 'Unlocks the 5-0 grind.'),
-  trick('t-nosegrind', 'Nosegrind', ['Nosegrind'], 'Unlocks the nosegrind.'),
-  trick('t-crooked', 'Crooked Grind', ['Crooked'], 'Unlocks the crooked grind.'),
-  trick('t-smith', 'Smith Grind', ['Smith'], 'Unlocks the smith grind.'),
-  trick('t-noseslide', 'Noseslide', ['Noseslide'], 'Unlocks the noseslide.'),
-  trick('t-tailslide', 'Tailslide', ['Tailslide'], 'Unlocks the tailslide.'),
+  trick('t-50', '5-0', ['5-0'], `Unlocks the 5-0 grind${GRIND_PAY}.`),
+  trick('t-nosegrind', 'Nosegrind', ['Nosegrind'], `Unlocks the nosegrind${GRIND_PAY}.`),
+  trick('t-crooked', 'Crooked Grind', ['Crooked'], `Unlocks the crooked grind${GRIND_PAY}.`),
+  trick('t-smith', 'Smith Grind', ['Smith'], `Unlocks the smith grind${GRIND_PAY}.`),
+  trick('t-noseslide', 'Noseslide', ['Noseslide'], `Unlocks the noseslide${GRIND_PAY}.`),
+  trick('t-tailslide', 'Tailslide', ['Tailslide'], `Unlocks the tailslide${GRIND_PAY}.`),
   // Boards: one at a time.
   {
     id: 'b-cruiser', name: 'Cruiser', family: 'board', maxLevel: 3, weight: 0.7,

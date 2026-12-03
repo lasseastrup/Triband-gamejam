@@ -1,7 +1,9 @@
 import RAPIER from '@dimforge/rapier3d-compat';
+import { liveLandformResources } from '../world/PlanetWorld';
 import * as THREE from 'three';
 import { packBoard } from '../skate/mirror.js';
 import type { App } from '../app/App';
+import { Buildings } from '../buildings/Buildings';
 import { Dressing } from '../dressing';
 import { GameplayLayer, type Sfx } from '../gameplay';
 import type { Hud } from '../hud';
@@ -21,6 +23,7 @@ import { OVER_HEAD_BONE, Remotes } from './Remotes';
 import { applyBoardStats, RocketTail, type RocketBoard } from './skater/boardStats';
 import { ComboTracker, type TrackerBoard, type TrackerEvent } from './skater/ComboTracker';
 import { cancelOllieCharge, GatedInput, type ChargingBoard } from './skater/GatedInput';
+import { StreetCamera } from './StreetCamera';
 import { TitleOrbit } from './TitleOrbit';
 import { WorldLabels } from './WorldLabels';
 
@@ -64,25 +67,32 @@ export interface MatchOptions {
 }
 
 /**
- * One world's objects: the physics, the set dressing (masts, flags, shops, the monument...: drawn and solid) and the
- * local skater on it. A new round is a new one; the old is disposed.
+ * One world's objects: the physics, the set dressing (masts, flags, shops, the monument...: drawn and solid), the
+ * city's buildings on the world's lots (drawn and solid) and the local skater on it. A new round is a new one; the old is disposed.
  */
 class RoundView {
-  /** Milliseconds its parts took: the planet's physics and spots (PlanetWorld), the dressing, the skater. */
-  readonly ms = { planet: 0, dressing: 0, skater: 0 };
+  /** Milliseconds its parts took: the planet's physics and spots (PlanetWorld), the dressing, the buildings, the skater. */
+  readonly ms = { planet: 0, dressing: 0, buildings: 0, skater: 0 };
 
   private constructor(
     readonly world: GameWorld,
     readonly pw: PlanetWorld,
     readonly dressing: Dressing,
+    readonly buildings: Buildings,
     readonly skater: LocalSkater,
-  ) {}
+  ) {
+    this.street = new StreetCamera(world, buildings);
+  }
+
+  /** The chase camera among the buildings (it pulls in before a wall). */
+  readonly street: StreetCamera;
 
   static async create(app: App, world: GameWorld, assets: GameAssets, input: GatedInput, helmet: string): Promise<RoundView> {
     let t0 = performance.now();
     const pw = new PlanetWorld(RAPIER, world, assets.templates);
     const planet = performance.now() - t0;
     let dressing: Dressing | null = null;
+    let buildings: Buildings | null = null;
     try {
       t0 = performance.now();
       // In planet metres under the world's visuals, like the spots' pieces; its masts, shops, monument and bleachers
@@ -92,11 +102,19 @@ class RoundView {
       dressing.addColliders(RAPIER, pw.physics, pw.planetBody, pw.park);
       const dressingMs = performance.now() - t0;
       t0 = performance.now();
+      // The city's buildings, one per lot (none on a classic world): one mesh in the planet's light, a trimesh each on
+      // the planet's body, so a wall is as solid as the ground. Baked ahead by Buildings.prewarm in enterWorld.
+      buildings = new Buildings({ world, quality: app.quality.level, light: app.planet.uniforms });
+      pw.visuals.add(buildings.group);
+      buildings.addColliders(RAPIER, pw.physics, pw.planetBody, pw.park);
+      const buildingsMs = performance.now() - t0;
+      t0 = performance.now();
       const skater = await LocalSkater.create({ app, world: pw, input, helmet });
-      const view = new RoundView(world, pw, dressing, skater);
-      Object.assign(view.ms, { planet, dressing: dressingMs, skater: performance.now() - t0 });
+      const view = new RoundView(world, pw, dressing, buildings, skater);
+      Object.assign(view.ms, { planet, dressing: dressingMs, buildings: buildingsMs, skater: performance.now() - t0 });
       return view;
     } catch (err) {
+      buildings?.dispose();
       dressing?.dispose();
       pw.dispose();
       throw err;
@@ -106,10 +124,12 @@ class RoundView {
   /** Per frame: the dressing's flags and lamps follow the clock and the sun; its point lights go to the lamps nearest `near` (PM). */
   render(app: App, time: number, near: Vec3): void {
     this.dressing.update(time, app.planet.uniforms.uSunDir.value, near);
+    this.buildings.update(time, app.planet.uniforms.uSunDir.value, near);
   }
 
   dispose(): void {
     this.skater.dispose();
+    this.buildings.dispose();
     this.dressing.dispose();
     this.pw.dispose();
   }
@@ -144,13 +164,23 @@ export class Match {
   spawned = false;
   alive = false;
   stats: Stats = computeStats({});
-  /** Seconds the last world took to build (ms): the shared world, then the physics and the skater. */
   /** The last world change: the world (built here or taken from the solo room's), then the view (`RoundView.ms`). */
-  readonly buildMs = { world: 0, physics: 0, planet: 0, dressing: 0, skater: 0, ahead: 0 };
+  /** The world the App shows for this match (from its first showWorld on): the title's city is hidden from then. */
+  shownWorld: GameWorld | null = null;
+  readonly buildMs = { world: 0, physics: 0, planet: 0, bake: 0, bakeLongest: 0, dressing: 0, buildings: 0, skater: 0, ahead: 0 };
   /** Online: the next round's world, built during the results (`buildAhead`), and which one it is. */
   private ahead: GameWorld | null = null;
   private aheadKey = '';
   /** Counters for tests and the report. */
+  /** The bails by reason ('slam': a wall met too fast, 'catch', 'water', 'fell', 'flew'). */
+  readonly bailsBy: Record<string, number> = {};
+  /**
+   * For tests: what the renderer and the scene hold at each change of world with no round's view alive (the old one
+   * dropped, the new one not yet built, the old world's terrain still shown). What a disposed round leaves behind
+   * shows here as growth from one change to the next; counts taken inside a round do not compare (planets differ, the
+   * city's tiles stream in).
+   */
+  readonly between: Array<{ geometries: number; textures: number; programs: number; sceneObjects: number; landforms: number }> = [];
   readonly counts = { worlds: 0, banks: 0, bankedPoints: 0, bails: 0, waterBails: 0, deaths: 0, spawns: 0, wavesNear: 0, hurtByPlayers: 0, roomPaid: 0, wavesMine: 0, hitsDealt: 0, kills: 0, orbs: 0, orbPoints: 0, offers: 0, picks: 0, welcomes: 0, mismatches: 0 };
   /** Room time of the first offer of the round (null before), and the round's start. */
   firstOfferAt: number | null = null;
@@ -373,6 +403,10 @@ export class Match {
       return;
     }
     this.worldKey = key;
+    // No more reports from the old world: the room has already placed this player on the new one, and a report from the
+    // old board (sent while this builds, frames of it now the buildings bake in slices) would be refused at best and,
+    // after a while, taken for a ride there. The new board reports once it is placed (applySpawn).
+    this.spawned = false;
     const token = ++this.buildToken;
     this.building = true;
     this.host.setStatus('Forming a tiny planet…');
@@ -396,11 +430,26 @@ export class Match {
         return;
       }
       // The dressing's models and this world's layout, while the round loads (the Dressing in RoundView is then quick).
-      Dressing.prewarm(world);
+      Dressing.prewarm(world, undefined, this.host.app.quality.level);
       this.buildMs.world = performance.now() - t0;
+      // The buildings' designs, mesh and colliders, baked now (in slices of about 12 ms, the loading line drawn between)
+      // so RoundView only makes the GPU objects.
+      const bake = await Buildings.prewarmAsync(world, this.host.app.quality.level, { sliceMs: 12 });
+      if (token !== this.buildToken || this.disposed) return;
+      this.buildMs.bake = bake.ms;
+      this.buildMs.bakeLongest = bake.longest;
       this.dropView();
       const app = this.host.app;
-      app.showWorld(world.spec.params, world.terrain, world.props);
+      {
+        const info = app.renderer.info;
+        let sceneObjects = 0;
+        app.scene.traverse(() => sceneObjects++);
+        // Landform geometries and materials still alive (the title city's, which stays for the title, and nothing of a round).
+        this.between.push({ geometries: info.memory.geometries, textures: info.memory.textures, programs: info.programs?.length ?? 0, sceneObjects, landforms: liveLandformResources() });
+      }
+      // Only the open terrain: under the city's streets and lots the poured ground and the buildings stand instead.
+      app.showWorld(world.spec.params, world.terrain, world.props, world.openTerrainIndices());
+      this.shownWorld = world;
       t0 = performance.now();
       const view = await RoundView.create(app, world, this.host.assets, this.gated, colourOf(this.session.you ?? ''));
       this.buildMs.physics = performance.now() - t0;
@@ -522,6 +571,7 @@ export class Match {
     this.rocket.cancel();
     if (reason === 'death') return;
     this.counts.bails++;
+    this.bailsBy[reason] = (this.bailsBy[reason] ?? 0) + 1;
     // A water bail (and flying off the planet) puts the board somewhere else: the room lets that position through.
     this.session.bail(reason === 'water' || reason === 'flew');
     this.host.hud.comboBailed();
@@ -558,6 +608,9 @@ export class Match {
       }
       view.skater.render(this.acc / TICK, step);
       this.localPM(view, _pm);
+      // Never inside a wall, never a wall between it and you.
+      view.buildings.group.updateWorldMatrix(true, false);
+      view.street.apply(this.host.app.camera, view.buildings.group.matrixWorld, _pm, step);
       _near[0] = _pm.x;
       _near[1] = _pm.y;
       _near[2] = _pm.z;

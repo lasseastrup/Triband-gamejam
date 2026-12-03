@@ -56,7 +56,8 @@ src/
                                 (a pure layout from the world, a few merged meshes, colliders for what is solid)
   buildings/                    what stands on a world's lots: a design per lot, one merged mesh, a collider each
   game/                         composition root: Game (title, pause, assets), Match (one session: rounds, the frame),
-                                Remotes (other skaters), WorldLabels, input, TestDrive (autopilot for tests)
+                                Remotes (other skaters), WorldLabels, input, TestDrive (autopilot for tests),
+                                StreetCamera (keeps the camera out of buildings), TitleCity (the title's planet)
     skater/                     the rules on the local board: the running combo, bails, upgrade effects
   gameplay/                     drawing the shared state: enemies, orbs, shockwaves, fires, blobs, stand-ins (its
                                 README.md); Sfx.ts is the game's sounds, Juice.ts the dust and sparks of every board
@@ -183,6 +184,12 @@ and the room build the same one, because a rail has to be in the same place on e
   tile a tick, nearest first (`CITY_BUILD`). That is a count and never a clock: what is solid must not depend on
   how busy the machine is. `liveLandformResources()` counts what is built and not yet disposed, and is 0 once the
   last `PlanetWorld` is disposed.
+- **The city in a round and on the title** (`game/Match.ts`, `game/TitleCity.ts`, `game/StreetCamera.ts`): a round
+  bakes its buildings and dressing behind the loading screen (`Buildings.prewarmAsync` in slices of 12 ms,
+  `Dressing.prewarm`), so the frame that shows the planet only makes GPU objects. The title shows its planet's
+  city without physics that matters: its ground tiles come in on a clock budget of a few milliseconds a frame,
+  nearest the camera first. In a street the camera is pulled in short of the first building between it and the
+  rider (`world.lotAt` and the buildings' heights), at once, and eased back out.
 - **Lots** (`shared/world/lots.ts`) are the plots buildings stand on: level rectangles designed flat and bent onto
   the planet by `lotPoint`, so floors are shells of one radius and walls stand along radii. A poured world's lots
   are the plan's (`world.lots`; `world.lotAt(dir, margin)` finds the one under a direction), and `src/buildings`
@@ -290,6 +297,17 @@ Our own, small, and the same code online and offline.
 - **The room decides everything shared.** A client reports what it did (a banked combo, a bail, a level-up choice);
   the room checks it is plausible, applies it and tells everyone. A client never tells the room what happened to
   somebody else.
+- **A place is taken or refused, and the allowance grows from the last place taken.** A position report may be
+  `MAX_TRAVEL` times the seconds since the last report the room took, plus a slack, from that place; further off it
+  is refused and the player is sent a resync. Counting from the last report taken, not the last one received, is
+  what lets a hitch (a phone, the network, a starved room thread) pass: the reports after it are taken at once.
+- **Enemies walk the streets** (`shared/room/walkField.ts`). The room's one rule for ground is `world.walkable`;
+  an enemy may stand where that holds and no lot is within its radius. From it the room builds a `WalkGrid` per
+  world and walker size (cells of about 1.5 m on a cube-sphere), in slices counted in cells so no tick pays for a
+  whole grid and every machine builds the same one, and a `WalkField`: the path distance from every cell to the
+  nearest player, rebuilt when a player has moved 3 m and at most four times a second. Enemies step down the
+  field, so they come round a row of buildings by the streets. Knock-backs land only where an enemy may stand,
+  spawns only where the field reaches a player, and a spitter's shot ends at the first building in its way.
 - **Messages are JSON** with compact arrays for the hot ones, all typed in `shared/protocol.ts`. The protocol has a
   version number; a mismatch is refused at `hello`.
 - Late joiners get the whole state in `welcome`. Anything they must see is state, not a one-off event.

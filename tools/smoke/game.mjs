@@ -7,7 +7,10 @@
 //   to the title.
 // poured (?terraform=1): the round on the poured planet: the room's planet built here, the spawn on the Loop facing
 //   along it, enemies down into a bowl, a death there and the respawn on the Loop, a lap of the Loop by the autopilot
-//   with enemies never in the sea, a fight on a plaza with orbs on dry ground and one taken, night on the Loop.
+//   with enemies never in the sea, a fight on the city's big plaza (world.openGround) with orbs on dry ground and one taken, night on the Loop.
+// city (?terraform=1, ?calm): the title's planet shows its city; the round's as many buildings as lots, a street between
+//   fronts ridden with no slam, a wall met at speed is a slam and never ridden into; a grind is paid its first 8 s and a
+//   40 s one banks.
 // sea (?calm: no enemies): riding into the sea puts you back on the shore, alive.
 // phone (844 x 390, touch): Play by a tap, the touch controls show, the Action button ollies, a card picked by a tap,
 //   the Action button hides while paused, the pause screen's sound button mutes and unmutes.
@@ -15,8 +18,18 @@
 // rounds: four short rounds (?roundSeconds=20): the next world is built each time, and what the renderer and the scene
 //   hold does not pile up.
 //
+// GAME_TERRAFORM=1 runs every part on a poured planet (as with TERRAFORM on).
 // Every context fails on console errors. Screenshots: tmp/smoke/game-*.png.
-import { checks, open, pixelStats, shoot, state, waitFor } from './lib.mjs';
+import { checks, open as openPage, pixelStats, shoot, state, waitFor } from './lib.mjs';
+
+/**
+ * GAME_TERRAFORM=1 (or 0) puts `terraform=` on every page that does not set it: the whole file on poured (city)
+ * planets, as it will run once TERRAFORM is on.
+ */
+const open = (browser, url, ...rest) => {
+  const tf = process.env.GAME_TERRAFORM;
+  return openPage(browser, tf && !/[?&]terraform=/.test(url) ? url.replace('?', `?terraform=${tf}&`) : url, ...rest);
+};
 
 const KICKFLIP = (t) => [
   { at: t, hold: ['action', 0.6] },
@@ -90,17 +103,35 @@ const stop = (page) => page.evaluate(() => {
   return D.place(D.dir(), D.heading(), 0);
 });
 
-/** Stopped where the board is, facing away from the nearest sea (a push or a flip then rides inland, not into it). */
+/**
+ * Stopped where the board is, facing the way with the most open ground ahead (dry, and no building within 1.5 m), up
+ * to 20 m: a push or a flip then rides inland and down a street, not into the sea or a wall.
+ */
 const faceInland = (page) => page.evaluate(() => {
   const D = window.__game.debug;
+  const w = D.skater().world.world;
+  const R = w.radius;
   const here = D.dir();
-  const sea = D.seaNear(0.2);
-  if (!sea) return D.place(here, D.heading(), 0);
-  const away = here.map((x, i) => x - sea[i]);
-  const k = away.reduce((a, x, i) => a + x * here[i], 0);
-  const t = away.map((x, i) => x - k * here[i]);
-  const l = Math.hypot(...t);
-  return D.place(here, l > 1e-9 ? t.map((x) => x / l) : D.heading(), 0);
+  const h0 = D.heading();
+  const side = [here[1] * h0[2] - here[2] * h0[1], here[2] * h0[0] - here[0] * h0[2], here[0] * h0[1] - here[1] * h0[0]];
+  let best = h0;
+  let bestRun = -1;
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    const t = h0.map((x, k) => x * Math.cos(a) + side[k] * Math.sin(a));
+    let run = 0;
+    for (let m = 1; m <= 20; m++) {
+      const b = m / R;
+      const d = here.map((x, k) => x * Math.cos(b) + t[k] * Math.sin(b));
+      if (!w.isLand(d) || w.lotAt(d, 1.5)) break;
+      run = m;
+    }
+    if (run > bestRun) {
+      bestRun = run;
+      best = t;
+    }
+  }
+  return D.place(here, best, 0);
 });
 
 /** Drives toward enemies and banks double kickflips next to them until `done(state)`; the last state. */
@@ -196,10 +227,15 @@ async function bankUntilOffer(page, seconds) {
 export default {
   name: 'game',
   async run({ browser, base }) {
-    // GAME_PARTS=desktop,poured,sea,phone,load,rounds runs only those (while working on one).
-    const parts = process.env.GAME_PARTS?.split(',') ?? ['desktop', 'poured', 'sea', 'phone', 'load', 'rounds'];
+    // GAME_PARTS=desktop,poured,city,cityfight,sea,phone,load,rounds runs only those (while working on one).
+    const parts = process.env.GAME_PARTS?.split(',') ?? ['desktop', 'poured', 'city', 'cityfight', 'sea', 'phone', 'load', 'rounds'];
     if (parts.includes('desktop')) await desktop(browser, base);
-    if (parts.includes('poured')) await poured(browser, base);
+    // GAME_POURED_SEEDS=1234,52,22: the poured round on each of these page seeds (default 1234).
+    if (parts.includes('poured')) for (const seed of (process.env.GAME_POURED_SEEDS ?? '1234').split(',').map(Number)) await poured(browser, base, seed);
+    if (parts.includes('city')) await city(browser, base);
+    if (parts.includes('cityfight')) await cityFight(browser, base);
+    // Not in the default run (a measurement): GAME_PARTS=start GAME_START_SEEDS=1234,3 for the round start's frames.
+    if (parts.includes('start')) for (const seed of (process.env.GAME_START_SEEDS ?? '1234').split(',').map(Number)) await roundStart(browser, base, seed);
     if (parts.includes('sea')) await sea(browser, base);
     if (parts.includes('phone')) await phone(browser, base);
     if (parts.includes('load')) await load(browser, base);
@@ -414,16 +450,29 @@ const loopTools = (page) => page.evaluate(() => {
 });
 
 /**
- * Stands on the plaza (`window.__pour.plaza`) and lets the enemies come: one within 8 m, a double kickflip from a
- * standstill on the plaza's centre, the link window run out (the bank, the wave). Until `done(state)`; the last state.
+ * Stands on the open ground (`window.__pour.plaza`) and lets the enemies come: one within 8 m, a double kickflip from a
+ * standstill on its centre, the link window run out (the bank, the wave). Until `done(state)`; the last state.
  */
 async function plazaFight(page, done, seconds) {
   const end = gameNow(page) + seconds * 1000;
   let s = await state(page);
+  const how = { attacks: 0, nearest: Infinity, dead: 0, enemies: 0 };
   while (gameNow(page) < end && !done(s)) {
     if (s.offer) await page.keyboard.press('Digit2');
-    const near = s.alive && !s.stunned && !s.combo && (await debug(page, () => window.__game.debug.enemies().some((e) => e.metres < 8)));
+    if (!s.alive) how.dead++;
+    const e = await debug(page, () => {
+      const D = window.__game.debug;
+      const en = D.enemies();
+      // Back on the open ground after a respawn (the round puts the board on a spawn point).
+      const d = D.dir();
+      if (window.__game.state().alive && d && window.__pour.dot(d, window.__pour.plaza) < Math.cos(12 / window.__pour.w.radius)) D.place(window.__pour.plaza, null, 0);
+      return { n: en.length, nearest: Math.min(Infinity, ...en.map((x) => x.metres)) };
+    });
+    how.enemies = Math.max(how.enemies, e.n);
+    how.nearest = Math.min(how.nearest, e.nearest);
+    const near = s.alive && !s.stunned && !s.combo && e.nearest < 8;
     if (near) {
+      how.attacks++;
       await debug(page, () => {
         const D = window.__game.debug;
         D.drive(null);
@@ -435,6 +484,7 @@ async function plazaFight(page, done, seconds) {
     } else await tick(page, 250);
     s = await state(page);
   }
+  s.fight = how;
   return s;
 }
 
@@ -442,13 +492,13 @@ async function plazaFight(page, done, seconds) {
  * The poured planet (?terraform=1, the in-page room, on the fixed clock): the round says it is poured and this page
  * built the room's planet; the spawn is on the Loop facing along it; the first enemies come down into a bowl, and
  * standing there you die and respawn on the Loop facing along it; from there the autopilot rides a lap of the Loop
- * (enemies never in the sea); a fight on a plaza drops orbs on dry ground, and one is taken; night on the Loop. (A round is five minutes:
+ * (enemies never in the sea); a fight on the city's big plaza drops orbs on dry ground, and one is taken; night on the Loop. (A round is five minutes:
  * the lap, the fight and the bowl fit in it.)
  */
-async function poured(browser, base) {
-  const label = 'game-poured';
+async function poured(browser, base, seed = 1234) {
+  const label = seed === 1234 ? 'game-poured' : `game-poured-${seed}`;
   const c = checks(label);
-  const { context, page, problems } = await open(browser, `${base}?seed=1234&solo&terraform=1&quality=medium&autoplay&name=Pour`, label, DESKTOP);
+  const { context, page, problems } = await open(browser, `${base}?seed=${seed}&solo&terraform=1&quality=medium&autoplay&name=Pour`, label, DESKTOP);
   try {
     let s = await waitPlaying(page, 90000);
     if (!s) return c.fail(`never played (${JSON.stringify(await state(page)).slice(0, 400)})`);
@@ -529,27 +579,33 @@ async function poured(browser, base) {
       const spawns = s.counts.spawns;
       s = await until(page, (x) => x.alive && x.spawned && x.counts.spawns > spawns, 15000, 100);
       const again = s && (await page.evaluate(() => window.__pour.onLoop()));
-      if (again && again.poured && again.fromSpawn < 0.5 && again.along > 0.99) c.pass(`died in the bowl and respawned on the Loop, facing along it (cos ${again.along.toFixed(4)})`);
+      if (again && again.poured && again.fromSpawn < 0.5 && again.along > 0.99) c.pass(`died in the bowl and respawned on a spawn point (on a carriageway), facing along it (cos ${again.along.toFixed(4)})`);
       else c.fail(`the respawn: ${JSON.stringify(again)} (${JSON.stringify(s?.counts ?? null)})`);
     }
 
-    // A lap: the autopilot steers at the knot 14 m ahead of the nearest; nothing else touches the board.
+    // A lap: the line follower (`debug.follow`: every frame the nearest knot, a point 5 m on along the line, pushing up
+    // to 6 m/s) rides the Loop's centre line the way the board faces; nothing else touches the board. After a death it
+    // takes up the line again from the respawn (by then it may be on another street: the off-line metres say so).
     const lap = await page.evaluate(() => {
       const P = window.__pour;
       const D = window.__game.debug;
       const n0 = P.nearest(D.dir());
       const a = P.knot(n0.i);
       const b = P.knot(n0.i + 1);
-      P.sign = P.dot([b[0] - a[0], b[1] - a[1], b[2] - a[2]], D.heading()) >= 0 ? 1 : -1;
-      P.step = P.L.length / P.L.n;
-      P.ahead = Math.max(1, Math.round(14 / P.step));
-      P.last = n0.i;
-      P.travelled = 0;
-      P.off = 0;
+      const sign = P.dot([b[0] - a[0], b[1] - a[1], b[2] - a[2]], D.heading()) >= 0 ? 1 : -1;
+      // Spawn points are on any carriageway, not only the Loop's: the lap starts on the Loop's nearest knot, facing along it.
+      const c = P.knot(n0.i + sign);
+      const k = P.dot(c, a);
+      D.place(a, [c[0] - a[0] * k, c[1] - a[1] * k, c[2] - a[2] * k], 0);
+      P.line = [];
+      for (let k = 0; k < P.L.n; k++) P.line.push(P.knot(n0.i + sign * k));
+      P.base = 0;
+      P.following = false;
       return { length: P.L.length };
     });
     const before = await state(page);
     let worstOff = 0;
+    let firstOff = null;
     let wet = 0;
     let enemiesSeen = 0;
     let offConcrete = 0;
@@ -560,17 +616,19 @@ async function poured(browser, base) {
         const P = window.__pour;
         const D = window.__game.debug;
         const G = window.__game;
-        if (D.skater() && G.state().alive) {
-          const n = P.nearest(D.dir());
-          let di = (n.i - P.last) * P.sign;
-          if (di > P.L.n / 2) di -= P.L.n;
-          if (di < -P.L.n / 2) di += P.L.n;
-          P.travelled += di * P.step;
-          P.last = n.i;
-          P.off = n.metres;
-          D.drive(P.knot(n.i + P.sign * P.ahead), true);
+        const alive = !!D.skater() && G.state().alive;
+        if (alive && !P.following) {
+          D.follow({ line: P.line, closed: true, ahead: 5, speed: 6 });
+          P.following = true;
+        } else if (!alive && P.following) {
+          P.base += D.followed()?.metres ?? 0;
+          D.follow(null);
+          P.following = false;
         }
         G.advance(0.25);
+        const fl = P.following ? D.followed() : null;
+        P.travelled = P.base + (fl?.metres ?? 0);
+        P.off = fl?.off ?? 0;
         const w = P.w;
         const en = D.enemies();
         return {
@@ -579,6 +637,7 @@ async function poured(browser, base) {
           poured: w.nearPoured(D.dir(), 0),
           enemies: en.length,
           // (The wire rounds directions to 4 decimals: a walker on the waterline may read a few millimetres under.)
+          speed: +(D.skater()?.speed ?? 0).toFixed(1),
           wet: en.filter((e) => w.groundRadius(e.dir) < w.waterRadius - 0.05).length,
         };
       });
@@ -586,37 +645,52 @@ async function poured(browser, base) {
       samples++;
       travelled = r.travelled;
       worstOff = Math.max(worstOff, r.off);
+      if (r.off > 4 && !firstOff) firstOff = { t: samples / 4, at: Math.round(travelled), off: +r.off.toFixed(1), speed: r.speed };
       wet = Math.max(wet, r.wet);
       enemiesSeen = Math.max(enemiesSeen, r.enemies);
       if (!r.poured) offConcrete++;
     }
-    await debug(page, () => window.__game.debug.drive(null));
+    await debug(page, () => window.__game.debug.follow(null));
     s = await state(page);
     const bails = s.counts.bails - before.counts.bails;
-    const lapLine = `${travelled.toFixed(0)} of ${lap.length.toFixed(0)} m in ${(samples / 4).toFixed(0)} s, ${bails} bails, at most ${worstOff.toFixed(1)} m off its centre line, off the concrete in ${offConcrete} of ${samples} samples`;
+    const lapLine = `${travelled.toFixed(0)} of ${lap.length.toFixed(0)} m in ${(samples / 4).toFixed(0)} s, ${bails} bails, at most ${worstOff.toFixed(1)} m off its centre line${firstOff ? ` (first over 4 m: ${JSON.stringify(firstOff)})` : ''}, off the concrete in ${offConcrete} of ${samples} samples`;
     if (travelled >= lap.length && bails === 0 && worstOff < 4 && offConcrete === 0) c.pass(`the autopilot rode a lap of the Loop: ${lapLine}`);
     else c.fail(`the lap of the Loop: ${lapLine}`);
     if (enemiesSeen > 0 && wet === 0) c.pass(`enemies on the move (up to ${enemiesSeen}), none ever in the sea`);
     else c.fail(`enemies: up to ${enemiesSeen}, up to ${wet} at once in the sea`);
     await shoot(page, 'game-poured-lap.png');
 
-    // A fight on a plaza: waves kill, orbs drop on dry ground (an orb is a direction: the layer draws it on the ground), one is taken.
+    // A fight on the city's open ground (`world.openGround`): its big plaza, or the entry with the largest clear circle on a
+    // planet without one. Skate pieces may stand in it, so the rider stands on walkable ground 8 m or more off any spot (a piece is up to about 6 m long: a flip landed on one is a bail),
+    // the centre or the nearest such point in the circle. Waves kill, orbs drop on dry ground (an orb is a direction:
+    // the layer draws it on the ground), one is taken.
+    await cityTools(page);
     const plaza = await page.evaluate(() => {
-      const P = window.__pour;
-      const w = P.w;
-      const here = window.__game.debug.dir();
-      const plazas = w.landforms.filter((lf) => lf.kind === 'plaza' && w.nearPoured(lf.centre, 0) && w.isLand(lf.centre));
-      plazas.sort((x, y) => P.dot(y.centre, here) - P.dot(x.centre, here));
-      const p = plazas[0];
-      if (!p) return null;
-      window.__pour.plaza = p.centre;
-      window.__game.debug.place(p.centre, null, 0);
-      return { name: p.name };
+      const C = window.__city;
+      const w = C.w;
+      const list = w.openGround ?? [];
+      if (!list.length) return null;
+      const o = list.find((x) => x.kind === 'bigPlaza') ?? [...list].sort((a, b) => b.radius - a.radius)[0];
+      const clear = (d) => w.walkable(d) && w.spots.every((sp) => C.metres(sp.dir, d) >= 8);
+      const t0 = C.norm(C.cross(o.centre, Math.abs(o.centre[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+      const t1 = C.norm(C.cross(o.centre, t0));
+      for (let i = 0; i < 2000; i++) {
+        // Outward from the centre on a sunflower spiral, within the clear circle.
+        const rr = Math.sqrt(i / 2000) * o.radius;
+        const a = i * 2.39996;
+        const t = C.norm(t0.map((x, k) => x * Math.cos(a) + t1[k] * Math.sin(a)));
+        const d = C.step(o.centre, t, rr).d;
+        if (!clear(d)) continue;
+        window.__pour.plaza = d;
+        window.__game.debug.place(d, null, 0);
+        return { name: `the ${o.kind} of block ${o.block} (${Math.round(o.area)} m², a clear circle of ${o.radius.toFixed(1)} m; standing ${rr.toFixed(1)} m off its centre)` };
+      }
+      return { none: `no walkable point 8 m off the spots in the ${o.kind} of block ${o.block}` };
     });
-    if (!plaza) c.fail('no plaza');
+    if (!plaza || plaza.none) c.fail(plaza?.none ?? 'the world lists no open ground (world.openGround is empty)');
     else {
       const f0 = await state(page);
-      s = await plazaFight(page, (x) => x.counts.kills > f0.counts.kills && x.orbs > 0, 90);
+      s = await plazaFight(page, (x) => x.counts.kills > f0.counts.kills && (x.orbs > 0 || x.counts.orbs > f0.counts.orbs), 90);
       await shoot(page, 'game-poured-plaza.png');
       const orbs = await page.evaluate(() => {
         const m = window.__game.debug.session();
@@ -628,8 +702,10 @@ async function poured(browser, base) {
         });
       });
       const odd = orbs.filter((o) => !o.land);
-      const line = `${s.counts.kills - f0.counts.kills} kills, ${orbs.length} orbs down: ${orbs.filter((o) => o.poured).length} on concrete, ${odd.length} in the sea`;
-      if (s.counts.kills > f0.counts.kills && orbs.length > 0 && odd.length === 0) c.pass(`a fight on ${plaza.name}: ${line}`);
+      // (Standing where they fall, the rider may take an orb as it drops: those count as dropped.)
+      const takenHere = s.counts.orbs - f0.counts.orbs;
+      const line = `${s.counts.kills - f0.counts.kills} kills, ${orbs.length} orbs down: ${orbs.filter((o) => o.poured).length} on concrete, ${odd.length} in the sea; ${takenHere} taken as they fell; ${s.fight.attacks} attacks, up to ${s.fight.enemies} enemies, the nearest ${s.fight.nearest.toFixed(1)} m, ${s.fight.dead} samples dead`;
+      if (s.counts.kills > f0.counts.kills && orbs.length + takenHere > 0 && odd.length === 0) c.pass(`a fight on ${plaza.name}: ${line}`);
       else c.fail(`the fight on ${plaza.name}: ${line}`);
       if (s.offer) {
         await page.keyboard.press('Digit2');
@@ -673,6 +749,583 @@ async function poured(browser, base) {
     else c.fail(`the night shot looks blank (${night.colours} colours)`);
     s = await state(page);
     if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
+  } finally {
+    c.report(problems);
+    await context.close();
+  }
+}
+
+/**
+ * Page-side helpers for a world with a city (`window.__city`), on the planet the board is on: geodesic steps, the
+ * lots, and a street found from them. Nothing here knows where the city is or how many lots it has: a street is
+ * searched for in front of the lots' fronts.
+ */
+const cityTools = (page) => page.evaluate(() => {
+  const D = window.__game.debug;
+  const w = D.skater().world.world;
+  const R = w.radius;
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const norm = (a) => {
+    const l = Math.hypot(a[0], a[1], a[2]);
+    return [a[0] / l, a[1] / l, a[2] / l];
+  };
+  const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  /** `metres` along the ground from `d` toward the tangent `t`: the new direction and the tangent carried there. */
+  const step = (d, t, metres) => {
+    const a = metres / R;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    return { d: norm([d[0] * c + t[0] * s, d[1] * c + t[1] * s, d[2] * c + t[2] * s]), t: norm([t[0] * c - d[0] * s, t[1] * c - d[1] * s, t[2] * c - d[2] * s]) };
+  };
+  const metres = (a, b) => Math.acos(Math.min(1, dot(a, b))) * R;
+  /** Free ground for a board: no lot within `margin` m, dry, poured. */
+  const free = (d, margin = 1.5) => !w.lotAt(d, margin) && w.isLand(d);
+  /**
+   * A street between fronts: from a lot's front out across the street, the free run's middle (at least 6 m of it,
+   * with a lot across on the far side), and from there `length` m along the street both ways free of every lot, with
+   * fronts on both sides. Lots are tried from the one nearest `near` outward; null if none of the first 200 gives one.
+   */
+  const street = (near, length = 20) => {
+    const order = w.lots.map((l, i) => i).sort((i, j) => dot(w.lots[j].dir, near) - dot(w.lots[i].dir, near));
+    for (const i of order.slice(0, 200)) {
+      const lot = w.lots[i];
+      const out = lot.front;
+      // Out from the lot's middle past its front: the run of free ground, then the next lot.
+      let first = -1;
+      let last = -1;
+      let across = null;
+      let acrossAt = 0;
+      for (let m = lot.depth / 2; m < lot.depth / 2 + 24; m += 0.5) {
+        const p = step(lot.dir, out, m).d;
+        const hit = w.lotAt(p, 0);
+        if (hit && hit !== lot) {
+          if (first >= 0) across = hit;
+          acrossAt = m;
+          break;
+        }
+        // Within a metre of a lot (the far kerb's pavement) is not the run, but the lot across may still come.
+        if (!hit && free(p, 1)) {
+          if (first < 0) first = m;
+          last = m;
+        }
+      }
+      if (!across || first < 0 || last - first < 6) continue;
+      const mid = step(lot.dir, out, (first + last) / 2);
+      const along = norm(cross(mid.d, mid.t));
+      // Both ways along the street: free all the way, fronts on the way.
+      let ok = true;
+      const fronts = new Set([lot.id, across.id]);
+      for (const sign of [1, -1]) {
+        const t = along.map((x) => x * sign);
+        for (let m = 0; m <= length && ok; m += 1) {
+          const s = step(mid.d, t, m);
+          if (!free(s.d, 2)) ok = false;
+          const side = norm(cross(s.d, s.t));
+          for (const k of [-1, 1]) {
+            for (let o = 3; o < 14; o += 1) {
+              const hit = w.lotAt(step(s.d, side.map((x) => x * k), o).d, 0);
+              if (hit) {
+                fronts.add(hit.id);
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (!ok || fronts.size < 4) continue;
+      const a = step(mid.d, along.map((x) => -x), length);
+      return { lot: lot.id, start: a.d, heading: along, mid: mid.d, end: step(mid.d, along, length).d, width: last - first, wall: acrossAt - lot.depth / 2, fronts: fronts.size, length: 2 * length, toLot: out.map((x) => -x) };
+    }
+    return null;
+  };
+  /** A tangent at `d` made of `a` metres along tangent `t1` and `b` along `t2` (small offsets: a step then a step). */
+  const offset = (d, t1, a, t2, b) => {
+    const s1 = step(d, t1, a);
+    const k = dot(t2, s1.d);
+    const t2b = norm(t2.map((x, i) => x - k * s1.d[i]));
+    return step(s1.d, t2b, b).d;
+  };
+  /**
+   * A street corner: a lot at a row's end with a street beside it as well as in front (measured: 6 to 20 m of free
+   * ground off its side, then a lot across; the lots do not say which ends face streets). Three points: in the front
+   * street before the lot, the junction past its corner (the side street's middle), and down the side street beside
+   * it. All free of lots by 1.5 m.
+   */
+  const corner = (near) => {
+    const order = w.lots.map((l, i) => i).sort((i, j) => dot(w.lots[j].dir, near) - dot(w.lots[i].dir, near));
+    for (const i of order.slice(0, 300)) {
+      const lot = w.lots[i];
+      const right = norm(cross(lot.front.map((x) => -x), lot.dir));
+      for (const k of [0, 1]) {
+        if (lot.sides[k] === 'joined') continue;
+        const side = k === 1 ? right : right.map((x) => -x);
+        let gap = 0;
+        for (let m = lot.width / 2 + 0.2; m < lot.width / 2 + 20; m += 0.25) {
+          if (w.lotAt(step(lot.dir, side, m).d, 0)) break;
+          gap = m - lot.width / 2;
+        }
+        if (gap < 6 || gap > 19.5) continue;
+        const half = lot.width / 2 + gap / 2;
+        const out = lot.depth / 2 + 4;
+        const a = offset(lot.dir, lot.front, out, side, -(lot.width / 2 + 14));
+        const b = offset(lot.dir, lot.front, out, side, half);
+        const c = offset(lot.dir, side, half, lot.front, -lot.depth / 2);
+        const pts = [a, b, c];
+        if (!pts.every((p) => free(p, 1.5))) continue;
+        // The ways between them free too.
+        let ok = true;
+        for (const [p, q] of [[a, b], [b, c]]) {
+          const n = Math.ceil(metres(p, q));
+          for (let m = 0; m <= n && ok; m++) {
+            const t = m / n;
+            if (!free(norm(p.map((x, i) => x * (1 - t) + q[i] * t)), 1.2)) ok = false;
+          }
+        }
+        if (ok) return { lot: lot.id, points: pts };
+      }
+    }
+    return null;
+  };
+  /**
+   * A square: paved open ground with no lot within 12 m, in town (a lot within 30 m), the nearest to `near`; and a way
+   * onto it from a street: a start 26 m out whose line to the square is free, with a lot within 8 m of the start.
+   */
+  const square = (near) => {
+    let best = null;
+    let bd = -2;
+    for (let i = 0; i < 6000; i++) {
+      // Points round `near`, out to 200 m, on a sunflower spiral.
+      const rr = Math.sqrt(i / 6000) * 200;
+      const a = i * 2.39996;
+      const t0 = norm(cross(near, Math.abs(near[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+      const t1 = norm(cross(near, t0));
+      const t = norm(t0.map((x, k) => x * Math.cos(a) + t1[k] * Math.sin(a)));
+      const d = step(near, t, rr).d;
+      if (!w.isLand(d) || !w.nearPoured(d, 0) || w.lotAt(d, 12) || !w.lotAt(d, 30)) continue;
+      const x = dot(d, near);
+      if (x <= bd) continue;
+      // A way in.
+      const tt = norm(cross(d, Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+      const tu = norm(cross(d, tt));
+      for (let j = 0; j < 24; j++) {
+        const b = (j / 24) * Math.PI * 2;
+        const dirOut = norm(tt.map((v, k) => v * Math.cos(b) + tu[k] * Math.sin(b)));
+        let clear = true;
+        for (let m = 0; m <= 26 && clear; m++) if (!free(step(d, dirOut, m).d, 1.5)) clear = false;
+        const start = step(d, dirOut, 26).d;
+        if (clear && w.lotAt(start, 8)) {
+          best = { centre: d, start, heading: step(d, dirOut, 26).t.map((v) => -v) };
+          bd = x;
+          break;
+        }
+      }
+    }
+    return best;
+  };
+  /**
+   * The camera now, against the buildings: whether it stands inside one (below its roof, within 0.2 m of its
+   * footprint) and whether one stands between it and the rider (1.3 m over the board as the camera saw it that
+   * frame: `street.target`), walked every 0.25 m.
+   */
+  const camera = () => {
+    const D = window.__game.debug;
+    const view = D.game.match?.view;
+    if (!view) return null;
+    const g = view.buildings.group;
+    g.updateWorldMatrix(true, false);
+    const inv = g.matrixWorld.clone().invert();
+    const cam = D.app.camera.position.clone().applyMatrix4(inv);
+    const target = [view.street.target.x, view.street.target.y, view.street.target.z];
+    const heights = view.street.heights;
+    const inside = (p, margin) => {
+      const r = Math.hypot(p[0], p[1], p[2]);
+      const u = [p[0] / r, p[1] / r, p[2] / r];
+      const lot = w.lotAt(u, margin);
+      if (!lot) return false;
+      return r - lot.level < (heights.get(lot.id) ?? lot.storeys * 3);
+    };
+    const c = [cam.x, cam.y, cam.z];
+    const len = Math.hypot(c[0] - target[0], c[1] - target[1], c[2] - target[2]);
+    let blocked = false;
+    for (let m = 0.25; m < len && !blocked; m += 0.25) {
+      const t = m / len;
+      if (inside(target.map((x, i) => x + (c[i] - x) * t), 0)) blocked = true;
+    }
+    return { inside: inside(c, 0.2), blocked, metres: len, pulled: view.street.pulled };
+  };
+  window.__city = { w, R, dot, step, metres, free, street, norm, cross, offset, corner, square, camera };
+  return { lots: w.lots.length, radius: R };
+});
+
+/** Polls on the fixed clock every 50 ms for `ms`, recording each sample of `probe` (page-side); the samples. `shot`: a screenshot at `shot.ms`. */
+async function sampleWhile(page, ms, probe, shot = null) {
+  const out = [];
+  for (let t = 0; t < ms; t += 50) {
+    if (shot && t === shot.ms) await shoot(page, shot.name);
+    out.push(await page.evaluate(probe));
+    await tick(page, 50);
+  }
+  return out;
+}
+
+/**
+ * Rides through `points` (unit directions) on the fixed clock: placed on the first facing the second at 5 m/s, pushing
+ * at each next point in turn (the next once within `reach` m), stopped at the last. Every 50 ms: the camera against the
+ * buildings (`__city.camera`), on a lot or not, the bails. `shot`: a screenshot when the ride reaches point `shot.at`
+ * (plus `shot.after` ms). Up to `ms`; the samples, and whether it got to the end.
+ */
+async function rideThrough(page, points, ms, shot = null, reach = 3) {
+  await debug(page, ([pts, reach]) => {
+    const P = window.__city;
+    const D = window.__game.debug;
+    const s = P.step(pts[0], P.norm(P.cross(P.cross(pts[0], pts[1]), pts[0])), 0);
+    P.route = { pts, i: 1, done: false, reachedAt: {}, reach };
+    D.place(pts[0], s.t, 5);
+  }, [points, reach]);
+  const out = [];
+  let shotAt = null;
+  for (let t = 0; t < ms; t += 50) {
+    const x = await page.evaluate(() => {
+      const P = window.__city;
+      const D = window.__game.debug;
+      const r = P.route;
+      const d = D.dir();
+      if (!r.done) {
+        while (r.i < r.pts.length && P.metres(d, r.pts[r.i]) < r.reach) {
+          r.reachedAt[r.i] = true;
+          r.i++;
+        }
+        if (r.i >= r.pts.length) {
+          r.done = true;
+          D.drive(null);
+          D.place(d, D.heading(), 0);
+        } else D.drive(r.pts[r.i]);
+      }
+      const s = window.__game.state();
+      return { d, i: r.i, done: r.done, onLot: !!P.w.lotAt(d, 0), cam: P.camera(), slam: s.bailsBy?.slam ?? 0, bails: s.counts.bails };
+    });
+    out.push(x);
+    if (shot && shotAt === null && x.i > shot.at) shotAt = t + (shot.after ?? 0);
+    if (shot && shotAt !== null && t >= shotAt && !shot.taken) {
+      await shoot(page, shot.name);
+      shot.taken = true;
+    }
+    if (x.done) break;
+    await tick(page, 50);
+  }
+  return out;
+}
+
+/** A ride's samples in a line: how it went, the camera's worst, bails. */
+function rideLine(samples, before) {
+  const last = samples[samples.length - 1];
+  const inside = samples.filter((x) => x.cam?.inside).length;
+  const blocked = samples.filter((x) => x.cam?.blocked).length;
+  const pulled = samples.filter((x) => (x.cam?.pulled ?? 0) > 0.05);
+  const most = Math.max(0, ...samples.map((x) => x.cam?.pulled ?? 0));
+  return {
+    ok: last.done && last.bails === before.counts.bails && inside === 0 && blocked === 0 && !samples.some((x) => x.onLot),
+    text: `${last.done ? 'to the end' : `stopped short at point ${last.i}`} in ${(samples.length * 0.05).toFixed(1)} s, ${last.bails - before.counts.bails} bails; the camera: inside a building ${inside} and a building between it and you ${blocked} of ${samples.length} samples, pulled in on ${pulled.length} (at most ${most.toFixed(1)} m)`,
+  };
+}
+
+/**
+ * The city (?terraform=1, ?calm: nobody but the city in the way; the in-page room, on the fixed clock):
+ * - the title's planet shows its city: as many buildings as the world has lots;
+ * - the round: as many buildings as lots, and they are solid (a wall met at speed is a slam, and the board never gets
+ *   inside a footprint); a street between fronts ridden from end to end with no slam;
+ * - the grind rule: the room pays a grind its first 8 s, whether it lasted 8, 12 or 40 s, and a 40 s grind banks.
+ * Nothing here depends on where the city is or how many lots it has: the street is searched for in front of the lots.
+ */
+async function city(browser, base) {
+  const label = 'game-city';
+  const c = checks(label);
+  const { context, page, problems } = await open(browser, `${base}?seed=1234&solo&calm&terraform=1&quality=medium&name=City`, label, DESKTOP);
+  try {
+    if (!(await waitFor(page, () => window.__game?.state().phase === 'title', null, 90000))) return c.fail('never reached the title');
+    let s = await state(page);
+    const title = s.city;
+    if (title && title.on === 'title' && title.lots > 0 && title.buildings === title.lots) {
+      c.pass(`the title's planet shows its city: ${title.buildings} buildings on ${title.lots} lots, ${title.triangles} triangles, built in ${title.ms.total} ms (designs ${title.ms.design}, meshing ${title.ms.mesh})`);
+    } else c.fail(`the title's city: ${JSON.stringify(title)}`);
+    await page.waitForTimeout(1500);
+    await shoot(page, 'game-city-title.png');
+    // The title's city ground comes in tiles, those facing the camera first, a budget a frame (TitleCity).
+    const tt = (await state(page)).titleTiles;
+    if (tt) c.pass(`the title's city ground: ${tt.built} of ${tt.total} tiles built 1.5 s in, ${tt.ms} ms of tile building so far (a budget of 3 ms a frame); the rest of its landforms ${Math.round(tt.boot.ground)} ms and its buildings ${Math.round(tt.boot.buildings)} ms at boot`);
+    else c.fail("the title has no city");
+
+    await page.click('.sp-play');
+    s = await waitPlaying(page, 90000);
+    if (!s) return c.fail(`never played (${JSON.stringify(await state(page)).slice(0, 400)})`);
+    await fixedClock(page);
+    const b = s.buildMs;
+    if (s.city.on === 'round' && s.city.lots > 0 && s.city.buildings === s.city.lots && s.city.prebaked) {
+      c.pass(`the round's planet: ${s.city.buildings} buildings on ${s.city.lots} lots (${s.city.triangles} triangles); the load: world ${b.world}, buildings baked ahead ${b.bake}, physics ${b.planet}, dressing ${b.dressing}, buildings ${b.buildings} (GPU objects and colliders), skater ${b.skater} ms`);
+    } else c.fail(`the round's city: ${JSON.stringify(s.city)}, load ${JSON.stringify(b)}`);
+    const titleGone = await debug(page, () => !window.__game.debug.game.titleCity || !window.__game.debug.game.titleCity.group.parent);
+    if (!titleGone) c.fail("the title's city is still on the planet in the round");
+
+    // A street between fronts, near where the board is.
+    await cityTools(page);
+    const st = await debug(page, () => window.__city.street(window.__game.debug.dir()));
+    if (!st) return c.fail('no street with fronts on both sides found in front of the first 200 lots');
+    // Ridden from one end on, pushing, steered as a rider would: 6 m ahead, at the middle of the free ground across
+    // the street there (so a street that bends is followed), until it has gone the street's 40 m (then it stops), or 6 s.
+    let before = await state(page);
+    await debug(page, (x) => {
+      window.__city.ride = { start: x.start, done: false };
+      return window.__game.debug.place(x.start, x.heading, 6);
+    }, st);
+    const ride = await sampleWhile(page, 6000, () => {
+      const P = window.__city;
+      const D = window.__game.debug;
+      const d = D.dir();
+      if (P.ride.done || P.metres(P.ride.start, d) >= 40) {
+        if (!P.ride.done) {
+          D.drive(null);
+          D.place(d, D.heading(), 0);
+        }
+        P.ride.done = true;
+        const s = window.__game.state();
+        return { d, onLot: false, slam: s.bailsBy?.slam ?? 0, bails: s.counts.bails, by: s.bailsBy, done: true };
+      }
+      const h = D.heading();
+      const ahead = P.step(d, h, 6);
+      const side = P.norm(P.cross(ahead.d, ahead.t));
+      let lo = null;
+      let hi = null;
+      for (let o = -6; o <= 6; o += 0.25) {
+        if (!P.free(P.step(ahead.d, side, o).d, 1.5)) continue;
+        if (lo === null) lo = o;
+        hi = o;
+      }
+      D.drive(lo === null ? ahead.d : P.step(ahead.d, side, (lo + hi) / 2).d);
+      const s = window.__game.state();
+      return { d, cam: P.camera(), onLot: !!P.w.lotAt(d, 0), nearLot: !!P.w.lotAt(d, 1.5), slam: s.bailsBy?.slam ?? 0, bails: s.counts.bails, by: s.bailsBy, ground: P.w.groundRadius(d) - P.R, poured: P.w.nearPoured(d, 0) };
+    }, { ms: 2000, name: 'game-city-street.png' });
+    await debug(page, () => window.__game.debug.drive(null));
+    s = await state(page);
+    let rode = 0;
+    for (let i = 1; i < ride.length; i++) rode += await debug(page, (x) => window.__city.metres(x.a, x.b), { a: ride[i - 1].d, b: ride[i].d });
+    const firstBail = ride.findIndex((x) => x.bails > before.counts.bails);
+    const slams = (s.bailsBy.slam ?? 0) - (before.bailsBy.slam ?? 0);
+    const bails = s.counts.bails - before.counts.bails;
+    const camBad = ride.filter((x) => x.cam && (x.cam.inside || x.cam.blocked)).length;
+    if (camBad) c.fail(`the camera in the street: inside a building or one in the way on ${camBad} of ${ride.length} samples`);
+    if (slams === 0 && bails === 0 && rode > 35 && ride.some((x) => x.done) && !ride.some((x) => x.onLot)) {
+      c.pass(`a street ${st.wall.toFixed(1)} m front to front (${st.width.toFixed(1)} m clear of the pavements) between ${st.fronts} fronts, ridden ${rode.toFixed(0)} m to its end (${(ride.findIndex((x) => x.done) * 0.05).toFixed(1)} s): no slam, no bail, never on a lot`);
+    } else c.fail(`the street ride: ${rode.toFixed(1)} m, ${slams} slams, ${bails} bails (the first at ${(firstBail * 0.05).toFixed(2)} s: ${JSON.stringify(ride[firstBail] ?? null)}), on a lot ${ride.filter((x) => x.onLot).length} of ${ride.length} samples (street ${JSON.stringify({ width: st.width, fronts: st.fronts, lot: st.lot })})`);
+
+    // A wall met at speed: from the street's middle straight at the lot's front, pushing.
+    await tick(page, 1000);
+    before = await state(page);
+    await debug(page, (x) => {
+      const D = window.__game.debug;
+      const lot = window.__city.w.lots.find((l) => l.id === x.lot);
+      D.place(x.mid, x.toLot, 8);
+      D.drive(lot.dir);
+    }, st);
+    const hit = await sampleWhile(page, 3000, () => {
+      const P = window.__city;
+      const d = window.__game.debug.dir();
+      const s = window.__game.state();
+      return { slam: s.bailsBy?.slam ?? 0, near: !!P.w.lotAt(d, 1.5), inside: !!P.w.lotAt(d, -0.5) };
+    });
+    await debug(page, () => window.__game.debug.drive(null));
+    const at = hit.findIndex((x) => x.slam > (before.bailsBy.slam ?? 0));
+    if (at >= 0 && hit[at].near && !hit.some((x) => x.inside)) c.pass(`a wall met at 8 m/s is a slam, ${(at * 0.05).toFixed(2)} s after the push, at the wall; the board never got inside the footprint`);
+    else c.fail(`the wall: slam at sample ${at} (${at >= 0 ? JSON.stringify(hit[at]) : 'none'}), inside a footprint ${hit.filter((x) => x.inside).length} times`);
+    await tick(page, 2500);
+
+    // The chase camera among the buildings (StreetCamera: it pulls in before a wall). Round a corner at a junction, and
+    // out of a street onto a square: never inside a building, never one between it and you.
+    const here = await debug(page, () => window.__game.debug.dir());
+    const turn = await debug(page, (d) => window.__city.corner(d), here);
+    if (!turn) c.fail('no street corner found by the first 300 lots');
+    else {
+      before = await state(page);
+      const ride = await rideThrough(page, turn.points, 12000, { at: 1, after: 300, name: 'game-city-junction.png' }, 5);
+      const r = rideLine(ride, before);
+      if (r.ok) c.pass(`round a street corner (lot ${turn.lot}) at a junction: ${r.text}`);
+      else {
+        // Where it got to: the nearest it came to each point, and where it ended, metres off the last.
+        const R = await debug(page, () => window.__city.R);
+        const m = (p, q) => Math.acos(Math.min(1, p[0] * q[0] + p[1] * q[1] + p[2] * q[2])) * R;
+        const nearest = turn.points.map((p) => Math.min(...ride.map((x) => m(x.d, p))).toFixed(1));
+        c.fail(`the corner (lot ${turn.lot}, legs ${m(turn.points[0], turn.points[1]).toFixed(1)} and ${m(turn.points[1], turn.points[2]).toFixed(1)} m): ${r.text}; nearest to each point ${nearest.join(', ')} m, ended ${m(ride[ride.length - 1].d, turn.points[2]).toFixed(1)} m off the last`);
+      }
+    }
+    await tick(page, 1000);
+    const sq = await debug(page, (d) => window.__city.square(d), here);
+    if (!sq) c.fail('no square (open paved ground 12 m from any lot, in town) within 200 m');
+    else {
+      before = await state(page);
+      const ride = await rideThrough(page, [sq.start, sq.centre], 10000, { at: 0, after: 2600, name: 'game-city-square.png' });
+      const r = rideLine(ride, before);
+      if (r.ok) c.pass(`out of a street onto a square: ${r.text}`);
+      else c.fail(`onto the square: ${r.text}`);
+    }
+    await tick(page, 1000);
+
+    // The grind rule, through this match's tracker and the room: a 50-50 that lasted 8, 12 and 40 s (a closed rail never
+    // ends), each run in one go on a board standing on a rail, then the link window: the room pays the same for all three.
+    // (The grind's ticks are run straight into the tracker: a real 40 s grind round a coping is the planet smoke's.)
+    const paid = [];
+    for (const seconds of [8, 12, 40]) {
+      // Standing still in the street's middle (not by a kerb, whose rail the board could be grinding for real). The room
+      // takes no combo that lasted longer than the time since your last bank ('too fast'): let that much pass.
+      await debug(page, (x) => window.__game.debug.place(x.mid, null, 0), st);
+      await tick(page, (seconds + 1) * 1000);
+      before = await state(page);
+      const live = await debug(page, (secs) => {
+        const t = window.__game.debug.tracker();
+        const already = t.tricks.length;
+        const dt = 1 / 60;
+        const board = { heading: 0, state: { isGrinding: true, anyProbeGrounded: true, airborne: false } };
+        t.step(dt, board, [{ type: 'grindStart', style: '50-50' }]);
+        for (let x = dt; x < secs; x += dt) t.step(dt, board, []);
+        const reported = t.tricks[t.tricks.length - 1]?.seconds ?? null;
+        const ground = { heading: 0, state: { isGrinding: false, anyProbeGrounded: true, airborne: false } };
+        t.step(dt, ground, [{ type: 'grindEnd', seconds: secs, jumped: false }]);
+        const atEnd = t.tricks[t.tricks.length - 1]?.seconds ?? null;
+        // The link window runs out on the ground: the bank.
+        for (let x = 0; x < 3; x += dt) t.step(dt, ground, []);
+        return { already, reported, atEnd };
+      }, seconds);
+      const after = await until(page, (x) => x.counts.roomPaid > before.counts.roomPaid || x.counts.banks > before.counts.banks + 1, 3000);
+      await tick(page, 500);
+      s = await state(page);
+      paid.push({ seconds, ...live, banks: s.counts.banks - before.counts.banks, paid: s.counts.roomPaid - before.counts.roomPaid, ok: !!after });
+    }
+    const [p8, p12, p40] = paid;
+    if (paid.every((x) => x.already === 0) && p8.paid > 0 && p12.paid === p8.paid && p40.paid === p8.paid && p40.banks === 1 && p40.reported <= 30 && p40.atEnd <= 30) {
+      c.pass(`a grind is paid its first 8 s: the room paid ${p8.paid} for 8 s, ${p12.paid} for 12 s and ${p40.paid} for 40 s (it banked; the tracker reported ${p40.reported.toFixed(1)} s live and ${p40.atEnd} s at its end)`);
+    } else c.fail(`the grind rule: ${JSON.stringify(paid)}`);
+    // Night in a street: the street nearest the point farthest from the sun, facing along it.
+    const dark = await page.evaluate(() => {
+      const P = window.__city;
+      const D = window.__game.debug;
+      const app = D.app;
+      const sun = app.planet.uniforms.uSunDir.value.clone();
+      app.planet.spin.updateWorldMatrix(true, false);
+      const local = sun.transformDirection(app.planet.spin.matrixWorld.clone().invert()).normalize();
+      const st = P.street([-local.x, -local.y, -local.z]);
+      if (!st) return null;
+      D.drive(null);
+      D.place(st.mid, st.heading, 0);
+      return { sunDot: P.dot(st.mid, [local.x, local.y, local.z]) };
+    });
+    if (!dark) c.fail('no street for the night shot');
+    else {
+      await tick(page, 1500);
+      const night = pixelStats(await shoot(page, 'game-city-night.png'));
+      const cam = await debug(page, () => window.__city.camera());
+      if (night.colours >= 40 && !cam.inside && !cam.blocked) c.pass(`night in a street (the sun ${(Math.acos(dark.sunDot) * 57.3).toFixed(0)}° round the planet): ${night.colours} colours on screen, the camera clear`);
+      else c.fail(`the night street: ${night.colours} colours, camera ${JSON.stringify(cam)}`);
+    }
+
+    if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
+  } finally {
+    c.report(problems);
+    await context.close();
+  }
+}
+
+/**
+ * A fight among the buildings (?terraform=1, waves on; the in-page room, on the fixed clock): standing in a street, the
+ * enemies come to the board by the streets, within 6 m; none ever stands on a lot (the room's own enemies, read every
+ * 250 ms); a spitter's shot that meets a building stops there (its `cut` under 1) and hurts nobody. A screenshot when
+ * the first one is close. Up to 60 s of game time; the board is put back in the street after a respawn.
+ */
+async function cityFight(browser, base) {
+  const label = 'game-city-fight';
+  const c = checks(label);
+  const { context, page, problems } = await open(browser, `${base}?seed=1234&solo&terraform=1&quality=medium&autoplay&name=Fight`, label, DESKTOP);
+  try {
+    if (!(await waitPlaying(page, 90000))) return c.fail('never played');
+    await fixedClock(page);
+    await cityTools(page);
+    const st = await debug(page, () => window.__city.street(window.__game.debug.dir()));
+    if (!st) return c.fail('no street with fronts on both sides found in front of the first 200 lots');
+    await debug(page, (x) => window.__game.debug.place(x.mid, x.heading, 0), st);
+    let closest = Infinity;
+    let onLot = 0;
+    let seen = 0;
+    let most = 0;
+    let shot = false;
+    const cut = new Set();
+    let lives = 0;
+    for (let t = 0; t < 60000; t += 250) {
+      const x = await debug(page, (mid) => {
+        const P = window.__city;
+        const D = window.__game.debug;
+        const room = D.room().authority;
+        const me = D.dir();
+        const s = window.__game.state();
+        // Back in the street after a respawn (the round puts the board on a spawn point).
+        if (s.alive && P.metres(me, mid) > 12) D.place(mid, null, 0);
+        const es = room.enemies.map((e) => ({ m: P.metres(e.dir, me), lot: !!P.w.lotAt(e.dir, e.def.radius * 0.99) }));
+        const shots = room.shots.filter((q) => q.cut < 1).map((q) => `${q.t0}:${q.from.join(',')}`);
+        return { n: es.length, lots: es.filter((e) => e.lot).length, near: Math.min(Infinity, ...es.map((e) => e.m)), shots, alive: s.alive };
+      }, st.mid);
+      seen += x.n;
+      most = Math.max(most, x.n);
+      onLot += x.lots;
+      for (const k of x.shots) cut.add(k);
+      if (!x.alive) lives++;
+      if (x.near < closest) closest = x.near;
+      if (!shot && x.alive && x.near < 6) {
+        await shoot(page, 'game-city-fight.png');
+        shot = true;
+      }
+      if (shot && t > 20000) break;
+      await tick(page, 250);
+    }
+    if (!shot) await shoot(page, 'game-city-fight.png');
+    const line = `up to ${most} enemies, the nearest ${closest.toFixed(1)} m; ${onLot} enemy-samples on a lot of ${seen}; ${cut.size} spit shots stopped at a building; ${lives} samples dead`;
+    if (closest < 6 && onLot === 0 && seen > 0) c.pass(`a fight in a street ${st.wall.toFixed(1)} m front to front: ${line}`);
+    else c.fail(`the fight among the buildings: ${line}`);
+    const s2 = await state(page);
+    if (s2.errors.length) c.fail(`state().errors: ${s2.errors.join(' | ')}`);
+  } finally {
+    c.report(problems);
+    await context.close();
+  }
+}
+
+/**
+ * The round start's frames on a poured planet at medium (a measurement, not a check of the look): every frame's
+ * milliseconds from the Play click to 5 s into the round (requestAnimationFrame on the real clock), the longest and
+ * where they fall, and the load's own parts.
+ */
+async function roundStart(browser, base, seed) {
+  const label = `game-start-${seed}`;
+  const c = checks(label);
+  const { context, page, problems } = await open(browser, `${base}?seed=${seed}&solo&terraform=1&quality=medium&name=Start`, label, DESKTOP);
+  try {
+    if (!(await waitFor(page, () => window.__game?.state().phase === 'title', null, 90000))) return c.fail('never reached the title');
+    await page.waitForTimeout(3000);
+    await page.evaluate(() => {
+      const out = (window.__frames = []);
+      let last = performance.now();
+      const loop = (t) => {
+        out.push([t, t - last, window.__game.state().phase]);
+        last = t;
+        requestAnimationFrame(loop);
+      };
+      requestAnimationFrame(loop);
+    });
+    await page.click('.sp-play');
+    const s = await waitPlaying(page, 90000);
+    if (!s) return c.fail('never played');
+    await page.waitForTimeout(5000);
+    const fr = await page.evaluate(() => window.__frames);
+    const t0 = fr[0][0];
+    const worst = [...fr].sort((a, b) => b[1] - a[1]).slice(0, 6).map((x) => `${x[1].toFixed(0)} ms at ${((x[0] - t0) / 1000).toFixed(2)} s (${x[2]})`);
+    const playing = fr.filter((x) => x[2] === 'playing');
+    const worstPlaying = Math.max(...playing.map((x) => x[1]));
+    c.pass(`round start on ${s.world.label} (R ${s.world.radiusMetres} m, ${s.city?.lots} lots) at medium: longest frames ${worst.join(', ')}; the longest once playing ${worstPlaying.toFixed(0)} ms; the load ${JSON.stringify(s.buildMs)}`);
   } finally {
     c.report(problems);
     await context.close();
@@ -773,7 +1426,15 @@ async function phone(browser, base) {
     await debug(page, () => window.__game.debug.drive(null));
 
     // Paused: the Action button hides. (The pause button shows once no card is up; the clock is fixed, so run it.)
-    for (let i = 0; i < 40 && !(await page.locator('.sp-pausebtn').isVisible()); i++) await tick(page, 100);
+    // A second level's offer may follow the first (a big bank): its middle card too.
+    for (let i = 0; i < 40 && !(await page.locator('.sp-pausebtn').isVisible()); i++) {
+      if ((await state(page)).offer && (await page.locator('.sp-card').count())) await page.locator('.sp-card').nth(1).tap();
+      await tick(page, 100);
+    }
+    if (!(await page.locator('.sp-pausebtn').isVisible())) {
+      s = await state(page);
+      return c.fail(`the pause button never showed (phase ${s.phase}, round ${s.round?.phase}, alive ${s.alive}, offer ${!!s.offer}, paused ${s.paused})`);
+    }
     await page.tap('.sp-pausebtn');
     await tick(page, 300);
     s = await state(page);
@@ -852,6 +1513,26 @@ async function rounds(browser, base) {
     await page.mouse.click(640, 200);
     // The heap is read after a collection (Chrome's, through the DevTools protocol), so garbage does not count.
     const cdp = await context.newCDPSession(page);
+    // What the renderer took on from here and never let go (to name what outlives a round): three adds a 'dispose'
+    // listener to a geometry or texture when it first uploads it and removes it on dispose, so the hook keeps those.
+    await page.evaluate(() => {
+      let p = window.__game.debug.app.scene;
+      while (p && !Object.prototype.hasOwnProperty.call(p, 'addEventListener')) p = Object.getPrototypeOf(p);
+      const live = (window.__uploads = new Map());
+      const add = p.addEventListener;
+      const remove = p.removeEventListener;
+      p.addEventListener = function (type, fn) {
+        if (type === 'dispose' && (this.isTexture || this.isBufferGeometry)) {
+          const what = this.isTexture ? `texture ${this.constructor.name} ${this.name || ''} ${this.image?.width ?? '?'}x${this.image?.height ?? '?'}` : `geometry ${this.constructor.name} ${this.name || ''} ${this.attributes?.position?.count ?? 0} vertices`;
+          live.set(this, { what, round: window.__game.state().round?.index ?? 0 });
+        }
+        return add.call(this, type, fn);
+      };
+      p.removeEventListener = function (type, fn) {
+        if (type === 'dispose') live.delete(this);
+        return remove.call(this, type, fn);
+      };
+    });
     for (let r = 1; r <= 4 && s; r++) {
       await tick(page, 1500);
       await cdp.send('HeapProfiler.collectGarbage');
@@ -873,13 +1554,37 @@ async function rounds(browser, base) {
     const seeds = new Set(mem.map((m) => m.seed));
     if (seeds.size === 4) c.pass(`four rounds on four worlds: ${mem.map((m) => m.round).join(', ')}`);
     else c.fail(`worlds repeat: ${JSON.stringify(mem)}`);
-    const a = mem[1];
-    const b = mem[3];
-    const grow = (k) => b[k] - a[k];
+    // What a round leaves behind, counted where no round's view is alive: at each change of world, the old view dropped
+    // and the new one not yet built (`state().between`; the first is the title's, before any round). Every change after
+    // the first round must find the same geometries, textures, scene objects and landform resources alive (`liveLandformResources`:
+    // only the title city's then, kept for the title; a disposed round's are 0): anything of a round that outlives it
+    // shows as growth. Shader programs are the renderer's cache (a variant compiled once stays): reported, not held.
+    // Counts inside a round do not compare (planets differ in size, the city's tiles stream in after the first frame).
+    const between = (await state(page)).between.slice(1);
+    const bline = between.map((m, i) => `after r${i + 1}: ${m.geometries} geometries, ${m.textures} textures, ${m.programs} programs, ${m.sceneObjects} objects, ${m.landforms} landform resources`).join(' | ');
+    // What the renderer took on in an earlier round and still holds in the last (window.__uploads), by what it is. A
+    // cache fills once (models first drawn in some round, the toon gradient); a leak is the same kind of thing held from
+    // two or more rounds. The counts themselves wobble by what the gameplay layer happens to show at the change (orbs,
+    // enemies, shots), so they are reported, not held; the landform resources alive must be the same every time.
+    const kept = await page.evaluate(() => {
+      const now = window.__game.state().round?.index ?? 0;
+      const by = new Map();
+      for (const { what, round } of window.__uploads.values()) {
+        if (round >= now) continue;
+        if (!by.has(what)) by.set(what, []);
+        by.get(what).push(round);
+      }
+      return [...by].map(([what, rounds]) => ({ what, rounds: [...new Set(rounds)].sort(), n: rounds.length }));
+    });
+    const leaks = kept.filter((k) => k.rounds.length >= 2);
+    const keptLine = kept.map((k) => `${k.n} x ${k.what} (r${k.rounds.join(',')})`).join('; ') || 'nothing';
+    const sameLandforms = between.every((m) => m.landforms === between[0].landforms);
+    if (between.length >= 3 && sameLandforms && leaks.length === 0) c.pass(`nothing of a round outlives it (kept once, as caches: ${keptLine}): ${bline}`);
+    else c.fail(`something of a round outlives it: ${leaks.map((k) => `${k.what} from rounds ${k.rounds.join(', ')}`).join('; ') || 'landform resources change'}; all kept: ${keptLine}; ${bline}`);
+    // The heap inside each round, after a collection (a world kept by mistake is ~15 MB): reported, and held loosely.
     const line = mem.map((m) => `r${m.round}: ${m.geometries} geometries, ${m.textures} textures, ${m.programs} programs, ${m.sceneObjects} objects, ${m.heapMb} MB`).join(' | ');
-    // A world kept by mistake is ~15 MB of heap.
-    if (grow('geometries') <= 4 && grow('textures') <= 2 && grow('sceneObjects') <= 10 && grow('heapMb') < 12) c.pass(`nothing piles up over the rounds: ${line}`);
-    else c.fail(`things pile up over the rounds: ${line}`);
+    if (mem[3].heapMb - mem[1].heapMb < 12) c.pass(`the heap holds over the rounds: ${line}`);
+    else c.fail(`the heap grows over the rounds: ${line}`);
     s = await state(page);
     c.pass(`an idle player over ${mem.length} short rounds: ${s.counts.deaths} deaths`);
     if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);

@@ -27,6 +27,8 @@ import {
   splitOrbs,
   trickLabel,
   trickPoints,
+  COMBO_LIMITS,
+  GRIND_PAID_SECONDS,
   waveDamageAt,
   xpForLevel,
   xpToNext,
@@ -49,6 +51,18 @@ describe('tricks', () => {
   it('every locked trick has a card that unlocks it', () => {
     const unlockable = new Set(CARDS.flatMap((c) => c.tricks ?? []));
     for (const t of TRICKS) if (!t.start) expect(unlockable.has(t.id)).toBe(true);
+  });
+
+  it('pays a grind for its first 8 seconds, and a grind as long as the room takes still banks', () => {
+    expect(GRIND_PAID_SECONDS).toBe(8);
+    expect(trickPoints(tr('50-50', 0, 8))).toBe(150 + 960);
+    // A closed rail never ends: past 8 s the pay stops growing.
+    expect(trickPoints(tr('50-50', 0, 12))).toBe(150 + 960);
+    expect(trickPoints(tr('Smith', 0, COMBO_LIMITS.maxGrindSeconds))).toBe(225 + 960);
+    // The tracker reports at most maxGrindSeconds, which the room takes (a 40 s grind is reported as 30 s).
+    const start = new Set(['Ollie', '50-50']);
+    expect(comboProblem([tr('Ollie'), tr('50-50', 0, COMBO_LIMITS.maxGrindSeconds)], start, 41)).toBeNull();
+    expect(comboProblem([tr('Ollie'), tr('50-50', 0, 40)], start, 41)).toBe('seconds out of range');
   });
 
   it('prices and names tricks like the design', () => {

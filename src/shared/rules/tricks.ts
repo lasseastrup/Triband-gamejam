@@ -22,6 +22,11 @@ export interface TrickDef {
 
 export const SPIN_POINTS_PER_180 = 150;
 export const GRIND_POINTS_PER_SECOND = 120;
+/**
+ * A grind is paid its points a second for this long and no longer: a closed rail (a bowl's coping, a kerb round a
+ * block) never ends, and standing on one is not a trick.
+ */
+export const GRIND_PAID_SECONDS = 8;
 export const AIR_POINTS_PER_METRE = 100;
 /** A grind shorter than this earns no duration bonus (Featherless's `_minGrindSeconds`). */
 export const MIN_GRIND_SECONDS = 0.15;
@@ -99,7 +104,7 @@ export function trickPoints(trick: ComboTrick): number {
   const def = trickDef(trick.id);
   if (!def) return 0;
   let p = def.points + spinsOf(trick.spin) * SPIN_POINTS_PER_180;
-  if (def.family === 'grind' && trick.seconds >= MIN_GRIND_SECONDS) p += GRIND_POINTS_PER_SECOND * trick.seconds;
+  if (def.family === 'grind' && trick.seconds >= MIN_GRIND_SECONDS) p += GRIND_POINTS_PER_SECOND * Math.min(trick.seconds, GRIND_PAID_SECONDS);
   if (def.family === 'air' && trick.metres > MIN_AIR_METRES) p += AIR_POINTS_PER_METRE * trick.metres;
   return p;
 }

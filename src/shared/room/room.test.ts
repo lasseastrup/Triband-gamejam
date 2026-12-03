@@ -11,7 +11,7 @@ import {
   type SnapshotMsg,
   type WireTrick,
 } from '../protocol';
-import { ENEMY_KINDS, ORBS, ROUND, SPAWNING, computeStats } from '../rules';
+import { ENEMIES, ENEMY_KINDS, ORBS, ROUND, SPAWNING, SPITTER, computeStats } from '../rules';
 import { buildGameWorld, type GameWorld } from '../world';
 import { Room } from './Room';
 
@@ -501,6 +501,43 @@ describe('Room', () => {
     expect(h.room.counts().resyncs).toBe(1);
   });
 
+  it('takes the reports after a stall at once: one refused report does not refuse the ones after it', () => {
+    // The soak's starved run: the room's clock lost time (its ticks are capped at 0.25 s) while a skater rode on at
+    // 7 m/s, so its first report after the stall is too far from its last place for the room's clock. The reports after
+    // it must be measured from the last place TAKEN (the allowance grows at the room's 40 m/s), not from the refused
+    // report: else every one is refused for a second, then a resync takes it 70 to 150 m at once.
+    const lines: Array<[string, Record<string, unknown>]> = [];
+    const h = new Harness(7, true, undefined, (event, fields) => lines.push([event, fields]));
+    h.join('a');
+    h.step(1, () => h.hold('a'));
+    const roomDir = () => (h.room as unknown as { players: Map<string, { dir: Vec3 }> }).players.get('a')!.dir;
+    let d = h.dirs.get('a')!;
+    let t = anyTangent(d);
+    const ride = (seconds: number) => {
+      d = moveAlong(d, t, (7 * seconds) / h.world.radius);
+      const k = t[0] * d[0] + t[1] * d[1] + t[2] * d[2];
+      t = normalize([t[0] - d[0] * k, t[1] - d[1] * k, t[2] - d[2] * k]);
+      h.dirs.set('a', d);
+    };
+    // Riding, reports every tick.
+    h.step(1, () => {
+      ride(1 / ROUND.tickRate);
+      h.hold('a');
+    });
+    // A stall: 3 s of riding (21 m), the room's clock one capped tick on.
+    ride(3);
+    h.room.tick(3);
+    h.hold('a');
+    // On, as ever: within a few ticks the room has the skater where it is, and never resyncs.
+    h.step(0.25, () => {
+      ride(1 / ROUND.tickRate);
+      h.hold('a');
+    });
+    expect(arcMetres(roomDir(), d, h.world.radius)).toBeLessThan(1);
+    expect(h.room.counts().resyncs).toBe(0);
+    expect(lines.filter((l) => l[0] === 'resync')).toEqual([]);
+  });
+
   it('gives a late joiner everything in its welcome', () => {
     const h = new Harness(11);
     h.join('a');
@@ -580,7 +617,10 @@ describe('Room', () => {
     h.step(0.6, () => h.hold('a'));
     const after = h.all('a', 'wave').slice(waves);
     expect(after.map((w) => w.after)).toEqual([false, true]);
-    expect(after[1].damage).toBeCloseTo(after[0].damage * 0.5, 1);
+    // Half the wave's damage per aftershock card (the cards picked on the way may hold it more than once).
+    const stats = (h.room as unknown as { players: Map<string, { stats: { aftershock: number } }> }).players.get('a')!.stats;
+    expect(stats.aftershock).toBeGreaterThanOrEqual(0.5);
+    expect(after[1].damage).toBeCloseTo(after[0].damage * stats.aftershock, 1);
   });
 
   it('is deterministic: the same inputs give the same messages', () => {
@@ -671,4 +711,158 @@ describe('Room', () => {
       expect(s.hp).toBeGreaterThanOrEqual(0);
     }
   }, 60000);
+});
+
+/** The room's internals the city tests reach into (enemies placed by hand, a ram, a shot). */
+interface Internals {
+  enemies: Array<{ id: number; kind: string; def: { radius: number }; dir: Vec3; hp: number; [k: string]: unknown }>;
+  shots: Array<{ cut: number; to: Vec3; duration: number }>;
+  players: Map<string, { dir: Vec3; hp: number }>;
+  nextId: number;
+  ram(p: unknown, e: unknown): void;
+  spit(e: unknown, target: unknown, near: number): void;
+}
+
+/** An enemy of `kind` placed by hand at `dir` (hp to spare: nothing kills it here). */
+function placeEnemy(room: Room, kind: 'grub' | 'brute' | 'spitter', dir: Vec3) {
+  const r = room as unknown as Internals;
+  const def = ENEMIES[kind];
+  const e = { id: r.nextId++, kind, def, dir, hp: 1e9, maxHp: 1e9, vertex: room.world.nearestVertex(dir), slowUntil: 0, slowFactor: 1, stunUntil: 0, burning: false, nextShot: 1e9, dot: 0, dotBy: '' };
+  r.enemies.push(e);
+  return e;
+}
+
+/** Ground metres along a great circle from `d` toward the tangent `t`. */
+const walk = (R: number, d: Vec3, t: Vec3, m: number) => moveAlong(d, t, m / R);
+
+describe('Room in the city', () => {
+  /**
+   * A player in a street in front of a lot, and the first walkable spot straight through the lot's block beyond it
+   * (the street behind the block) that the field reaches: the straight line runs through buildings, the way round is
+   * longer. Nothing here knows where the city is or how many lots it has.
+   */
+  function behindARow(h: Harness, id: string) {
+    const w = h.world;
+    const R = w.radius;
+    const free = (d: Vec3, m: number) => w.isLand(d) && !w.lotAt(d, m);
+    for (const lot of w.lots) {
+      const front = walk(R, lot.dir, lot.front, lot.depth / 2 + 4);
+      if (!free(front, 2)) continue;
+      const back = scale(lot.front, -1) as Vec3;
+      h.report(id, front, 0);
+      h.step(0.3, () => h.report(id, front, 0));
+      let crossed = false;
+      for (let m = 4; m < 50; m += 1) {
+        const e = walk(R, front, back, m);
+        if (w.lotAt(e, 0)) crossed = true;
+        if (!crossed || !free(e, 1.3)) continue;
+        const path = h.room.pathMetres(e);
+        const straight = arcMetres(front, e, R);
+        if (path !== null && path < 120 && path > straight * 1.4) return { player: front, enemy: e, path, straight, lot: lot.id };
+        break;
+      }
+    }
+    return null;
+  }
+
+  it('an enemy behind a row of buildings walks round it to the player, never on a lot', () => {
+    const h = new Harness(21, true, true);
+    h.join('a');
+    expect(h.world.lots.length).toBeGreaterThan(0);
+    const spot = behindARow(h, 'a');
+    expect(spot).not.toBeNull();
+    const { player, enemy, path, straight } = spot!;
+    const e = placeEnemy(h.room, 'grub', enemy);
+    let onLot = 0;
+    let reached = -1;
+    for (let i = 0; i < 40 / DT && reached < 0; i++) {
+      h.report('a', player, 0);
+      h.room.tick(DT);
+      h.pump();
+      if (h.world.lotAt(e.dir, 0)) onLot++;
+      if (arcMetres(e.dir, player, h.world.radius) < 1.5) reached = i * DT;
+    }
+    console.log(`behind a row: ${straight.toFixed(1)} m straight, ${path.toFixed(1)} m round; reached in ${reached.toFixed(1)} s`);
+    expect(onLot).toBe(0);
+    expect(reached).toBeGreaterThan(0);
+    // A grub walks 4.5 m/s: the way round, not a dash through the wall, and not stuck for long.
+    expect(reached).toBeLessThan((path / ENEMIES.grub.speed) * 1.5 + 2);
+  });
+
+  it('no enemy ever stands on a lot, spawned or walking, through a minute of waves', () => {
+    const h = new Harness(22, false, true);
+    for (const id of ['a', 'b', 'c']) h.join(id);
+    const r = h.room as unknown as Internals;
+    let onLot = 0;
+    let seen = 0;
+    const known = new Set<number>();
+    const lost: Array<{ kind: string; path: number | null }> = [];
+    h.step(60, () => {
+      for (const id of ['a', 'b', 'c']) h.hold(id);
+      for (const e of r.enemies) {
+        seen++;
+        if (h.world.lotAt(e.dir, e.def.radius * 0.99)) onLot++;
+        // Where it came in, it could reach someone by the streets (players die and come back elsewhere later).
+        if (known.has(e.id)) continue;
+        known.add(e.id);
+        const path = h.room.pathMetres(e.dir, e.def.radius);
+        if (path === null || path === Infinity) lost.push({ kind: e.kind, path });
+      }
+    });
+    expect(seen).toBeGreaterThan(100);
+    expect(known.size).toBeGreaterThan(5);
+    expect(onLot).toBe(0);
+    expect(lost).toEqual([]);
+  });
+
+  it('a knock-back never puts an enemy on a lot', () => {
+    const h = new Harness(23, true, true);
+    h.join('a');
+    const w = h.world;
+    const R = w.radius;
+    const r = h.room as unknown as Internals;
+    const p = r.players.get('a')!;
+    let tried = 0;
+    for (const lot of w.lots.slice(0, 60)) {
+      // The enemy just off the lot's front, the player farther out: the ram knocks it toward the wall.
+      const at = walk(R, lot.dir, lot.front, lot.depth / 2 + ENEMIES.grub.radius + 0.3);
+      if (w.lotAt(at, ENEMIES.grub.radius) || !w.isLand(at)) continue;
+      const from = walk(R, lot.dir, lot.front, lot.depth / 2 + 3);
+      p.dir = from;
+      const e = placeEnemy(h.room, 'grub', at);
+      r.ram(p, e);
+      tried++;
+      expect(w.lotAt(e.dir, 0)).toBeNull();
+      r.enemies.length = 0;
+    }
+    expect(tried).toBeGreaterThan(10);
+  });
+
+  it("a spitter's shot stops at a building and hurts nobody", () => {
+    const h = new Harness(24, true, true);
+    h.join('a');
+    const w = h.world;
+    const R = w.radius;
+    const r = h.room as unknown as Internals;
+    // A spitter behind a lot taller than the shot's arc, the player in the street in front.
+    const lot = w.lots.find((l) => l.storeys >= 2 && w.isLand(walk(R, l.dir, l.front, l.depth / 2 + 3)) && !w.lotAt(walk(R, l.dir, scale(l.front, -1) as Vec3, l.depth / 2 + 2), 0.6));
+    expect(lot).toBeDefined();
+    const player = walk(R, lot!.dir, lot!.front, lot!.depth / 2 + 3);
+    const from = walk(R, lot!.dir, scale(lot!.front, -1) as Vec3, lot!.depth / 2 + 2);
+    h.report('a', player, 0);
+    h.step(DT, () => h.hold('a'));
+    const hp = h.me('a').hp;
+    const e = placeEnemy(h.room, 'spitter', from);
+    const near = arcMetres(from, player, R);
+    expect(near).toBeLessThan(SPITTER.range);
+    r.spit(e, r.players.get('a'), near);
+    const shot = r.shots[r.shots.length - 1];
+    expect(shot.cut).toBeGreaterThan(0);
+    expect(shot.cut).toBeLessThan(1);
+    expect(w.lotAt(shot.to, 0)).not.toBeNull();
+    r.enemies.length = 0;
+    h.step(shot.duration + 0.5, () => h.report('a', player, 0));
+    expect(r.shots.length).toBe(0);
+    expect(h.me('a').hp).toBe(hp);
+  });
 });

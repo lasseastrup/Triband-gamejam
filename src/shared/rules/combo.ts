@@ -25,6 +25,7 @@ export const COMBO = {
 export const COMBO_LIMITS = {
   maxTricks: 40,
   maxSpin: 1800,
+  /** The tracker never reports a grind longer than this (it is paid for GRIND_PAID_SECONDS anyway). */
   maxGrindSeconds: 30,
   maxAirMetres: 30,
   /** No air trick takes less than this from pop to landing. */

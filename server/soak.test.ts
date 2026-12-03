@@ -58,6 +58,20 @@ function fakePack(seed: number): () => unknown[] {
 describe('soak', () => {
   it(`${PLAYERS} bots for most of a round on the real server`, async () => {
     const problems: string[] = [];
+    // What the room says, when (ms since the start): resyncs, its own clock's stalls and slow ticks (the room runs in a
+    // thread of its own, so these are its stalls, not this process's).
+    const start = performance.now();
+    const events: Array<{ t: number; event: string; fields: Record<string, unknown> }> = [];
+    // This process's own stalls: the bots' loop and the server's sockets run here. A timer every 20 ms that comes late
+    // by more than 100 ms means the process did not run (other test files starve it in a full parallel run).
+    const stalls: Array<{ t: number; ms: number }> = [];
+    let lagLast = performance.now();
+    const lagTimer = setInterval(() => {
+      const now = performance.now();
+      const late = now - lagLast - 20;
+      if (late > 100) stalls.push({ t: now - start, ms: late });
+      lagLast = now;
+    }, 20);
     const server = await startServer({
       port: 0,
       host: '127.0.0.1',
@@ -67,11 +81,21 @@ describe('soak', () => {
       messageRate: 30 * TIME_SCALE,
       messageBurst: 60 * TIME_SCALE,
       log: (level: LogLevel, event, fields) => {
+        if (event === 'resync' || event === 'clock-stall' || event === 'slow-tick') events.push({ t: performance.now() - start, event, fields: fields ?? {} });
+        // A resync is judged below, against the stalls before it.
+        if (event === 'resync') return;
         if (level === 'error' || (level === 'warn' && event !== 'clock-stall')) problems.push(`${event} ${JSON.stringify(fields)}`);
       },
     });
     const url = `ws://127.0.0.1:${server.port}/ws?room=soak`;
-    const worlds = memoWorlds(buildGameWorld, 2);
+    // The bots' worlds, built in this process (as each player's device builds its own): when, and how long each took.
+    const builds: Array<{ t: number; ms: number }> = [];
+    const worlds = memoWorlds((seed: number) => {
+      const t = performance.now();
+      const w = buildGameWorld(seed);
+      builds.push({ t: t - start, ms: performance.now() - t });
+      return w;
+    }, 2);
     // The bots live in room time: they ride, report (15 Hz), ping, bank and pick on the scaled clock.
     const roomClock = () => (performance.now() / 1000) * TIME_SCALE;
     const bots: Bot[] = [];
@@ -125,6 +149,23 @@ describe('soak', () => {
 
     for (const b of bots) b.session.close();
     await server.close();
+    clearInterval(lagTimer);
+
+    // Every resync is a problem (a player's reports refused for a second, then believed at once): the room measures a
+    // report's travel from the last place it took, so a stall of this process or of the room's clock (reports late and
+    // in a heap, the clock capped) costs at most a few refused reports, never a resync. The stalls are measured and
+    // reported beside it, so a failure under a loaded run says what was starved.
+    const roomSlowest = Math.max(0, ...events.filter((e) => e.event === 'slow-tick').map((e) => Number(e.fields.ms)));
+    const roomStalls = events.filter((e) => e.event === 'clock-stall');
+    const worst = stalls.reduce((a, b) => (b.ms > a.ms ? b : a), { t: 0, ms: 0 });
+    for (const e of events.filter((x) => x.event === 'resync')) {
+      const near = stalls.filter((x) => x.t <= e.t + 50 && x.t >= e.t - 1500).map((x) => x.ms.toFixed(0));
+      problems.push(`resync ${JSON.stringify(e.fields)} at ${(e.t / 1000).toFixed(1)} s (this process stalled ${near.join(', ') || 'never'} ms in the 1.5 s before; the room's slowest tick ${roomSlowest} ms)`);
+    }
+    console.log(
+      `soak stalls: this process's worst ${worst.ms.toFixed(0)} ms at ${(worst.t / 1000).toFixed(1)} s, ${stalls.length} over 100 ms; ` +
+        `the room's slowest tick logged ${roomSlowest} ms, its clock stalled ${roomStalls.length} times (${roomStalls.map((x) => `${(x.t / 1000).toFixed(1)} s: lost ${x.fields.lost}`).join(", ")}); the bots' worlds built here: ${builds.map((x) => `at ${(x.t / 1000).toFixed(1)} s in ${x.ms.toFixed(0)} ms`).join(", ")}; this process over 100 ms: ${stalls.map((x) => `${(x.t / 1000).toFixed(1)} s: ${x.ms.toFixed(0)} ms`).join(", ")}`,
+    );
 
     expect(problems).toEqual([]);
     expect(after.length).toBe(PLAYERS);

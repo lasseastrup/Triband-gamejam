@@ -63,7 +63,9 @@ heelflip, ↓↑ 360 shove-it, ←·← double kickflip, →·→ double heelfli
 
 Base points (before repeats decay within a combo): ollie 50, flip 200, varial 350, big flip 600, a 180 of spin 150,
 a grind 150 to 225 by style (50-50 and boardslide 150, 5-0 and nosegrind 175, noseslide and tailslide 200, smith and
-crooked 225) plus 120 per second, air off a transition 300 plus 100 per metre. A repeat within one combo is worth
+crooked 225) plus 120 per second for its first 8 seconds (a closed rail, a bowl's coping or a kerb round a
+block, never ends: what you stand on past that earns nothing more, and the combo still banks; a grind is never
+reported as longer than 30 s, the most the room takes), air off a transition 300 plus 100 per metre. A repeat within one combo is worth
 75 % of the last time. Link window 1.6 s.
 
 You start with: ollie, kickflip, pop shove-it, spins, the 50-50, the boardslide and airs off transitions.
@@ -99,6 +101,10 @@ over the horizon, never in view.
 Enemy HP and count scale with the minute of the round and the number of players: HP × (1 + 0.2 × minute) × (1 + 0.1
 per extra player); the count aims at (8 + 6 × minute) × (1 + 0.5 per extra player). A wave arrives every 5 s,
 spitters from 0:45, brutes from 1:30. At most 120 alive.
+
+In town they keep to the streets and squares. No enemy ever stands where a building stands: they find their way
+round the blocks to the nearest skater, a knock-back never puts one inside a building, and a spitter's blob stops at
+the first building in its way.
 
 ## Orbs
 
@@ -146,9 +152,11 @@ of land is too small or too broken up is rolled again, because the sea is out of
 ### Where it is going: a city planet, terraformed by skaters
 
 The above is the first planet: a nature map with skate pieces on pads (`?terraform=0` still plays it). It is being
-rebuilt into a planet the skaters have poured, paved and built on. The game plays on the first step of that now:
-the Loop, plazas, bowls, links and lanes are poured into the ground, and you start on the Loop. The city is planned
-and not built yet. Where it is going:
+rebuilt into a planet the skaters have poured, paved and built on. The game plays on the city now: its streets,
+kerbs and squares are poured, a building stands on every lot, lamps line the streets and the open ground has its
+benches, trees and market stalls. The Loop is the main street, and you start on a street. Between buildings the
+camera pulls in rather than end up inside one. Still to come: skate pieces on the squares, bowls in the park,
+paint, and a layout that looks grown rather than drawn. Where it is going:
 
 1. **From orbit** you can tell at a glance who owns it: three quarters of it is city, with rings of streets round
    one big landmark, a concrete line right round the planet, bowls sunk in like craters, painted lines and coloured
@@ -162,6 +170,13 @@ and not built yet. Where it is going:
 
 **Three quarters city** (Lasse, 2026-12-03: "Planets should be 75% city"). That is read here as three quarters of
 the planet's surface, with the sea and the wild land as the rest; the share is one number in the city plan.
+
+**A town that grew** (Lasse, 2026-12-03, on seeing the first city from orbit: "I am not a huge fan of how inorganic
+the city layout is. It is very symmetric and roads are either straight or perfect curves"). That is read here as
+the same kind of town, but not one drawn with a compass and a ruler: the middle sits off-centre, the ring roads are
+uneven loops, avenues bend and some end in a T-junction, the old town's lanes are crooked, and each district has a
+grain of its own. How far that goes is one number in the city plan. It is being built: the planet you play today
+still has the drawn layout.
 
 What a planet gets:
 

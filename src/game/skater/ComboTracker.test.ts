@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COMBO } from '../../shared/rules/combo';
+import { COMBO, COMBO_LIMITS } from '../../shared/rules/combo';
 import { MIN_GRIND_SECONDS, type ComboTrick } from '../../shared/rules/tricks';
 import { ComboTracker, type TrackerEvent } from './ComboTracker';
 
@@ -128,6 +128,17 @@ describe('ComboTracker', () => {
     r.tick([{ type: 'grindEnd', style: 'Boardslide', seconds: 0.7, jumped: false }]);
     expect(r.tracker.tricks[1].seconds).toBe(0.7);
     expect(r.tracker.linkLeft).not.toBeNull();
+  });
+
+  it('never reports a grind longer than the room takes: a 40 s grind round a closed rail is 30 s, live and at its end', () => {
+    const r = rig();
+    r.board.state.isGrinding = true;
+    r.tick([{ type: 'grindStart', style: '50-50' }], Math.round(40 / DT));
+    expect(r.tracker.tricks.map((t) => t.id)).toEqual(['50-50']);
+    expect(r.tracker.tricks[0].seconds).toBe(COMBO_LIMITS.maxGrindSeconds);
+    r.board.state.isGrinding = false;
+    r.tick([{ type: 'grindEnd', style: '50-50', seconds: 40, jumped: false }]);
+    expect(r.tracker.tricks[0].seconds).toBe(COMBO_LIMITS.maxGrindSeconds);
   });
 
   it('a grind shorter than MIN_GRIND_SECONDS is nothing', () => {

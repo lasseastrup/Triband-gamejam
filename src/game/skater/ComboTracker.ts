@@ -30,7 +30,7 @@
  *
  * No DOM, no three.js: the board is read through `TrackerBoard` and the events as plain objects.
  */
-import { COMBO } from '../../shared/rules/combo';
+import { COMBO, COMBO_LIMITS } from '../../shared/rules/combo';
 import { MIN_GRIND_SECONDS, type ComboTrick } from '../../shared/rules/tricks';
 
 /** What the tracker reads of the vendored board. */
@@ -129,7 +129,7 @@ export class ComboTracker {
       if (p) {
         p.seconds += dt;
         if (p.seconds >= MIN_GRIND_SECONDS) this.countGrind(p.seconds);
-      } else if (this.liveGrind) this.liveGrind.seconds += dt;
+      } else if (this.liveGrind) this.liveGrind.seconds = grindSeconds(this.liveGrind.seconds + dt);
     }
     if (this.list.length && this.link !== Infinity && !this.air && !this.grinding) {
       this.link -= dt;
@@ -191,7 +191,7 @@ export class ComboTracker {
         break;
       case 'grindEnd': {
         if (this.pendingGrind) this.countGrind(Math.max(this.pendingGrind.seconds, e.seconds ?? 0));
-        else if (this.liveGrind && e.seconds != null) this.liveGrind.seconds = e.seconds;
+        else if (this.liveGrind && e.seconds != null) this.liveGrind.seconds = grindSeconds(e.seconds);
         this.liveGrind = null;
         this.grinding = false;
         if (e.jumped || !board.state.anyProbeGrounded) this.beginAir(board);
@@ -247,7 +247,7 @@ export class ComboTracker {
     const p = this.pendingGrind;
     this.pendingGrind = null;
     if (!p || seconds < MIN_GRIND_SECONDS) return;
-    const trick = { id: p.id, spin: 0, seconds, metres: 0 };
+    const trick = { id: p.id, spin: 0, seconds: grindSeconds(seconds), metres: 0 };
     this.add(trick);
     this.liveGrind = this.grinding ? trick : null;
   }
@@ -255,4 +255,12 @@ export class ComboTracker {
   private landed(): void {
     if (this.list.length) this.link = this.linkWindow;
   }
+}
+
+/**
+ * A grind's seconds as reported: never more than the room takes (`COMBO_LIMITS.maxGrindSeconds`), so a grind round a
+ * closed rail still banks (it is paid for its first GRIND_PAID_SECONDS anyway) instead of the whole combo being refused.
+ */
+function grindSeconds(seconds: number): number {
+  return Math.min(seconds, COMBO_LIMITS.maxGrindSeconds);
 }

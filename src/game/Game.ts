@@ -12,6 +12,8 @@ import { Ghosts } from './Ghosts';
 import type { Command, GameInput, InputDevice, InputSource, MenuAction } from './input/Input';
 import { Match, type MatchHost } from './Match';
 import { SteerInput } from './TestDrive';
+import type { Buildings } from '../buildings/Buildings';
+import { TitleCity } from './TitleCity';
 import { TitleOrbit } from './TitleOrbit';
 
 /**
@@ -75,6 +77,8 @@ export class Game implements CameraRig, MatchHost {
   target: Target | null = null;
   ghosts: Ghosts | null = null;
   titleWorld: GameWorld | null = null;
+  /** The title planet's streets, landforms and buildings (null: a world without a city), shown while no match shows its own world. */
+  titleCity: TitleCity | null = null;
   /** Why the last match ended (shown on the title, read by tests). */
   lastEnd: string | null = null;
   private assetsReady: Promise<GameAssets> | null = null;
@@ -94,6 +98,7 @@ export class Game implements CameraRig, MatchHost {
   worstFrame = 0;
   private worstAcc = 0;
   private starting = false;
+  private titleCityShown = false;
 
   constructor(
     readonly app: App,
@@ -119,10 +124,17 @@ export class Game implements CameraRig, MatchHost {
   /** Builds the title's world, loads what Play needs and finds out where to play. */
   async boot(): Promise<void> {
     this.setStatus('Forming a tiny planet…');
+    // Where Play will connect, asked at once (at most 1.5 s for the server's answer): known before the phase says
+    // 'title', while the title's planet and city are built.
+    const targetAsked = chooseTarget();
     await nextFrame();
     const world = new GameWorld(worldSpec(this.options.seed, 0, terraformFrom(this.options.params)));
     this.titleWorld = world;
-    this.app.showWorld(world.spec.params, world.terrain, world.props);
+    // Its city first, so the streets are never holes in the drawn (open) terrain.
+    this.titleCity = await TitleCity.create(world, this.app, this.app.quality.level);
+    this.app.showWorld(world.spec.params, world.terrain, world.props, world.openTerrainIndices());
+    this.showTitleCity();
+    this.target = await targetAsked.catch(() => null);
     this.setPhase('title');
     document.body.classList.add('ready');
     // A solo-only build (VITE_SOLO: the artifact) has no room to offer: the name and Play only.
@@ -132,7 +144,7 @@ export class Game implements CameraRig, MatchHost {
     this.assetsReady = loadAssets((done, total) => {
       if (this.phase === 'title' && done < total && !this.startFailed) this.setStatus(`Loading the skate park… ${done}/${total}`);
     });
-    const started = await startUp({ assets: () => this.assetsReady!, target: () => chooseTarget() });
+    const started = await startUp({ assets: () => this.assetsReady!, target: () => targetAsked });
     if (!started.ok) {
       // Nothing to play: say why, in place of Play, and keep saying it.
       this.startFailed = started.message;
@@ -168,6 +180,14 @@ export class Game implements CameraRig, MatchHost {
     } catch {
       this.hud.setConnection('online', 'Online');
     }
+  }
+
+  /** The title's city stands on the planet until a match shows its own world, and again after it. */
+  private showTitleCity(): void {
+    const on = !!this.titleCity && !this.match?.shownWorld;
+    if (on === this.titleCityShown) return;
+    this.titleCityShown = on;
+    this.titleCity?.show(this.app, on);
   }
 
   private setPhase(phase: GamePhase): void {
@@ -245,7 +265,8 @@ export class Game implements CameraRig, MatchHost {
     this.hud.setRound({ phase: 'waiting', index: 0, seed: 0, attempt: 0, terraform: false, world: 0, label: '', endsAt: null, next: null });
     this.input.disableTouch();
     const w = this.titleWorld;
-    if (w) this.app.showWorld(w.spec.params, w.terrain, w.props);
+    if (w) this.app.showWorld(w.spec.params, w.terrain, w.props, w.openTerrainIndices());
+    this.showTitleCity();
     this.setStatus(lasting ?? null);
     this.setPhase('title');
     if (why !== 'left') this.hud.setConnection(this.target?.kind === 'server' ? 'offline' : 'solo', why);
@@ -290,6 +311,8 @@ export class Game implements CameraRig, MatchHost {
     } else {
       this.orbit.update(dt);
     }
+    this.showTitleCity();
+    if (this.titleCityShown) this.titleCity!.update(this.app, this.clock);
     const phase = m?.session.round?.phase;
     input.render(!!m && phase === 'playing' && !this.paused && m.alive);
     hud.update(now);
@@ -392,7 +415,15 @@ export class Game implements CameraRig, MatchHost {
       // The last frame's draw calls and triangles (the renderer's count of its last render), the dressing's share.
       render: { calls: info.render.calls, triangles: info.render.triangles },
       dressing: view ? { drawn: view.dressing.stats.drawn, triangles: view.dressing.stats.triangles.total } : null,
+      // The city: the world's lots, the buildings standing on them (the round's, or the title's while it shows), their
+      // triangles and what they took (ms: designs, meshing, the constructor; prebaked: baked ahead by prewarm).
+      // The chase camera among the buildings: metres pulled in on the last frame, frames it was pulled in.
+      camera: view ? { pulled: Math.round(view.street.pulled * 100) / 100, pulledFrames: view.street.pulledFrames } : null,
+      city: world ? cityState(world, view?.buildings ?? (this.titleCityShown ? this.titleCity?.buildings : null) ?? null, view ? 'round' : 'title') : null,
       counts: m ? { ...m.counts } : null,
+      bailsBy: m ? { ...m.bailsBy } : null,
+      between: m ? m.between.map((x) => ({ ...x })) : [],
+      titleTiles: this.titleCity ? { ...this.titleCity.tiles, boot: { ...this.titleCity.ms } } : null,
       firstOfferAt: m?.firstOfferAt ?? null,
       roundStartedAt: m?.roundStartedAt ?? null,
       buildMs: m ? (Object.fromEntries(Object.entries(m.buildMs).map(([k, v]) => [k, Math.round(v)])) as Record<keyof typeof m.buildMs, number>) : null,
@@ -422,3 +453,15 @@ function nextFrame(): Promise<void> {
 const round1 = (v: number) => Math.round(v * 10) / 10;
 const round2 = (v: number) => Math.round(v * 100) / 100;
 const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+function cityState(world: GameWorld, b: Buildings | null, on: 'round' | 'title') {
+  return {
+    on,
+    lots: world.lots.length,
+    hasCity: !!world.city,
+    buildings: b ? b.stats.lots : 0,
+    triangles: b ? b.stats.triangles : 0,
+    prebaked: b ? b.prebaked : false,
+    ms: b ? { design: Math.round(b.stats.ms.design), mesh: Math.round(b.stats.ms.mesh), total: Math.round(b.stats.ms.total) } : null,
+  };
+}

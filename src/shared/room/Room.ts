@@ -91,6 +91,7 @@ import {
 } from '../rules';
 import { buildGameWorld, type GameWorld } from '../world';
 import { TERRAFORM } from '../world/constants';
+import { WALK, WalkField, WalkGrid, type WalkWorld } from './walkField';
 
 export interface RoomOptions {
   /** The room's seed: round n is played on the world of `mixSeed(seed, n)`, and all its dice come from it. */
@@ -135,6 +136,11 @@ interface Player {
   speed: number;
   q: Quat;
   flags: number;
+  /**
+   * Room time of `pos`: the last report taken (or the room's own placing). A report may be as far from `pos` as the
+   * fastest skater goes in the time since: counted from the last place TAKEN, not the last report, or one refused
+   * report (a lag spike, a starved room clock) would refuse every report after it until the resync.
+   */
   reportAt: number;
   /** The next report may jump (a spawn or a water bail put the skater somewhere new). */
   teleportOk: boolean;
@@ -192,12 +198,34 @@ interface Enemy {
 interface Shot {
   id: number;
   from: Vec3;
+  /** Where it comes down, or where it hits a building (`cut` < 1). */
   to: Vec3;
   tangent: Vec3;
+  /** The whole flight's angle and seconds, from the spitter to its target. */
   angle: number;
   t0: number;
   duration: number;
+  /** The share of the flight it flies: 1, or less where a building stands in its way (it splats there, hurting nobody). */
+  cut: number;
 }
+
+/** Metres a lot's storey stands, about (a shot lower than a lot's roof over it hits its wall). */
+const STOREY_METRES = 3;
+/** Metres: closer than this an enemy goes straight at its target instead of down the field. */
+const FINAL_APPROACH = 4;
+/** Radians an enemy tries turning by when its way is blocked, in order. */
+const TURNS = [0, 0.6, -0.6, 1.3, -1.3];
+/** The walk grids' margins: a small walker's (grubs, spitters) and a large one's (brutes), a little over their radii. */
+const WALK_MARGINS = [WALK.margin, 1.35];
+/** Cells of walk grid work per tick: a few milliseconds (the largest planet's two grids take about 3.5 s of ticks). */
+const WALK_SLICE_CELLS = 10000;
+
+/** Which walk grid a walker of `radius` uses. */
+function sizeOf(radius: number): number {
+  return radius <= WALK_MARGINS[0] - 0.1 ? 0 : 1;
+}
+/** Metres: the largest walker's radius (where one spawns, any kind may stand). */
+const LARGEST_WALKER = Math.max(...Object.values(ENEMIES).map((d) => d.radius));
 
 interface Orb {
   id: number;
@@ -290,6 +318,91 @@ export class Room {
 
   get world(): GameWorld {
     return this._world;
+  }
+
+  /**
+   * The walk grids of this round's world (small walkers, large ones) and the fields to the players over them (built on
+   * first need, dropped with the world).
+   */
+  private walkGrids: readonly WalkGrid[] = [];
+  private walkFields: WalkField[] = [];
+  private walkFor: GameWorld | null = null;
+  /** This room's walk grids by world: the current round's and, in the results, the next one's. */
+  private readonly gridCache = new Map<GameWorld, readonly WalkGrid[]>();
+  /** The tick a field was last rebuilt on. */
+  private walkBuiltOn = -1;
+
+  private standable(d: Vec3, radius: number): boolean {
+    return standable(this._world, d, radius);
+  }
+
+  /** A world's walk grids, this room's own (the ones of worlds no longer current or next are let go). */
+  private walkGridsOf(w: GameWorld): readonly WalkGrid[] {
+    let g = this.gridCache.get(w);
+    if (!g) {
+      for (const k of [...this.gridCache.keys()]) if (k !== this._world && k !== this.upcoming) this.gridCache.delete(k);
+      this.gridCache.set(w, (g = makeWalkGrids(w)));
+    }
+    return g;
+  }
+
+  /**
+   * Builds this world's walk grids on, a slice a tick (`WALK_SLICE_CELLS`), and in the results the next world's: no tick
+   * carries the whole of a grid (a tenth of a second or more on the largest planet, a stall for everyone in the room).
+   * Until they are ready the enemies keep the rule without a field: straight at you, turning when blocked, off the lots.
+   */
+  private prepareWalk(): void {
+    // A calm room has no enemies (unless a test or tool puts some in).
+    if (this.calm && this.enemies.length === 0) return;
+    const grids = this.walkGridsOf(this._world);
+    if (!grids[1].ready) grids[1].build(WALK_SLICE_CELLS);
+    else if (this.upcoming && this.phaseName === 'results') {
+      const next = this.walkGridsOf(this.upcoming);
+      if (!next[1].ready) next[1].build(WALK_SLICE_CELLS);
+    }
+  }
+
+  /**
+   * The field for walkers of `size` (0 small, 1 large) to the players, up to date (null with nobody on the planet, or
+   * while the grids are still being built; `now`: build them to the end first, for tests and tools).
+   */
+  private field(skaters: readonly Player[], size: number, now = false): WalkField | null {
+    if (this.walkFor !== this._world) {
+      const grids = this.walkGridsOf(this._world);
+      if (now) grids[1].build();
+      if (!grids[1].ready) return null;
+      this.walkGrids = grids;
+      this.walkFields = grids.map((g) => new WalkField(g));
+      this.walkFor = this._world;
+    }
+    const f = this.walkFields[size];
+    if (skaters.length === 0) return null;
+    // One field rebuilt a tick at most (the other waits a tick): a tick never carries both.
+    if ((this.walkBuiltOn !== this.ticks || f.builds === 0) && f.stale(skaters, this.time)) {
+      f.build(skaters, this.time);
+      this.walkBuiltOn = this.ticks;
+    }
+    return f;
+  }
+
+  /** Walk-grid numbers for tests and the soak: cells, the grids' build ms, the fields' builds and their last ms. */
+  walkStats(): { cells: number; gridMs: number; builds: number; lastMs: number } | null {
+    if (this.walkFor !== this._world || !this.walkFields.length) return null;
+    return {
+      cells: this.walkGrids[0].count,
+      gridMs: this.walkGrids[0].ms + this.walkGrids[1].ms,
+      builds: this.walkFields[0].builds + this.walkFields[1].builds,
+      lastMs: this.walkFields[0].lastMs + this.walkFields[1].lastMs,
+    };
+  }
+
+  /**
+   * Path metres from `dir` to the nearest player as an enemy of `radius` walks, round the buildings (Infinity: no way;
+   * null: nobody on the planet).
+   */
+  pathMetres(dir: Vec3, radius = 0.5): number | null {
+    const f = this.field(this.admitted().filter((p) => p.alive && p.pos), sizeOf(radius), true);
+    return f ? f.metres(dir) : null;
   }
 
   get phase(): RoundPhase {
@@ -400,6 +513,7 @@ export class Room {
     this.time += dt;
     this.ticks++;
     this.stepPhase();
+    this.prepareWalk();
     if (this.phaseName === 'playing') {
       this.stepPlayers(dt);
       this.stepSpawning();
@@ -608,7 +722,6 @@ export class Room {
     const R = this._world.radius;
     const r = Math.hypot(pos[0], pos[1], pos[2]);
     const since = this.time - p.reportAt;
-    p.reportAt = this.time;
     // Positions the rules use must be on this planet and reachable from the last one.
     if (r < 0.7 * R || r > 1.6 * R) return;
     if (p.pos && !p.teleportOk && distance(pos, p.pos) > MAX_TRAVEL * since + TELEPORT_SLACK) {
@@ -619,6 +732,7 @@ export class Room {
     }
     p.refusedSince = null;
     p.teleportOk = false;
+    p.reportAt = this.time;
     p.pos = pos;
     p.dir = normalize(pos);
     p.vertex = this._world.nearestVertex(p.dir, p.vertex);
@@ -922,6 +1036,9 @@ export class Room {
 
   private stepSpawning(): void {
     if (this.calm || this.time < this.nextWave) return;
+    // The first wave waits for the walk grids (a few seconds of slices at a round's start): every enemy comes in where
+    // it can reach someone.
+    if (!this.walkGridsOf(this._world)[1].ready) return;
     this.nextWave = this.time + SPAWNING.interval;
     const skaters = this.admitted().filter((p) => p.alive && p.pos);
     if (skaters.length === 0) return;
@@ -933,17 +1050,24 @@ export class Room {
     const total = kinds.reduce((s, k) => s + mix[k], 0);
     const R = this._world.radius;
     const dirs = skaters.map((p) => p.dir);
+    const field = this.field(skaters, 1);
+    // Where any walker can stand (off the lots by the largest one's radius) and reach someone by the streets: not in a
+    // closed yard.
+    const ok = (d: Vec3) =>
+      this.standable(d, LARGEST_WALKER) &&
+      (!field || field.metres(d) < Infinity) &&
+      this.minDist(d, dirs) >= SPAWNING.outOfSight;
     for (let i = 0; i < want; i++) {
       const anchor = skaters[this.spawnAnchor++ % skaters.length];
       let at: Vec3 | null = null;
       for (let tries = 0; tries < 12 && !at; tries++) {
         const t = turnTangent(anchor.dir, anyTangent(anchor.dir), this.rng.range(0, Math.PI * 2));
         const d = moveAlong(anchor.dir, t, this.rng.range(SPAWNING.ringMin, SPAWNING.ringMax) / R);
-        if (this._world.onMainland(d) && this._world.isLand(d) && this.minDist(d, dirs) >= SPAWNING.outOfSight) at = d;
+        if (ok(d)) at = d;
       }
       if (!at) {
         const d = this._world.randomDrySpot(this.rng, dirs, SPAWNING.outOfSight);
-        if (this.minDist(d, dirs) >= SPAWNING.outOfSight) at = d;
+        if (ok(d)) at = d;
       }
       // Never spawn in view: a planet too crowded to hide one simply gets fewer.
       if (!at) continue;
@@ -978,6 +1102,8 @@ export class Room {
   private stepEnemies(dt: number): void {
     const R = this._world.radius;
     const skaters = this.admitted().filter((p) => p.alive && p.pos);
+    const small = this.enemies.length ? this.field(skaters, 0) : null;
+    const large = this.enemies.length ? this.field(skaters, 1) : null;
     for (const e of [...this.enemies]) {
       if (e.hp <= 0) continue;
       let target: Player | null = null;
@@ -991,7 +1117,7 @@ export class Room {
       }
       const near = 2 * R * Math.asin(Math.min(1, Math.sqrt(best) / 2));
       const stunned = this.time < e.stunUntil;
-      if (target && !stunned) this.moveEnemy(e, target, near, dt, R);
+      if (target && !stunned) this.moveEnemy(e, target, near, dt, R, sizeOf(e.def.radius) === 0 ? small : large);
       if (target && e.kind === 'spitter' && !stunned && this.time >= e.nextShot && near <= SPITTER.range) {
         e.nextShot = this.time + SPITTER.shotEvery;
         this.spit(e, target, near);
@@ -1013,12 +1139,18 @@ export class Room {
     }
   }
 
-  private moveEnemy(e: Enemy, target: Player, near: number, dt: number, R: number): void {
-    let toward = tangentToward(e.dir, target.dir);
-    if (!toward) return;
+  private moveEnemy(e: Enemy, target: Player, near: number, dt: number, R: number, field: WalkField | null): void {
+    const straight = tangentToward(e.dir, target.dir);
+    if (!straight) return;
+    // The way round the buildings: down the field to the nearest player; the last few metres straight at them.
+    const path = field ? field.metres(e.dir) : Infinity;
+    let toward: Vec3 | null = straight;
+    if (field && near > FINAL_APPROACH && path < Infinity) toward = field.downhill(e.dir) ?? straight;
     if (e.kind === 'spitter') {
-      if (near < SPITTER.keepAway - SPITTER.band) toward = scale(toward, -1) as Vec3;
-      else if (near <= SPITTER.keepAway + SPITTER.band) toward = null;
+      // It keeps its distance by the streets: it comes on while the way to you is long, and backs off only when close.
+      const way = path < Infinity ? path : near;
+      if (near < SPITTER.keepAway - SPITTER.band) toward = scale(straight, -1) as Vec3;
+      else if (way <= SPITTER.keepAway + SPITTER.band) toward = null;
     }
     // Give way to neighbours so a swarm spreads out instead of stacking.
     let push: Vec3 = [0, 0, 0];
@@ -1041,19 +1173,22 @@ export class Room {
     if (!along) return;
     const slow = this.time < e.slowUntil ? e.slowFactor : 1;
     const step = (e.def.speed * slow * dt) / R;
-    for (const turn of [0, 0.6, -0.6, 1.3, -1.3]) {
+    for (const turn of TURNS) {
       const t = turn === 0 ? along : turnTangent(e.dir, along, turn);
-      const next = moveAlong(e.dir, t, step);
-      const v = this._world.nearestVertex(next, e.vertex);
-      // Dry ground of the mainland, or poured concrete. The nearest vertex alone lets a walker wade a cell into the
-      // shallows (up to 0.55 m under on poured room 1234), and a bowl's floor is dug below the sea in the mesh, so its
-      // vertices are not mainland although the concrete is dry (386 m² of bowl floor on room 1234's planet).
-      if (this._world.isLand(next) && (this._world.mainland[v] || this._world.nearPoured(next, 0))) {
-        e.dir = next;
-        e.vertex = v;
-        return;
-      }
+      if (this.stepEnemy(e, t, step)) return;
     }
+    // Pressed against a wall with every turn blocked: back to the middle of its cell, which the field keeps clear.
+    const back = field?.toCentre(e.dir);
+    if (back) this.stepEnemy(e, back, step);
+  }
+
+  /** One step along `t` if it lands where the enemy may stand: dry ground or poured concrete, its own radius off every lot. */
+  private stepEnemy(e: Enemy, t: Vec3, step: number): boolean {
+    const next = moveAlong(e.dir, t, step);
+    if (!this.standable(next, e.def.radius)) return false;
+    e.dir = next;
+    e.vertex = this._world.nearestVertex(next, e.vertex);
+    return true;
   }
 
   private ram(p: Player, e: Enemy): void {
@@ -1062,10 +1197,10 @@ export class Room {
     if (p.stats.ramStun > 0) e.stunUntil = this.time + p.stats.ramStun;
     const away = tangentToward(p.dir, e.dir) ?? anyTangent(p.dir);
     const knocked = moveAlong(e.dir, away, RAM.knockback / this._world.radius);
-    const v = this._world.nearestVertex(knocked, e.vertex);
-    if (this._world.mainland[v]) {
+    // Knocked back only onto ground it may stand on: never onto a lot (into a wall) or into the sea.
+    if (this.standable(knocked, e.def.radius)) {
       e.dir = knocked;
-      e.vertex = v;
+      e.vertex = this._world.nearestVertex(knocked, e.vertex);
     }
     this.hurtEnemy(e, RAM.damage * p.stats.ramFactor, p);
   }
@@ -1073,23 +1208,38 @@ export class Room {
   private spit(e: Enemy, target: Player, near: number): void {
     const t = tangentToward(e.dir, target.dir);
     if (!t) return;
-    const angle = near / this._world.radius;
+    const R = this._world.radius;
+    // Along its arc every half metre: the first lot it passes lower than the roof of stops it there.
+    let cut = 1;
+    let to = target.dir;
+    for (let m = 0.5; m < near; m += 0.5) {
+      const k = m / near;
+      const d = moveAlong(e.dir, t, m / R);
+      const lot = this._world.lotAt(d, 0);
+      if (lot && 4 * SPITTER.shotArc * k * (1 - k) < lot.storeys * STOREY_METRES) {
+        cut = k;
+        to = d;
+        break;
+      }
+    }
     this.shots.push({
       id: this.nextId++,
       from: e.dir,
-      to: target.dir,
+      to,
       tangent: t,
-      angle,
+      angle: near / R,
       t0: this.time,
       duration: Math.max(0.3, near / SPITTER.shotSpeed),
+      cut,
     });
   }
 
   private stepShots(): void {
     for (let i = this.shots.length - 1; i >= 0; i--) {
       const s = this.shots[i];
-      if (this.time - s.t0 < s.duration) continue;
+      if (this.time - s.t0 < s.duration * s.cut) continue;
       this.shots.splice(i, 1);
+      if (s.cut < 1) continue; // it splats on a wall
       for (const p of this.admitted()) {
         if (!p.alive || !p.pos || p.height > CONTACT.reach + 1) continue;
         if (this.near(s.to, p.dir, SPITTER.shotRadius)) this.hurtPlayer(p, SPITTER.shotDamage, {});
@@ -1201,7 +1351,7 @@ export class Room {
       return [x.id, ENEMY_KINDS.indexOf(x.kind), r4(x.dir[0]), r4(x.dir[1]), r4(x.dir[2]), r2(Math.max(0, x.hp) / x.maxHp), status];
     });
     const s: ShotRow[] = this.shots.map((x) => {
-      const k = Math.min(1, (this.time - x.t0) / x.duration);
+      const k = Math.min(x.cut, (this.time - x.t0) / x.duration);
       const d = moveAlong(x.from, x.tangent, x.angle * k);
       return [x.id, r4(d[0]), r4(d[1]), r4(d[2]), r2(4 * SPITTER.shotArc * k * (1 - k))];
     });
@@ -1307,6 +1457,27 @@ export class Room {
 }
 
 /** Squared straight-line distance between two unit directions. */
+/**
+ * Where an enemy of `radius` may stand: the world's one rule for walkers (`walkable`: dry, reachable, never on a lot),
+ * and no lot within its radius either.
+ */
+function standable(w: GameWorld, d: Vec3, radius: number): boolean {
+  return w.walkable(d) && (radius <= 0 || !w.lotAt(d, radius));
+}
+
+/**
+ * A world's two walk grids, made empty (`build` fills them, in slices). Each room makes its own, even for a world it
+ * shares (the tests' cache): how far a grid is built is part of the room's state, so the same inputs play the same.
+ */
+function makeWalkGrids(w: GameWorld): readonly WalkGrid[] {
+  {
+    const world: WalkWorld = { radius: w.radius, standable: (d) => standable(w, d, 0), lotAt: (d, m) => w.lotAt(d, m) };
+    // The large one builds the small one, its base, first.
+    const small = new WalkGrid(world, WALK_MARGINS[0]);
+    return [small, new WalkGrid(world, WALK_MARGINS[1], small)];
+  }
+}
+
 function chord2(a: Vec3, b: Vec3): number {
   const x = a[0] - b[0];
   const y = a[1] - b[1];
