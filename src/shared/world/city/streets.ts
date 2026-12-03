@@ -75,10 +75,14 @@ function outlineAt(o: CityOutline, a: number): { r: number; shore: number } {
 }
 
 /** The Edge Road's centre line: the outline moved in by a verge or a quay and half an avenue, corners about EDGE.step apart. */
+/** The deviation of the shore's easing along the Edge Road, in fine bearings (256 to the turn). */
+const EASE = 8;
+
 function edgeRoad(o: CityOutline, chart: CityChart): { pts: P[]; shore: number[] } {
   const N = 256;
   const avenue = halfWidth(ROAD_CLASSES.avenue);
-  // The shore eased over a few bearings, so the road bends from verge to quay instead of stepping.
+  // The shore eased over a long stretch (a deviation of EASE fine bearings, about 12 m on a tiny planet), so the road
+  // swings gently from verge to quay instead of kinking: a kink is a corner the lots behind it cannot follow.
   const fine: { p: P; shore: number }[] = [];
   for (let i = 0; i < N; i++) {
     const a = (TAU * i) / N;
@@ -86,8 +90,8 @@ function edgeRoad(o: CityOutline, chart: CityChart): { pts: P[]; shore: number[]
     const s = snapUnit(Math.sin(a));
     let w = 0;
     let tw = 0;
-    for (let d = -6; d <= 6; d++) {
-      const k = Math.exp(-(d * d) / 8);
+    for (let d = -3 * EASE; d <= 3 * EASE; d++) {
+      const k = snapUnit(Math.exp(-(d * d) / (2 * EASE * EASE)));
       w += outlineAt(o, a + (d * TAU) / N).shore * k;
       tw += k;
     }
@@ -281,7 +285,7 @@ function assignKinds(cells: CellDraft[]): void {
  * and the street ends (tees), each with the side of the road it came from, so a street end across the road can join
  * it in a crossing.
  */
-class JunctionLog {
+export class JunctionLog {
   private readonly points = new Map<number, { p: P; side: number; tee: boolean }[]>();
 
   constructor(private readonly chart: CityChart) {}
@@ -289,6 +293,11 @@ class JunctionLog {
   fixed(road: number, a: P, b: P): void {
     this.add(road, a, 0, false);
     this.add(road, b, 0, false);
+  }
+
+  /** A street end another chart already put on this road (round three: a neighbouring cell's), from `side`. */
+  tee(road: number, p: P, side: number): void {
+    this.add(road, p, side, true);
   }
 
   private add(road: number, p: P, side: number, tee: boolean): void {
@@ -323,6 +332,11 @@ class JunctionLog {
     for (const q of this.points.get(road) ?? []) if (q.p[0] === p[0] && q.p[1] === p[1]) q.tee = false;
   }
 
+  /** Every street end on a road, with the side it came from (round three hands them to the cell across the road). */
+  teeSides(road: number): { p: P; side: number }[] {
+    return (this.points.get(road) ?? []).filter((q) => q.side !== 0).map((q) => ({ p: q.p, side: q.side }));
+  }
+
   tees(): Map<number, P[]> {
     const out = new Map<number, P[]>();
     for (const [road, list] of this.points) {
@@ -342,7 +356,7 @@ class JunctionLog {
 }
 
 /** One neighbourhood's grid and the cuts made along it. */
-class Cutter {
+export class Cutter {
   private readonly offA: number;
   private readonly offB: number;
 

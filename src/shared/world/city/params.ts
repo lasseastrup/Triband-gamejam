@@ -109,11 +109,16 @@ export const BLOCKS = {
   /** A piece smaller than this (true m²) or with a corner sharper than this (degrees) is a pocket plaza. */
   pocketArea: 250,
   pocketAngle: 60,
-  /** A neighbourhood's square takes about this share of its block (a block too small for that is the square). */
+  /**
+   * A neighbourhood's square takes about this share of its block, but leaves at least `restMin` to build on and is
+   * at least `squareMin` itself (true m²); a block too small for both is the square whole.
+   */
   squareShare: 0.35,
-  /** The share of the block area that should be open (plaza, park, quay). */
-  openMin: 0.35,
-  openMax: 0.45,
+  restMin: 260,
+  squareMin: 100,
+  /** The share of the block area that should be open (plaza, park, quay): what the plans aim at, not a rule. */
+  openMin: 0.4,
+  openMax: 0.6,
   /** The central plaza aims for this across (true metres). */
   plazaMin: 35,
   plazaMax: 45,
@@ -141,5 +146,14 @@ export const LOT_STYLE: Record<DistrictKind, LotStyle> = {
 /** The landmark: its footprint and storeys (the tallest thing on the planet). */
 export const LANDMARK = { width: 14, depth: 14, storeys: 12 };
 
-/** Lots keep this far clear of a block's other edges at a corner (true metres): a gap, not a sliver. */
-export const LOT_CORNER = 0.5;
+/**
+ * Lots keep this far clear of a block's other edges and of the rows already there (true metres): at a corner the two
+ * rows all but touch, so the street sees a wall round it and not a slot into the yard.
+ */
+export const LOT_CORNER = 0.1;
+
+/** No lot shallower than this (true metres): a front too thin for the style's depth still gets a row this deep. */
+export const LOT_MIN_DEPTH = 6.5;
+
+/** No lot narrower than this (true metres): a stretch of front shorter than it is a gap into the yard. */
+export const LOT_MIN_WIDTH = 5;

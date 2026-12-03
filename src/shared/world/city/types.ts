@@ -158,6 +158,11 @@ export interface CityStats {
   /** Cubic metres of natural ground above the level inside the outline (cut) and of sea and hollows below it (fill). */
   cut: number;
   fill: number;
+  /**
+   * The share of the length of the built blocks' street fronts that has a lot standing on it (a works lot's loading
+   * apron counts): how much of the streets have a wall. Added in round two.
+   */
+  frontCover: number;
 }
 
 export interface CityPlan {

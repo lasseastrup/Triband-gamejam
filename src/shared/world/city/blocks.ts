@@ -10,7 +10,7 @@
  * Besides the pieces: the Ring's median, one strip per side stopping short of the junctions; and outside the Edge
  * Road, the quay along the shore and the verge inland, out to the outline.
  */
-import { area, centroid, clipHalf, dist, inset, interiorAngle, snap, snapP, snapUnit, type P } from './geom';
+import { area, centroid, clipHalf, dist, inset, snap, snapP, snapUnit, type P } from './geom';
 import { BLOCKS, ROAD_CLASSES, halfWidth } from './params';
 import type { RoadDraft, StreetPlan } from './streets';
 import type { BlockUse, CityChart, CityOutline, DistrictKind } from './types';
@@ -33,20 +33,14 @@ export interface BlockDraft {
 const TAU = 2 * Math.PI;
 
 /** True area of a chart polygon (the scale at its middle, squared). */
-function trueArea(chart: CityChart, poly: readonly P[]): number {
+export function trueArea(chart: CityChart, poly: readonly P[]): number {
   const [cx, cz] = centroid(poly);
   const s = chart.scaleAt(cx, cz);
   return snap(area(poly) * s * s);
 }
 
-function minAngle(poly: readonly P[]): number {
-  let m = 360;
-  for (let i = 0; i < poly.length; i++) m = Math.min(m, interiorAngle(poly, i));
-  return m;
-}
-
 /** A piece moved in to the back of its roads' pavements. */
-function pieceBlock(chart: CityChart, roads: readonly RoadDraft[], poly: readonly P[], ids: readonly number[]): { poly: P[]; roads: number[]; pavements: number[] } | null {
+export function pieceBlock(chart: CityChart, roads: readonly Pick<RoadDraft, 'cls'>[], poly: readonly P[], ids: readonly number[]): { poly: P[]; roads: number[]; pavements: number[] } | null {
   const n = poly.length;
   const wa: number[] = [];
   const wb: number[] = [];
@@ -72,7 +66,9 @@ export function buildBlocks(chart: CityChart, outline: CityOutline, plan: Street
     const a = trueArea(chart, b.poly);
     const downtown = piece.cell === 0;
     // A big block with one sharp corner is still built: its lots leave the corner open.
-    const pocket = !downtown && (a < BLOCKS.pocketArea || (minAngle(b.poly) < BLOCKS.pocketAngle && a < 2 * BLOCKS.pocketArea));
+    // Only the scraps are pockets here: a thin wedge gets a row along its long front, and becomes a pocket plaza only
+    // if no row fits (planCity decides that after lotting).
+    const pocket = !downtown && a < BLOCKS.pocketArea;
     out.push({
       ...b,
       use: downtown || pocket ? 'plaza' : 'built',
@@ -262,27 +258,17 @@ function edgeOn(tagged: { p: P; road: number }[], p: P, q: P): number {
 }
 
 /**
- * Cut a square off one end of a block: across its longest front, at the end nearer `toward`, about `share` of its
- * area. Returns [square, the rest]; the cut between them faces no road. Null when either comes out too small.
+ * Cut a square off one end of a block: the end toward `toward` (the Ring's side, or the Edge Road's), with a cut
+ * square to the line from the block's middle to it, about `share` of its area. Returns [square, the rest]; the cut
+ * between them faces no road. Null when either comes out too small.
  */
 export function squareOff(chart: CityChart, b: BlockDraft, share: number, toward: P): [BlockDraft, BlockDraft] | null {
-  const n = b.poly.length;
-  let best = -1;
-  let bestL = -1;
-  for (let i = 0; i < n; i++) {
-    if (b.roads[i] < 0) continue;
-    const l = dist(b.poly[i], b.poly[(i + 1) % n]);
-    if (l > bestL) {
-      bestL = l;
-      best = i;
-    }
-  }
-  if (best < 0) return null;
-  const a = b.poly[best];
-  const e = b.poly[(best + 1) % n];
-  let ux = (e[0] - a[0]) / bestL;
-  let uz = (e[1] - a[1]) / bestL;
-  // u runs toward the far end: the square is the part with u below the cut.
+  const [cx, cz] = centroid(b.poly);
+  const l = dist([cx, cz], toward);
+  if (l <= 0) return null;
+  // u runs away from `toward`: the square is the part with u below the cut.
+  let ux = snapUnit((cx - toward[0]) / l);
+  let uz = snapUnit((cz - toward[1]) / l);
   let lo = Infinity;
   let hi = -Infinity;
   for (const p of b.poly) {

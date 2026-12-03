@@ -11,10 +11,11 @@
  */
 import { Rng, mixSeed } from '../../../core/rng';
 import type { Vec3 } from '../../math';
-import { lotLocal, lotAxes, lotPoint, lotRow, type Lot, type LotUse, type RowLot } from '../lots';
+import { lotLocal, lotAxes, lotRow, type Lot, type LotUse, type RowLot } from '../lots';
 import type { BlockDraft } from './blocks';
 import { centroid, dist, pointIn, segDist2, segmentsCross, snap, snapP, snapUnit, type P } from './geom';
-import { LOT_CORNER, LOT_STYLE } from './params';
+import { APRON, lotQuad } from './measure';
+import { LOT_CORNER, LOT_MIN_DEPTH, LOT_MIN_WIDTH, LOT_STYLE } from './params';
 import type { CityChart, DistrictKind, RoadClass } from './types';
 
 const RANK: Record<RoadClass, number> = { boulevard: 4, avenue: 3, street: 2, lane: 1 };
@@ -38,6 +39,12 @@ export interface LotContext {
   /** The Ring's chart radius and the outline's mean, for the skyline. */
   ringR: number;
   mean: number;
+  /** Roads with a quay across them (Edge Road stretches by the sea): their fronts get the harbour's sheds. */
+  harbourRoads: ReadonlySet<number>;
+  /** The Ring's sides: their fronts get the tallest buildings the district allows. */
+  ringRoads: ReadonlySet<number>;
+  /** How far down the skyline a block is (0 by the plaza, 1 at the edge); round one works it out from ringR and mean. */
+  fallOf?: (block: BlockDraft) => number;
 }
 
 interface Front {
@@ -63,17 +70,26 @@ export function lotBlock(ctx: LotContext, block: BlockDraft, blockIndex: number,
     .filter((f) => f.road >= 0 && block.pavements[f.i] > 0)
     .map((f) => ({ ...f, rank: RANK[ctx.classes[f.road]], len: dist(poly[f.i], poly[(f.j + 1) % n]) }));
   fronts.sort((a, b) => b.rank - a.rank || b.len - a.len || a.i - b.i);
+  // The order that walls the most street wins (the sum of the lots' frontages, to a centimetre; ties: the earlier).
   let best: Lot[] = [];
-  for (let k = 0; k < fronts.length; k++) {
+  let bestFront = -1;
+  for (let k = 0; k < Math.min(fronts.length, ORDERS); k++) {
     const order = [fronts[k], ...fronts.filter((_, i) => i !== k)];
     const lots = attempt(ctx, block, blockIndex, firstId, order);
-    if (lots.length > best.length) best = lots;
+    let front = 0;
+    for (const l of lots) front += Math.round(l.width * 100);
+    if (front > bestFront) {
+      best = lots;
+      bestFront = front;
+    }
   }
   return best;
 }
 
+/** How many fronts are tried first (the busiest and longest): enough to find the best corners, and cheap. */
+const ORDERS = 4;
+
 function attempt(ctx: LotContext, block: BlockDraft, blockIndex: number, firstId: number, fronts: readonly Front[]): Lot[] {
-  const style = LOT_STYLE[block.kind];
   const rng = new Rng(mixSeed(ctx.seed, 0x1075 + blockIndex * 7919));
   const poly = block.poly;
   const n = poly.length;
@@ -82,8 +98,13 @@ function attempt(ctx: LotContext, block: BlockDraft, blockIndex: number, firstId
   const [cx, cz] = centroid(poly);
   const r = Math.sqrt(cx * cx + cz * cz);
   // The skyline: a low peak round the plaza, falling off toward the edge.
-  const fall = snap(Math.min(1, Math.max(0, (r - ctx.ringR) / Math.max(1, ctx.mean - ctx.ringR))));
+  const fall = ctx.fallOf ? ctx.fallOf(block) : snap(Math.min(1, Math.max(0, (r - ctx.ringR) / Math.max(1, ctx.mean - ctx.ringR))));
   for (const f of fronts) {
+    // By the quays the front is the harbour's: sheds behind a loading apron, whatever the district.
+    const harbour = ctx.harbourRoads.has(f.road);
+    const kind: DistrictKind = harbour ? 'harbour' : block.kind;
+    const style = LOT_STYLE[kind];
+    const apron = harbour ? APRON : 0;
     const a0 = poly[f.i];
     const b0 = poly[(f.j + 1) % n];
     const len = f.len;
@@ -104,24 +125,26 @@ function attempt(ctx: LotContext, block: BlockDraft, blockIndex: number, firstId
     const b: P = [b0[0] + nx * shift, b0[1] + nz * shift];
     const sc = ctx.chart.scaleAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2);
     // Room behind this front: to the far side of the block, measured from the front's middle.
-    const room = depthRoom(poly, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, nx, nz) * sc;
+    const room = depthRoom(poly, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, nx, nz) * sc - apron;
     const want = snap(style.depth[0] + (style.depth[1] - style.depth[0]) * rng.next());
+    // Back to back with the row across the block when there is room for two, else one row through to its far side,
+    // as shallow as LOT_MIN_DEPTH where the block is thin.
     let depth: number;
     if (room >= 2 * style.depth[0] + 1) depth = Math.min(want, snap(room / 2 - 0.5));
-    else if (room >= style.depth[0] + 0.5) depth = Math.min(want, snap(room - 0.5));
+    else if (room >= LOT_MIN_DEPTH + 0.5) depth = Math.min(want, snap(room - 0.5));
     else continue;
-    const dc = depth / sc;
+    const dc = (depth + apron) / sc;
     // Where along the front a row of this depth fits inside the block and clear of the rows already there.
     const free = freeSpans(poly, a, ux, uz, nx, nz, len, dc, placed, LOT_CORNER / sc);
     for (const [u0, u1] of free) {
       const trueLen = (u1 - u0) * sc;
       const widths = splitWidths(trueLen, style.width, rng);
       if (!widths) continue;
-      const row = layRow(ctx, block, blockIndex, f.road, a, ux, uz, nx, nz, u0, u1, depth, widths, fall, rng, firstId + lots.length);
+      const row = layRow(ctx, block, kind, blockIndex, f.road, a, ux, uz, nx, nz, u0, u1, depth, apron, widths, fall, rng, firstId + lots.length);
       if (!row) continue;
       lots.push(...row);
       // Each lot's footprint as it was laid (a row may sit deeper than its front, or be centred on the stretch).
-      for (const lot of row) placed.push({ pts: footprint(ctx, lot) });
+      for (const lot of row) placed.push({ pts: lotQuad(ctx.chart, lot, apron).map((p) => snapP(p[0], p[1])) });
     }
   }
   return lots;
@@ -255,27 +278,15 @@ function freeSpans(poly: readonly P[], a: P, ux: number, uz: number, nx: number,
     const good = s <= steps && ok[s];
     if (good && start < 0) start = s;
     if (!good && start >= 0) {
-      // Keep the side lines a corner's gap in from the block's edges at both ends.
-      const u0 = start * step + (start === 0 ? gap : step);
-      const u1 = (s - 1) * step - (s - 1 === steps ? gap : step);
+      // Keep the side lines in from the block's edges at both ends: a quarter metre, which also covers the few
+      // centimetres a row's straight frame on the sphere strays from the chart's straight slices.
+      const u0 = start * step + Math.max(gap, step);
+      const u1 = (s - 1) * step - Math.max(gap, step);
       if (u1 - u0 > 1) spans.push([snap(u0), snap(u1)]);
       start = -1;
     }
   }
   return spans;
-}
-
-/** A lot's ground floor in the chart, snapped (the corners of its rectangle). */
-function footprint(ctx: LotContext, lot: Lot): P[] {
-  const ax = lotAxes(lot);
-  const w = lot.width / 2;
-  const d = lot.depth / 2;
-  const v: Vec3 = [0, 0, 0];
-  const c: [number, number] = [0, 0];
-  return [[-w, -d], [w, -d], [w, d], [-w, d]].map(([x, z]) => {
-    ctx.chart.toChart(lotPoint(ax, x, 0, z, v), c);
-    return snapP(c[0], c[1]);
-  });
 }
 
 /** Whether the segment from (fx, fz) inward by dc crosses a placed lot or passes within `gap` of it. */
@@ -302,9 +313,14 @@ function splitWidths(len: number, range: [number, number], rng: Rng): number[] |
   // A tenth either side of the style's range is allowed, so every length past the narrowest lot can be filled.
   const min = lo * 0.9;
   const max = hi * 1.1;
-  if (len < min) return null;
-  // Too long for one lot and too short for two: one lot as wide as it comes, the rest left open.
-  if (len > max && len < 2 * min) return [hi];
+  // A stretch too short for the style's narrowest lot still takes one as wide as it is, down to LOT_MIN_WIDTH: a
+  // narrow building closes the street better than a gap.
+  if (len < min) return len >= LOT_MIN_WIDTH ? [snap(len)] : null;
+  // Too long for one lot and too short for two: two narrow ones if they are not too narrow, else one wide one.
+  if (len > max && len < 2 * min) {
+    if (len / 2 >= Math.max(lo * 0.75, LOT_MIN_WIDTH)) return [snap(len / 2), snap(len - snap(len / 2))];
+    return [snap(Math.min(len, hi * 1.35))];
+  }
   let count = 0;
   let off = Infinity;
   for (let c = Math.max(1, Math.floor(len / max)); c <= Math.ceil(len / min); c++) {
@@ -349,6 +365,7 @@ function pickUse(style: (typeof LOT_STYLE)[DistrictKind], rng: Rng): Exclude<Lot
 function layRow(
   ctx: LotContext,
   block: BlockDraft,
+  kind: DistrictKind,
   blockIndex: number,
   road: number,
   a: P,
@@ -359,6 +376,7 @@ function layRow(
   u0: number,
   u1: number,
   depth: number,
+  apron: number,
   widths: number[],
   fall: number,
   rng: Rng,
@@ -389,7 +407,8 @@ function layRow(
   const pm = local(um);
   const x0 = snap(Math.min(pa[0], pb[0]));
   const x1 = snap(Math.max(pa[0], pb[0]));
-  const frontZ = snap(Math.min(pa[2], pb[2], pm[2], 0));
+  // A works row stands back behind its loading apron.
+  const frontZ = snap(Math.min(pa[2], pb[2], pm[2], 0) - apron);
   // The widths were split for the chart stretch at the middle's scale; fit them to the true length exactly.
   const total = widths.reduce((s, w) => s + w, 0);
   const span = x1 - x0;
@@ -401,12 +420,14 @@ function layRow(
   for (let i = 0; i < fitted.length - 1; i++) sum += fitted[i];
   if (fill) fitted[fitted.length - 1] = snap(span - sum);
   const start = fill ? x0 : snap(x0 + (span - total) / 2);
-  const style = LOT_STYLE[block.kind];
+  const style = LOT_STYLE[kind];
   const peak = block.ring ? 1 : 0;
+  // Facing the Ring: the tallest the district allows, a wall of them round the plaza.
+  const onRing = ctx.ringRoads.has(road);
   const specs: RowLot[] = fitted.map((w) => {
     const use = pickUse(style, rng);
     const [lo, hi] = style.storeys;
-    const s = Math.round(hi - (hi - lo) * fall + peak + (rng.next() - 0.5));
+    const s = onRing ? hi + peak : Math.round(hi - (hi - lo) * fall + peak + (rng.next() - 0.5));
     const [ua, ub] = USE_STOREYS[use];
     return { width: w, depth, level: ctx.level, storeys: Math.min(ub, Math.max(ua, Math.min(hi + peak, Math.max(lo, s)))), use };
   });
@@ -415,7 +436,7 @@ function layRow(
     start,
     frontZ,
     lots: specs,
-    district: ctx.districtOf(block.kind),
+    district: ctx.districtOf(kind) >= 0 ? ctx.districtOf(kind) : ctx.districtOf(block.kind),
     firstId,
     seed: mixSeed(ctx.seed, 0x7e44 + blockIndex),
     street: road,

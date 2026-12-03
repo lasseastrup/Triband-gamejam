@@ -116,6 +116,8 @@ function summarise(world, plan, ms) {
     junctions: plan.junctions.length,
     blocks: count(plan.blocks, (b) => (b.pocket ? 'pocket' : b.square ? 'square' : b.use)),
     open: plan.stats.openShare,
+    cover: plan.stats.frontCover,
+    gates: plan.gates.length,
     lots: plan.lots.length,
     lotUses: count(plan.lots, (l) => l.use),
     storeys,
@@ -298,9 +300,11 @@ function draw(world, plan, sum, climate) {
     if (ang > Math.PI / 2) ang -= Math.PI;
     if (ang < -Math.PI / 2) ang += Math.PI;
     const size = r.cls === 'boulevard' || r.cls === 'avenue' ? 2 : 1.5;
-    let label = r.name.toUpperCase();
-    while (label.length > 4 && cv.textWidth(label, size) > bestL * 0.95) label = label.slice(0, -1);
-    if (label !== r.name.toUpperCase()) label = label.slice(0, -1) + '.';
+    // The whole name, or its short form (AVE, RD, ST); if neither fits the longest straight, no label at all.
+    const full = r.name.toUpperCase();
+    const short = full.replace(/ AVENUE$/, ' AVE').replace(/ ROAD$/, ' RD').replace(/ STREET$/, ' ST').replace(/ LANE$/, ' LN');
+    const label = [full, short].find((l) => cv.textWidth(l, size) <= bestL * 0.95);
+    if (!label) continue;
     cv.text(label, (a[0] + b[0]) / 2, (a[1] + b[1]) / 2, size, C.white, { angle: ang, halo: C.ink, align: 'center' });
   }
 
@@ -413,7 +417,7 @@ if (args[0] === '--scan') {
     }
     const c = siteClimate(world, plan);
     const sum = summarise(world, plan, ms);
-    console.log(`${s}\tR ${sum.R}\t${world.spec.label}\tsnow ${c.snow.toFixed(2)}\tsand ${c.sand.toFixed(2)}\tlots ${sum.lots}\topen ${sum.open}\t${sum.ms} ms`);
+    console.log(`${s}\tR ${sum.R}\t${world.spec.label}\tsnow ${c.snow.toFixed(2)}\tsand ${c.sand.toFixed(2)}\tlots ${sum.lots}\topen ${sum.open}\tcover ${sum.cover}\tgates ${sum.gates}\tshore ${sum.shore}\t${sum.ms} ms`);
   }
   console.log(`null plans: ${nulls} of ${b - a + 1}`);
 } else {
@@ -436,12 +440,12 @@ if (args[0] === '--scan') {
     console.log(`${seed}: ${file}`);
   }
   if (rows.length) {
-    console.log('\nseed | R | outline | shore | roads b/a/s/l | junctions | road m | blocks | open | lots | uses | storeys | ms');
+    console.log('\nseed | R | outline | shore | roads b/a/s/l | junctions | road m | blocks | open | cover | gates | lots | uses | storeys | ms');
     for (const s of rows) {
       const r = s.roads;
       const m = Object.values(s.roadMetres).reduce((a, b) => a + b, 0);
       console.log(
-        [s.seed, s.R, s.outline, s.shore, `${r.boulevard ?? 0}/${r.avenue ?? 0}/${r.street ?? 0}/${r.lane ?? 0}`, s.junctions, m, JSON.stringify(s.blocks), s.open, s.lots, JSON.stringify(s.lotUses), JSON.stringify(s.storeys), s.ms].join(' | '),
+        [s.seed, s.R, s.outline, s.shore, `${r.boulevard ?? 0}/${r.avenue ?? 0}/${r.street ?? 0}/${r.lane ?? 0}`, s.junctions, m, JSON.stringify(s.blocks), s.open, s.cover, s.gates, s.lots, JSON.stringify(s.lotUses), JSON.stringify(s.storeys), s.ms].join(' | '),
       );
     }
   }

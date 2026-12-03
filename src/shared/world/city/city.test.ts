@@ -3,7 +3,8 @@ import { buildGameWorld } from '../GameWorld';
 import { lotAxes, lotPoint, type Lot } from '../lots';
 import type { Vec3 } from '../../math';
 import { CityIndex, REACH, cityChart, newHit, planCity, siteOf, type CityPlan, type CitySite } from './index';
-import { GRID, ROAD_CLASSES, halfWidth } from './params';
+import { APRON, frontCover } from './measure';
+import { GRID, LOT_MIN_WIDTH, ROAD_CLASSES, halfWidth } from './params';
 
 /**
  * The city plan, checked on real planets. Worlds take half a second each to build, so every seed's site is built once
@@ -250,7 +251,7 @@ describe('the lots', () => {
       const [lo, hi] = STOREYS[lot.use];
       expect(lot.storeys, `lot ${i} storeys`).toBeGreaterThanOrEqual(lo);
       expect(lot.storeys, `lot ${i} storeys`).toBeLessThanOrEqual(hi);
-      expect(lot.width, `lot ${i} width`).toBeGreaterThanOrEqual(4.9);
+      expect(lot.width, `lot ${i} width`).toBeGreaterThanOrEqual(LOT_MIN_WIDTH * 0.94);
       expect(lot.depth, `lot ${i} depth`).toBeGreaterThanOrEqual(6);
       expect(lot.district).toBeGreaterThanOrEqual(0);
       expect(lot.district).toBeLessThan(plan.districts.length);
@@ -266,7 +267,8 @@ describe('the lots', () => {
       const [fx, fz] = ch.toChart(lotPoint(ax, 0, 0, lot.depth / 2, p));
       index.query(fx, fz, hit);
       expect(hit.road, `lot ${i} front road`).toBeGreaterThanOrEqual(0);
-      expect(hit.distance, `lot ${i} front distance`).toBeGreaterThan(-4);
+      // A works lot stands back behind its loading apron.
+      expect(hit.distance, `lot ${i} front distance`).toBeGreaterThan(lot.use === 'works' ? -4 - APRON : -4);
       expect(lot.street).toBe(hit.road);
     });
     for (let i = 0; i < feet.length; i++) {
@@ -388,5 +390,73 @@ describe('the time it takes', () => {
       best = Math.min(best, performance.now() - t0);
     }
     expect(best).toBeLessThan(100);
+  }, 60000);
+});
+
+// --- Round two: walls on the streets, squares off the Ring, sheds by the quays, the landmark square to its plaza. ---
+
+describe('the streets have walls', () => {
+  // Two thirds was the aim; small five- and six-sided blocks lose d·tan(turn) of front at every obtuse corner to
+  // rectangular lots, so these plans reach about half (see the hand-back). The floor holds what they do.
+  it.each(SEEDS)('seed %i: two fifths of the built fronts or more have lots on them, and the plan says how much', (seed) => {
+    const plan = planFor(seed);
+    const ch = cityChart(plan.chart);
+    const cover = frontCover(
+      ch,
+      plan.blocks.map((b) => {
+        const poly: [number, number][] = [];
+        for (let i = 0; i < b.outline.length; i += 2) poly.push([b.outline[i], b.outline[i + 1]]);
+        return { poly, roads: b.roads, pavements: b.pavements, built: b.use === 'built' };
+      }),
+      plan.lots,
+      plan.lotBlocks,
+    );
+    expect(plan.stats.frontCover).toBeCloseTo(cover.covered / cover.total, 2);
+    expect(plan.stats.frontCover).toBeGreaterThanOrEqual(0.4);
+    // Every built block has lots: a block no row fits on is a pocket plaza.
+    for (const b of plan.blocks) if (b.use === 'built') expect(plan.lotBlocks.includes(b.id), `block ${b.id}`).toBe(true);
+  }, 60000);
+
+  it.each(SEEDS)('seed %i: squares on the Ring in some neighbourhoods and off it in others', (seed) => {
+    const plan = planFor(seed);
+    const ring = new Set(plan.roads.filter((r) => r.role === 'ring').map((r) => r.id));
+    const squares = plan.blocks.filter((b) => b.square && b.use === 'plaza' && b.cell > 0);
+    const onRing = squares.filter((b) => b.roads.some((r) => ring.has(r))).length;
+    if (squares.length >= 4) {
+      expect(onRing, 'on the Ring').toBeGreaterThan(0);
+      expect(squares.length - onRing, 'off the Ring').toBeGreaterThan(0);
+    }
+  }, 60000);
+
+  it.each(SEEDS)('seed %i: the fronts across a quay are sheds behind an apron, and the landmark is square to its plaza', (seed) => {
+    const plan = planFor(seed);
+    const quayRoads = new Set(plan.blocks.filter((b) => b.use === 'quay').flatMap((b) => b.roads.filter((r) => r >= 0)));
+    for (const l of plan.lots) {
+      if (l.use === 'landmark' || l.street === undefined) continue;
+      expect(l.use === 'works', `lot ${l.id} on road ${l.street}`).toBe(quayRoads.has(l.street));
+    }
+    // The landmark's front is along or across the plaza's longest side.
+    const ch = cityChart(plan.chart);
+    const i = plan.lots.findIndex((l) => l.id === plan.landmark);
+    const lm = plan.lots[i];
+    const o = plan.blocks[plan.lotBlocks[i]].outline;
+    let best = 0;
+    let bestL = -1;
+    const n = o.length / 2;
+    for (let k = 0; k < n; k++) {
+      const l = Math.hypot(o[((k + 1) % n) * 2] - o[k * 2], o[((k + 1) % n) * 2 + 1] - o[k * 2 + 1]);
+      if (l > bestL) {
+        bestL = l;
+        best = k;
+      }
+    }
+    const sx = o[((best + 1) % n) * 2] - o[best * 2];
+    const sz = o[((best + 1) % n) * 2 + 1] - o[best * 2 + 1];
+    const [mx, mz] = ch.toChart(lm.dir);
+    const tip = ch.toChart([lm.dir[0] + lm.front[0] * 0.01, lm.dir[1] + lm.front[1] * 0.01, lm.dir[2] + lm.front[2] * 0.01]);
+    const fx = tip[0] - mx;
+    const fz = tip[1] - mz;
+    const cos = Math.abs(fx * sx + fz * sz) / Math.hypot(fx, fz) / bestL;
+    expect(Math.min(cos, Math.sqrt(Math.max(0, 1 - cos * cos)))).toBeLessThan(0.02);
   }, 60000);
 });

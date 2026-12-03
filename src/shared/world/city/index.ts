@@ -11,9 +11,11 @@ import type { Vec3 } from '../../math';
 import type { Lot } from '../lots';
 import { buildBlocks, squareOff, type BlockDraft } from './blocks';
 import { bearing, centroid, dist, flat, segDist2, snap, snapUnit, type P } from './geom';
+import { landmarkLot, squaredFacing } from './landmark';
 import { lotBlock, type LotContext } from './lotting';
+import { frontCover } from './measure';
 import { Namer } from './names';
-import { BLOCKS, LANDMARK, ROAD_CLASSES } from './params';
+import { BLOCKS, ROAD_CLASSES } from './params';
 import { pickSite } from './site';
 import { planStreets, type StreetPlan } from './streets';
 import type { CityBlock, CityChart, CityDistrict, CityGate, CityJunction, CityPlan, CityRoad, CitySite, DistrictKind, RoadClass } from './types';
@@ -33,7 +35,7 @@ export function planCity(site: CitySite, seed: number): CityPlan | null {
   const streets = planStreets(chart, outline, mean, seed);
   if (!streets) return null;
   const drafts = buildBlocks(chart, outline, streets);
-  assignUses(chart, streets, drafts);
+  assignUses(chart, streets, drafts, seed);
 
   // Districts: one per kind present, in a fixed order, each with its own colour slot.
   const present = new Set(drafts.map((b) => b.kind));
@@ -55,6 +57,36 @@ export function planCity(site: CitySite, seed: number): CityPlan | null {
     return c ? districtOf(c.kind === 'park' ? 'midtown' : c.kind) : -1;
   });
 
+  // Gates: inland radial ends, as far apart as they can be.
+  const gates = pickGates(site, chart, streets, roads, junctions);
+
+  // Lots.
+  const ctx: LotContext = {
+    chart,
+    level,
+    seed,
+    classes: streets.roads.map((r) => r.cls),
+    districtOf,
+    ringR: Math.sqrt(streets.ring[0][0] ** 2 + streets.ring[0][1] ** 2),
+    mean,
+    harbourRoads: new Set(drafts.filter((b) => b.use === 'quay').flatMap((b) => b.roads.filter((r) => r >= 0))),
+    ringRoads: new Set(streets.roads.filter((r) => r.role === 'ring').map((r) => r.id)),
+  };
+  const lots: Lot[] = [];
+  const lotBlocks: number[] = [];
+  drafts.forEach((b, i) => {
+    if (b.use !== 'built') return;
+    const row = lotBlock(ctx, b, i, lots.length);
+    // A block no row fits on (a thin wedge, a scrap) is a pocket plaza.
+    if (row.length === 0) {
+      b.use = 'plaza';
+      b.pocket = true;
+    }
+    for (const l of row) {
+      lots.push(l);
+      lotBlocks.push(i);
+    }
+  });
   const blocks: CityBlock[] = drafts.map((b, id) => ({
     id,
     district: districtOf(b.kind),
@@ -69,35 +101,18 @@ export function planCity(site: CitySite, seed: number): CityPlan | null {
     area: b.area,
   }));
 
-  // Gates: inland radial ends, as far apart as they can be.
-  const gates = pickGates(site, chart, streets, roads, junctions);
-
-  // Lots.
-  const ctx: LotContext = {
-    chart,
-    level,
-    seed,
-    classes: streets.roads.map((r) => r.cls),
-    districtOf,
-    ringR: Math.sqrt(streets.ring[0][0] ** 2 + streets.ring[0][1] ** 2),
-    mean,
-  };
-  const lots: Lot[] = [];
-  const lotBlocks: number[] = [];
-  drafts.forEach((b, i) => {
-    if (b.use !== 'built') return;
-    const row = lotBlock(ctx, b, i, lots.length);
-    for (const l of row) {
-      lots.push(l);
-      lotBlocks.push(i);
-    }
-  });
   const plazaIndex = drafts.findIndex((b) => b.cell === 0 && b.use === 'plaza');
-  const landmark = landmarkLot(chart, level, seed, drafts[plazaIndex], gates[0]?.bearing ?? 0, lots.length, districtOf('downtown'));
+  const landmark = landmarkLot(chart, level, seed, drafts[plazaIndex], squaredFacing(drafts[plazaIndex].poly, gates[0]?.bearing ?? 0), lots.length, districtOf('downtown'));
   lots.push(landmark);
   lotBlocks.push(plazaIndex);
 
-  const stats = statsOf(chart, pick, streets, drafts);
+  const cover = frontCover(
+    chart,
+    drafts.map((b) => ({ poly: b.poly, roads: b.roads, pavements: b.pavements, built: b.use === 'built' })),
+    lots,
+    lotBlocks,
+  );
+  const stats = { ...statsOf(chart, pick, streets, drafts), frontCover: snap(cover.total > 0 ? cover.covered / cover.total : 0) };
   const plan: Omit<CityPlan, 'fingerprint'> = {
     seed,
     chart: { centre: chart.centre, east: chart.east, south: chart.south, radius: chart.radius, k: chart.k },
@@ -117,8 +132,13 @@ export function planCity(site: CitySite, seed: number): CityPlan | null {
   return { ...plan, fingerprint: fingerprint(plan) };
 }
 
-/** The park, a square in every neighbourhood, and enough open ground. */
-function assignUses(chart: CityChart, streets: StreetPlan, blocks: BlockDraft[]): void {
+/**
+ * The park, and a square in every other neighbourhood: on the Ring in every other one round the town (so the central
+ * plaza opens outward there), on the Edge Road in the rest, so the Ring keeps a street wall between them. A square is
+ * a share of its block and the rest of the block is built on; a block too small for that is the square whole.
+ */
+function assignUses(chart: CityChart, streets: StreetPlan, blocks: BlockDraft[], seed: number): void {
+  let ordinal = mixSeed(seed, 0x5a) & 1;
   for (const cell of streets.cells.slice(1)) {
     const mine = blocks.map((b, i) => ({ b, i })).filter((e) => e.b.cell === cell.index && e.b.use !== 'median');
     const buildable = mine.filter((e) => e.b.use === 'built');
@@ -130,48 +150,35 @@ function assignUses(chart: CityChart, streets: StreetPlan, blocks: BlockDraft[])
       if (best) best.b.use = 'park';
       continue;
     }
-    // The square: the end of the block nearest the cell's middle that is nearer the centre (a small block whole);
-    // with nothing to build on, the biggest pocket plaza.
+    const ringSide = ordinal++ % 2 === 0;
+    // The block for it: on the Ring, or the outermost (the one farthest from the centre, on the Edge Road).
     const [mx, mz] = centroid(cell.poly);
-    const pick = buildable
+    const ranked = buildable
       .map((e) => {
         const [cx, cz] = centroid(e.b.poly);
-        return { ...e, d: snap(Math.sqrt((cx - mx) ** 2 + (cz - mz) ** 2)) };
+        return { ...e, r: snap(Math.sqrt(cx * cx + cz * cz)), d: snap(Math.sqrt((cx - mx) ** 2 + (cz - mz) ** 2)) };
       })
-      .sort((x, y) => x.d - y.d || x.i - y.i)[0];
-    if (pick) {
-      const parts = pick.b.area >= 2 * BLOCKS.pocketArea ? squareOff(chart, pick.b, BLOCKS.squareShare, [0, 0]) : null;
-      if (parts) {
-        const [sq, rest] = parts;
-        sq.use = 'plaza';
-        sq.square = true;
-        blocks.splice(pick.i, 1, sq, rest);
-      } else {
-        pick.b.use = 'plaza';
-        pick.b.square = true;
-      }
-    } else {
+      .sort((x, y) => (ringSide ? x.r - y.r : y.r - x.r) || x.d - y.d || x.i - y.i);
+    const pick = ranked[0];
+    if (!pick) {
       const pockets = mine.filter((e) => e.b.pocket).sort((x, y) => y.b.area - x.b.area || x.i - y.i);
       if (pockets.length) pockets[0].b.square = true;
+      continue;
     }
-  }
-  // Open ground: plaza, park and quay; if under the share, the biggest built blocks become plazas.
-  const share = () => {
-    let open = 0;
-    let all = 0;
-    for (const b of blocks) {
-      if (b.use === 'median' || b.use === 'verge') continue;
-      all += b.area;
-      if (OPEN.has(b.use)) open += b.area;
+    const [cx, cz] = centroid(pick.b.poly);
+    const toward: P = ringSide ? [0, 0] : [snap(cx * 4), snap(cz * 4)];
+    // About a third of the block; on a small block whatever leaves the rest a block worth building on.
+    const share = Math.min(BLOCKS.squareShare, (pick.b.area - BLOCKS.restMin) / pick.b.area);
+    const parts = share * pick.b.area >= BLOCKS.squareMin ? squareOff(chart, pick.b, snap(share * 1000) / 1000, toward) : null;
+    if (parts) {
+      const [sq, rest] = parts;
+      sq.use = 'plaza';
+      sq.square = true;
+      blocks.splice(pick.i, 1, sq, rest);
+    } else {
+      pick.b.use = 'plaza';
+      pick.b.square = true;
     }
-    return all > 0 ? open / all : 0;
-  };
-  while (share() < BLOCKS.openMin) {
-    const built = blocks.map((b, i) => ({ b, i })).filter((e) => e.b.use === 'built');
-    // Keep at least one built block in each cell.
-    const cand = built.filter((e) => built.some((o) => o.i !== e.i && o.b.cell === e.b.cell)).sort((x, y) => y.b.area - x.b.area || x.i - y.i);
-    if (!cand.length) break;
-    cand[0].b.use = 'plaza';
   }
   // A verge takes the kind of the blocks across its road.
   for (const b of blocks) {
@@ -330,47 +337,6 @@ function pickGates(site: CitySite, chart: CityChart, streets: StreetPlan, roads:
         dir: [snapUnit(d[0]), snapUnit(d[1]), snapUnit(d[2])] as Vec3,
       };
     });
-}
-
-/** The landmark on the central plaza: a lot on its own at the plaza's middle, its front toward the first gate. */
-function landmarkLot(chart: CityChart, level: number, seed: number, plaza: BlockDraft, facing: number, id: number, district: number): Lot {
-  const [cx, cz] = centroid(plaza.poly);
-  const mx = snap(cx);
-  const mz = snap(cz);
-  // As big as leaves a forecourt of 4 m all round, up to the landmark's own size.
-  let inner = Infinity;
-  for (let i = 0; i < plaza.poly.length; i++) {
-    const a = plaza.poly[i];
-    const b = plaza.poly[(i + 1) % plaza.poly.length];
-    inner = Math.min(inner, Math.sqrt(segDist2(mx, mz, a[0], a[1], b[0], b[1])));
-  }
-  const sc = chart.scaleAt(mx, mz);
-  const side = snap(Math.max(9, Math.min(LANDMARK.width, (inner * sc - 4) * Math.SQRT2)));
-  const dir = chart.toDir(mx, mz);
-  const fx = snapUnit(Math.cos(facing));
-  const fz = snapUnit(Math.sin(facing));
-  const q = chart.toDir(mx + fx * 0.05, mz + fz * 0.05);
-  let tx = q[0] - dir[0];
-  let ty = q[1] - dir[1];
-  let tz = q[2] - dir[2];
-  const k = tx * dir[0] + ty * dir[1] + tz * dir[2];
-  tx -= dir[0] * k;
-  ty -= dir[1] * k;
-  tz -= dir[2] * k;
-  const tl = Math.sqrt(tx * tx + ty * ty + tz * tz);
-  return {
-    id,
-    district,
-    dir: [snapUnit(dir[0]), snapUnit(dir[1]), snapUnit(dir[2])],
-    level,
-    front: [snapUnit(tx / tl), snapUnit(ty / tl), snapUnit(tz / tl)],
-    width: side,
-    depth: side,
-    storeys: LANDMARK.storeys,
-    use: 'landmark',
-    sides: ['yard', 'yard', 'yard'],
-    seed: mixSeed(seed, 0x1a4d),
-  };
 }
 
 function statsOf(chart: CityChart, pick: { mean: number; shoreShare: number; cut: number; fill: number }, streets: StreetPlan, blocks: BlockDraft[]) {
