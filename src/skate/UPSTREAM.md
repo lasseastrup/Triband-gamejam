@@ -17,9 +17,9 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 | `board.js` | `skateshop/src/skate/board.js` | Featherless changes, see below |
 | `camera.js` | `skateshop/src/skate/camera.js` | none |
 | `chassis.js` | `skateshop/src/skate/chassis.js` | none |
-| `drive.js` | `skateshop/src/skate/drive.js` | none |
+| `drive.js` | `skateshop/src/skate/drive.js` | Featherless changes, see below |
 | `flips.js` | `skateshop/src/skate/flips.js` | none |
-| `grind.js` | `skateshop/src/skate/grind.js` | none |
+| `grind.js` | `skateshop/src/skate/grind.js` | Featherless changes, see below |
 | `look.js` | `skateshop/src/skate/look.js` | none |
 | `ollie.js` | `skateshop/src/skate/ollie.js` | none |
 | `park.js` | `skateshop/src/skate/park.js` | none |
@@ -64,6 +64,7 @@ merging upstream, keep them unless upstream has made the same change.
 |---|---|---|
 | `board.js` (`step`) | Rapier steps the board's tick: `world.timestep = dt` (Rapier's default is 1/60 s, the tick 0.02 s) | `ProjectSettings/TimeManager.asset`, Fixed Timestep 0.02 s |
 | `tuning.js` (`OLLIE.maxChargeTime`) | A full ollie charges in 0.5 s, not 0.7 | prefab `_maxChargeTime`, df6cfe35b (2026-11-30) |
+| `grind.js` (`updateJumpAssist` … `noteAssistMiss`, constructor, `fixedStep`, `tryDetectRail`, `beginGrind`), `board.js` (`makeState`), `drive.js` (`controlGrounded`), `tuning.js` (`GRIND.assist*`) | The grind jump assist: an ollie's flight is bent onto a rail the rider goes for (stick, heading or a near miss), with a capped sideways push and a little lift | `ActorVehicleGrindModule.JumpAssist.cs`, 749847b74 (2026-11-27) |
 
 ## Updating from upstream
 

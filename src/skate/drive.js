@@ -191,7 +191,9 @@ export class SkateDrive {
 		}
 
 		// "A jump off a rail is air from the start: the probes still reach the rail, and grip would cancel a sideways jump."
-		const controlGrounded = grounded && !ballistic && !S.grindJumpActive;
+		// FEATHERLESS 2026-11-27: "So is an ollie the grind's jump assist is steering onto a rail" (OnFixedUpdate): while
+		// the probes still reach the ground, grip would eat the assist's sideways push.
+		const controlGrounded = grounded && !ballistic && !S.grindJumpActive && !S.jumpAssistSteering;
 		const authority = controlGrounded ? 1 : T.airControl;
 
 		// "Holding the ollie charge on the ground is the tuck. Handling eases in; pumping stops at once."

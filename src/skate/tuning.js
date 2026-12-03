@@ -213,6 +213,18 @@ export const GRIND = defineTuning('skate-grind', {
 	directionDeadzone: s('Jump off: stick dead zone', 0, 1, 0.05, 0.2),
 	surfaceOffset: s('Rail: ride this far over the centre line', 0, 0.5, 0.01, 0.1, 'm'),
 	minGrindSeconds: s('Score: a grind counts after', 0, 1, 0.01, 0.15, 's'),
+	// FEATHERLESS 2026-11-27: the grind jump assist (ActorVehicleGrindModule.JumpAssist.cs, "Jump assist" fields, prefab values).
+	jumpAssist: b('Jump assist: bend an ollie onto a rail the rider goes for', true),
+	assistReach: s('Jump assist: reach with intent (stick or heading)', 0, 3, 0.05, 1, 'm'),
+	assistNeutralReach: s('Jump assist: reach riding alongside, stick left alone', 0, 2, 0.05, 0.35, 'm'),
+	assistMaxApproachAngle: s('Jump assist: squarest approach helped', 0, 90, 1, 45, '°'),
+	assistAcceleration: s('Jump assist: strongest sideways push', 0, 60, 0.5, 15, 'm/s²'),
+	assistMaxLift: s('Jump assist: most extra height', 0, 1, 0.01, 0.25, 'm'),
+	assistStickThreshold: s('Jump assist: stick across the rail that counts', 0, 1, 0.05, 0.5),
+	assistHeadingAngle: s('Jump assist: travel turned toward/away counts from', 0, 45, 0.5, 5, '°'),
+	assistMinSpeed: s('Jump assist: no help below this flat speed', 0, 10, 0.1, 2, 'm/s'),
+	assistEndMargin: s('Jump assist: no help this close to a rail end', 0, 2, 0.05, 0.3, 'm'),
+	assistDebugLog: b('Jump assist: log each decision (console)', false),
 });
 
 /** The skate camera: Cinemachine follow (CarCamera) + SkateFramingExtension + VehicleCameraDynamicsExtension. */

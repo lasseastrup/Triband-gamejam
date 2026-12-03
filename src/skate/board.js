@@ -28,6 +28,8 @@ export function makeState() {
 		})),
 		groundNormal: new THREE.Vector3(0, 1, 0), climbPushScale: 1, suspensionLoaded: false, currentTransition: null,
 		ballisticLaunchActive: false, ballisticPlainGravity: false, grindJumpActive: false, ollieCharging: false,
+		// FEATHERLESS 2026-11-27: ActorVehicleData.JumpAssistSteering (set by the grind's jump assist; the drive reads it as air).
+		jumpAssistSteering: false,
 		ollieChargePosed: false, chargeAmount: 0, isTucked: false, airGravityScale: 1, timeToTouchdown: Infinity,
 		desiredTravelDirection: new THREE.Vector3(), headingAssistWeight: 0, effectiveSteer: 0, currentTilt: 0,
 		yawForward: new THREE.Vector3(0, 0, 1), yawRight: new THREE.Vector3(1, 0, 0), stanceSign: 1,

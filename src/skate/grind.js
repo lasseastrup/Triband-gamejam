@@ -3,13 +3,44 @@
 // 5-0, nosegrind, crooked, smith, noseslide, tailslide, boardslide) is the one whose pose is nearest the board's at
 // entry: its angle to the rail plus where along the deck the rail runs. Hold the action button to charge a jump off,
 // the stick aims it. While grinding the drive and the pump are off and the board ignores the rail it is on.
+// The jump assist (ActorVehicleGrindModule.JumpAssist.cs) can bend an ollie onto a rail.
 import * as THREE from 'three';
 import { RAIL_QUERY_GROUPS, shapeCast } from './chassis.js';
 import { GRIND } from './tuning.js';
-import { angle, signedAngle, UP } from './drive.js';
+import { angle, signedAngle, GRAVITY, UP } from './drive.js';
 
 const JUMP_STICK_GRACE = 0.15;
 const BACK_STICK_DEAD_ANGLE = 30;
+const DEG = Math.PI / 180;
+
+// FEATHERLESS 2026-11-27: the jump assist's constants (ActorVehicleGrindModule.JumpAssist.cs).
+const ASSIST_CONTACT_MARGIN = 0.05; // "The chassis aims this far (m) above its grind height, so the deck is over the rail as it touches."
+const ASSIST_CLEARANCE = 0.1; // "A new aim needs the top of the jump this far (m) above that height."
+const ASSIST_KEEP_BELOW = 0.35; // "An aimed rail is kept while the chassis is at most this far (m) below that height."
+const ASSIST_CONVERGE_LEAD = 0.05; // "The board is put over the rail line this long (s) before it comes down to it."
+const ASSIST_MIN_AIM_TIME = 0.12; // "A new aim needs this long (s) before touchdown, and at most this share of the push to get there."
+const ASSIST_AIM_PUSH_SHARE = 0.85;
+const ASSIST_KEEP_REACH_SCALE = 1.25; // "An aimed rail is kept while the landing stays within this multiple of the reach it was aimed with."
+const ASSIST_HEADING_COVER_SHARE = 0.5; // "Heading for the rail only counts if the jump, unhelped, already covers this share of the gap."
+const ASSIST_ON_LINE_GAP = 0.1; // "Within this gap (m) the board is on the rail line, and its heading says nothing."
+const ASSIST_ALONG_TOLERANCE = 0.15; // "The nearest rail point may lie this far (m) along the rail from the landing; farther, the landing is past an end."
+const ASSIST_APPROACH_SAFETY = 5; // "A new aim's bent flight must meet the rail this much (deg) inside the grind's Max Approach Angle."
+const ASSIST_SEARCH_DEPTH = 1; // "Rails down to this far (m) below the board are searched."
+const ASSIST_INCOMING_TIME = 0.3; // "Grind Incoming goes on this long (s) before an assisted touchdown."
+const ASSIST_MIN_LIFT_UP_SPEED = 0.5; // "Lift is only added while the jump rises at least this fast (m/s), at this rate (m/s^2)."
+const ASSIST_LIFT_ACCELERATION = 40;
+const ASSIST_SOLVE_ROUNDS = 3;
+
+/** "The flat part of v across a flat unit rail direction." */
+const acrossRail = (v, railDirection) => {
+	const f = new THREE.Vector3(v.x, 0, v.z);
+	return f.addScaledVector(railDirection, -f.dot(railDirection));
+};
+const flatDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+/** "Degrees between a flat velocity (along and across the rail) and the rail line, folded to 0-90." */
+const foldedAngle = (along, across) => Math.atan2(Math.abs(across), Math.abs(along)) / DEG;
+/** "Every jump ends below the rail, so a height reason never replaces another one." */
+const missRank = (reason) => (reason === 'BelowRail' ? 0 : reason === 'TooHigh' ? 1 : 2);
 
 /** Featherless's styles, as on the prefab: yaw from travel, nose-up pitch, the rail anchor on the deck, the clip. */
 export const GRIND_STYLES = [
@@ -71,6 +102,15 @@ export class SkateGrind {
 		this.poseForwardSign = 1;
 		this.styleYawSign = 1;
 		this.seconds = 0;
+		// FEATHERLESS 2026-11-27: the jump assist's state (ActorVehicleGrindModule.JumpAssist.cs).
+		this.assistRail = null; // "the rail the flight is bent onto"
+		this.assistReachAtAim = 0; // "the reach it was aimed with, so letting go of the stick keeps the aim"
+		this.assistDroppedRail = null; // "let go of this jump; not aimed at again until the landing"
+		this.assistJump = false; // "an ollie's air is being watched"
+		this.assistIncoming = false; // "an assisted touchdown is near: Grind Incoming holds the air pose for it"
+		this.assistMissRail = null; // "for the log: the nearest rail that got no help this jump, and why"
+		this.assistMissReason = 'None';
+		this.assistMissDistance = 0;
 	}
 
 	get chargePosed() {
@@ -145,6 +185,8 @@ export class SkateGrind {
 	fixedStep(dt) {
 		if (!this.grinding) {
 			this.updateExitBlend(dt);
+			// FEATHERLESS 2026-11-27: OnFixedUpdate calls UpdateJumpAssist between the exit blend and the rail sweep.
+			this.updateJumpAssist(dt);
 			this.tryDetectRail();
 			return;
 		}
@@ -301,7 +343,8 @@ export class SkateGrind {
 			break;
 		}
 		if (!best) {
-			S.grindIncoming = incoming;
+			// FEATHERLESS 2026-11-27: "SetGrindIncoming(incoming || _assistIncoming)" (TryDetectRail).
+			S.grindIncoming = incoming || this.assistIncoming;
 			return;
 		}
 		const entryVelocity = ch.linearVelocity.clone();
@@ -320,6 +363,7 @@ export class SkateGrind {
 
 	beginGrind(rail, hit, entryPos, entryVelocity) {
 		const B = this.board, S = B.state, ch = B.chassis, T = GRIND;
+		this.onJumpAssistGrindStarted(rail); // FEATHERLESS 2026-11-27: BeginGrind -> OnJumpAssistGrindStarted
 		this.grinding = true;
 		this.seconds = 0;
 		S.isGrinding = true;
@@ -488,5 +532,260 @@ export class SkateGrind {
 			}
 		}
 		return Math.min(GRIND.deckHalfZ, Math.max(-GRIND.deckHalfZ, along));
+	}
+	// FEATHERLESS 2026-11-27: ---- the grind jump assist (ActorVehicleGrindModule.JumpAssist.cs, 749847b74) --------------
+	// "During an ollie's air it bends the flight onto a rail the rider is clearly going for, with a capped sideways push
+	// and a little lift, so the rail sweep catches the board." The sweep (tryDetectRail) still does the grab. Ollies only:
+	// a jump off a rail, a roll off a ledge and a vert air get no help. Rules and why: Featherless's
+	// Documentation/Skateboard.md, "Grind jump assist". Every rule and constant is the original's.
+
+	/** "Each physics tick off the rail, before the rail sweep: during an ollie's air, aims at a rail the rider is going for and steers the flight onto it." */
+	updateJumpAssist(dt) {
+		const B = this.board, S = B.state, ch = B.chassis, I = B.input, T = GRIND;
+		this.assistIncoming = false;
+		S.jumpAssistSteering = false;
+		if (!T.jumpAssist || !I.hasDriver || !S.ollieActive || S.ballisticLaunchActive) {
+			this.endAssistJump();
+			return;
+		}
+		this.assistJump = true;
+
+		const gravity = GRAVITY * Math.max(1, S.airGravityScale);
+		if (gravity <= 0.01) return;
+		const position = ch.position.clone();
+		const velocity = ch.linearVelocity.clone();
+		const stick = I.cameraAlignedInput.clone();
+		stick.y = 0;
+		const canLift = velocity.y > ASSIST_MIN_LIFT_UP_SPEED;
+
+		// PLANET: nothing about a rail's place is kept across ticks (only the Rail object and the reach it was aimed
+		// with): every tick plans again from rail.closestT / rail.sample, so a rail that moves in the frame (the planet
+		// rolling under the board) is followed, not a point locked at takeoff.
+		let plan;
+		if (this.assistRail) {
+			const r = this.planAssist(this.assistRail, position, velocity, gravity, stick, canLift, true, dt);
+			if (!r.ok) {
+				if (T.assistDebugLog) console.info(`[GrindJumpAssist] Let go of ${this.assistRail.name}: ${r.miss}`);
+				this.assistDroppedRail = this.assistRail;
+				this.assistRail = null;
+				return;
+			}
+			plan = r.plan;
+		} else {
+			plan = this.tryAimAssist(position, velocity, gravity, stick, canLift, dt);
+			if (!plan) return;
+		}
+		this.applyAssist(ch, plan, velocity.y, canLift, dt);
+	}
+
+	/** "The rail whose line the flight comes down nearest, among those the rider is going for that a gentle push reaches." */
+	tryAimAssist(position, velocity, gravity, stick, canLift, dt) {
+		let best = null;
+		for (const rail of this.findAssistRails(position, velocity, gravity)) {
+			// "Not a rail let go this jump, nor the one just left: the sweep won't take that one either."
+			if (rail === this.assistDroppedRail || (rail === this.lastRail && this.lastRailCooldown > 0)) continue;
+			const r = this.planAssist(rail, position, velocity, gravity, stick, canLift, false, dt);
+			if (!r.ok) {
+				this.noteAssistMiss(rail, r.miss, r.plan.miss);
+				continue;
+			}
+			if (!best || r.plan.miss < best.miss) best = r.plan;
+		}
+		if (!best) return null;
+		this.assistRail = best.rail;
+		this.assistReachAtAim = best.reach;
+		if (GRIND.assistDebugLog) {
+			console.info(`[GrindJumpAssist] Aiming at ${best.rail.name}: ${best.miss.toFixed(2)} m to the side, down in ${best.time.toFixed(2)} s, by ${best.intent}, lift ${Math.max(0, best.liftSpeed - velocity.y).toFixed(2)} m/s`);
+		}
+		return best;
+	}
+
+	/**
+	 * "Where the flight meets this rail, and the flat velocity change that puts the board over its line just before it
+	 * comes down. Locked: the rail is already aimed at, so only steering away, falling past it, its end or a landing well
+	 * beyond the aim's reach lets it go." Returns { ok, plan, miss } (miss: the reason, as Featherless's AssistMiss).
+	 */
+	planAssist(rail, position, velocity, gravity, stick, canLift, locked, dt) {
+		const T = GRIND;
+		const plan = { rail, time: 0, convergeTime: 0, correction: new THREE.Vector3(), miss: 0, liftSpeed: 0, reach: 0, intent: '', railPoint: new THREE.Vector3() };
+		const no = (miss) => ({ ok: false, plan, miss });
+		if (!rail || rail.length <= 1e-4) return no('NoRail');
+
+		const flatVelocity = new THREE.Vector3(velocity.x, 0, velocity.z);
+		if (!locked && flatVelocity.length() < T.assistMinSpeed) return no('TooSlow');
+
+		// "The touchdown depends on the rail's height there, and that on where the touchdown is: a few rounds settle it."
+		const railPoint = new THREE.Vector3(), tangent = new THREE.Vector3();
+		rail.sample(rail.closestT(position), railPoint, tangent);
+		plan.miss = flatDistance(railPoint, position);
+		const clearance = locked ? 0 : ASSIST_CLEARANCE;
+		const slack = locked ? ASSIST_KEEP_BELOW : 0;
+		let railT = 0, time = 0, liftSpeed = 0;
+		const landing = position.clone();
+		for (let i = 0; i < ASSIST_SOLVE_ROUNDS; i++) {
+			const height = railPoint.y + rail.surfaceOffset + ASSIST_CONTACT_MARGIN;
+			const td = this.touchdownTime(position.y, velocity.y, height, gravity, clearance, slack, canLift);
+			if (!td) return no(velocity.y <= 0 && position.y < height ? 'BelowRail' : 'TooHigh');
+			({ time, liftSpeed } = td);
+			landing.copy(position).addScaledVector(flatVelocity, time);
+			landing.y = height;
+			railT = rail.closestT(landing);
+			rail.sample(railT, railPoint, tangent);
+		}
+
+		// "A unit tangent's flat length is the cosine of the rail's slope, and so is the facing of its top."
+		const railDirection = new THREE.Vector3(tangent.x, 0, tangent.z);
+		const level = railDirection.length();
+		if (level < 0.01 || level < T.minTopNormalDot) return no('TooSteep');
+		railDirection.divideScalar(level);
+
+		// "Past an end, the nearest point is the end itself, off along the rail from the landing."
+		if (Math.abs(new THREE.Vector3().subVectors(railPoint, landing).dot(railDirection)) > ASSIST_ALONG_TOLERANCE) return no('PastTheEnd');
+		if (!rail.closed) {
+			const [startT, endT] = rail.grindRange();
+			const margin = T.assistEndMargin / Math.max(rail.length, 0.01);
+			if (railT < startT + margin || railT > endT - margin) return no('NearTheEnd');
+		}
+
+		const alongSpeed = flatVelocity.dot(railDirection);
+		if (!locked && foldedAngle(alongSpeed, acrossRail(flatVelocity, railDirection).length()) > T.assistMaxApproachAngle) return no('TooSquare');
+
+		// "Across the rail: the gap from the board now, and the miss from where it would be at the converge time."
+		const gapVector = acrossRail(new THREE.Vector3().subVectors(railPoint, position), railDirection);
+		const gap = gapVector.length();
+		const convergeTime = Math.max(time - ASSIST_CONVERGE_LEAD, dt);
+		const missVector = acrossRail(new THREE.Vector3().subVectors(railPoint, position.clone().addScaledVector(flatVelocity, convergeTime)), railDirection);
+		plan.miss = missVector.length();
+		const onLine = gap <= ASSIST_ON_LINE_GAP;
+		const towardRail = !onLine ? gapVector.clone().divideScalar(gap) : plan.miss > 1e-3 ? missVector.clone().divideScalar(plan.miss) : new THREE.Vector3();
+
+		// "The stick says most; left alone, the heading decides. Leaving the rail always beats help."
+		const stickAcross = stick.dot(towardRail);
+		const heading = Math.atan2(flatVelocity.dot(towardRail), Math.abs(alongSpeed)) / DEG;
+		if (stickAcross <= -T.assistStickThreshold && !(locked && onLine)) return no('SteeringAway');
+		if (!locked && !onLine && heading <= -T.assistHeadingAngle) return no('HeadingAway');
+		if (stickAcross >= T.assistStickThreshold) {
+			plan.reach = T.assistReach;
+			plan.intent = 'stick';
+		} else if (heading >= T.assistHeadingAngle && plan.miss <= ASSIST_HEADING_COVER_SHARE * gap) {
+			plan.reach = T.assistReach;
+			plan.intent = 'heading';
+		} else {
+			plan.reach = T.assistNeutralReach;
+			plan.intent = 'near miss';
+		}
+		if (locked) plan.reach = Math.max(plan.reach, this.assistReachAtAim * ASSIST_KEEP_REACH_SCALE);
+		if (plan.miss > plan.reach) return no('TooFar');
+
+		plan.correction.copy(missVector).divideScalar(convergeTime);
+		if (!locked) {
+			// "A new aim must be gentle: a late or big correction would read as a yank."
+			if (time < ASSIST_MIN_AIM_TIME || 2 * plan.miss > T.assistAcceleration * ASSIST_AIM_PUSH_SHARE * convergeTime * convergeTime) return no('TooLate');
+			// "The bent flight must still grind: a squarer one would cross the rail, which hops it."
+			const bent = flatVelocity.clone().add(plan.correction);
+			if (T.maxApproachAngle < 90 && foldedAngle(bent.dot(railDirection), acrossRail(bent, railDirection).length()) > T.maxApproachAngle - ASSIST_APPROACH_SAFETY) return no('WouldCross');
+		}
+
+		plan.time = time;
+		plan.convergeTime = convergeTime;
+		plan.liftSpeed = liftSpeed;
+		plan.railPoint.copy(railPoint);
+		return { ok: true, plan, miss: 'None' };
+	}
+
+	/**
+	 * "Seconds until the chassis, at y and rising at upSpeed, is back down at height; 0 once there, down to slack below
+	 * it. A rising jump must top out clearance above height. One short by at most Max Lift gets liftSpeed, the up speed
+	 * that clears it." Null where Featherless's TryTouchdownTime returns false.
+	 */
+	touchdownTime(y, upSpeed, height, gravity, clearance, slack, canLift) {
+		let speed = upSpeed, liftSpeed = 0;
+		if (upSpeed > 0) {
+			const shortfall = height + clearance - (y + (upSpeed * upSpeed) / (2 * gravity));
+			if (shortfall > 0) {
+				if (!canLift || shortfall > GRIND.assistMaxLift) return null;
+				speed = Math.sqrt(2 * gravity * (height + clearance - y));
+				liftSpeed = speed;
+			}
+		} else if (y < height) {
+			return y >= height - slack ? { time: 0, liftSpeed: 0 } : null;
+		}
+		const discriminant = speed * speed - 2 * gravity * (height - y);
+		if (discriminant < 0) return null;
+		return { time: (speed + Math.sqrt(discriminant)) / gravity, liftSpeed };
+	}
+
+	/**
+	 * "Rails near the flight: a box along the flat path, from Search Depth below the board to above the top of the jump."
+	 * Unity's OverlapBoxNonAlloc on the detection mask is Rapier's intersectionsWithShape on the rail group.
+	 */
+	findAssistRails(position, velocity, gravity) {
+		const B = this.board, T = GRIND, rails = [];
+		const flat = new THREE.Vector3(velocity.x, 0, velocity.z);
+		const speed = flat.length();
+		if (speed < T.assistMinSpeed) return rails;
+		const forward = flat.clone().divideScalar(speed);
+		const upSpeed = Math.max(0, velocity.y);
+		const top = position.y + (upSpeed * upSpeed) / (2 * gravity) + T.assistMaxLift + 0.5;
+		const bottom = position.y - ASSIST_SEARCH_DEPTH;
+		const airTime = (upSpeed + Math.sqrt(upSpeed * upSpeed + 2 * gravity * ASSIST_SEARCH_DEPTH)) / gravity;
+		const halfWidth = Math.max(T.assistReach, T.assistNeutralReach) + T.deckHalfX + 0.5;
+		const center = position.clone().addScaledVector(forward, 0.5 * speed * airTime);
+		center.y = 0.5 * (top + bottom);
+		const box = new B.RAPIER.Cuboid(halfWidth, 0.5 * (top - bottom), 0.5 * speed * airTime + halfWidth);
+		const rot = lookRotation(forward, UP);
+		B.world.intersectionsWithShape({ x: center.x, y: center.y, z: center.z }, { x: rot.x, y: rot.y, z: rot.z, w: rot.w }, box, (collider) => {
+			const rail = B.railOf(collider);
+			if (rail && !rails.includes(rail)) rails.push(rail);
+			return true;
+		}, B.RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, RAIL_QUERY_GROUPS, undefined, B.chassis.body);
+		return rails;
+	}
+
+	/**
+	 * "Lift while the jump still rises, and push sideways. Jump Assist Steering makes the drive treat the board as in the
+	 * air from the next tick, so its grip doesn't cancel the push while the probes still reach the ground."
+	 */
+	applyAssist(ch, plan, upSpeed, canLift, dt) {
+		const change = plan.correction.clone().clampLength(0, GRIND.assistAcceleration * dt);
+		if (canLift && plan.liftSpeed > upSpeed) change.y = Math.min(plan.liftSpeed - upSpeed, ASSIST_LIFT_ACCELERATION * dt);
+		if (change.lengthSq() > 1e-8) ch.addForce(change, 'velocityChange');
+		this.board.state.jumpAssistSteering = true;
+		this.assistIncoming = plan.time <= ASSIST_INCOMING_TIME;
+	}
+
+	/** "A grind began: the jump is over, assisted if it is on the rail the flight was bent onto." */
+	onJumpAssistGrindStarted(rail) {
+		if (this.assistRail && GRIND.assistDebugLog) console.info(`[GrindJumpAssist] Grinding ${rail.name}, ${rail === this.assistRail ? 'assisted' : 'not the rail aimed at'}`);
+		this.resetJumpAssist();
+	}
+
+	/** "The jump ended without a grind: logs what happened near a rail, then forgets the jump." */
+	endAssistJump() {
+		if (!this.assistJump) return;
+		if (GRIND.assistDebugLog) {
+			if (this.assistRail) console.info(`[GrindJumpAssist] Aimed at ${this.assistRail.name}, but the jump ended off it`);
+			else if (this.assistMissRail) console.info(`[GrindJumpAssist] No help onto ${this.assistMissRail.name}: ${this.assistMissReason} (${this.assistMissDistance.toFixed(2)} m)`);
+		}
+		this.resetJumpAssist();
+	}
+
+	resetJumpAssist() {
+		this.assistJump = false;
+		this.assistRail = null;
+		this.assistDroppedRail = null;
+		this.assistIncoming = false;
+		this.assistMissRail = null;
+		this.board.state.jumpAssistSteering = false;
+	}
+
+	/** "For the log: keeps the nearest rail that got no help this jump, with the first telling reason." */
+	noteAssistMiss(rail, reason, distance) {
+		if (!GRIND.assistDebugLog) return;
+		if (this.assistMissRail && this.assistMissRail !== rail && distance >= this.assistMissDistance) return;
+		if (this.assistMissRail === rail && missRank(reason) <= missRank(this.assistMissReason)) return;
+		this.assistMissRail = rail;
+		this.assistMissReason = reason;
+		this.assistMissDistance = distance;
 	}
 }
