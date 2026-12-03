@@ -182,7 +182,10 @@ async function run({ browser, base }) {
     if (!audio) c.fail('the audio context never ran (the click should have started it)');
     else {
       await g(page, () => window.__actors.soundSolo(true));
-      await pause(page, 1200);
+      // What was already sounding rings out first (a death, a respawn or a blob in the air lasts over a second, and a
+      // sped-up round starts several a second): then nothing new may start.
+      await waitFor(page, () => window.__actors.soundState().voices === 0, null, 6000);
+      await pause(page, 400);
       const quiet = await g(page, () => window.__actors.listen(200));
       if (quiet.peak > 0.02) c.fail(`the bus is not quiet with the round's sounds off (peak ${quiet.peak.toFixed(3)})`);
       const names = await g(page, () => window.__actors.sounds);
