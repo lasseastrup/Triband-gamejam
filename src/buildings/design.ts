@@ -11,8 +11,9 @@
  */
 import { Rng, mixSeed } from '../core/rng';
 import type { Lot, LotSide, LotUse } from '../shared/world/lots';
+import type { DistrictKind } from '../shared/world/city/types';
 import { PAINT } from '../dressing/palette';
-import { ROOFS, TRIM, WALLS, districtColour } from './palette';
+import { DISTRICT_COLOURS, DISTRICT_ROOFS, KIND_WALLS, ROOFS, TRIM, WALLS, mixColour, slotColour } from './palette';
 
 export type Side = 'front' | 'right' | 'back' | 'left';
 /** The sides in the order the walls run round the building (counter-clockwise seen from above). */
@@ -38,6 +39,27 @@ export const STYLE = {
 } as const;
 
 export type RoofKind = 'flat' | 'hip' | 'gable' | 'shed';
+
+/**
+ * The landmarks, each told from the others by its outline alone: the central one is the planet's own (a stepped
+ * tower with a deck stood on its tail on the roof), the quay's a slim lighthouse; the rest take the others in turn.
+ */
+export type LandmarkStyle = 'central' | 'lighthouse' | 'spire' | 'ziggurat' | 'ramp' | 'tank' | 'antenna';
+export const LANDMARK_STYLES: readonly LandmarkStyle[] = ['spire', 'ziggurat', 'ramp', 'tank', 'antenna'];
+
+/** What sits on a landmark's roof: its mark on the skyline, and the light it carries at night. */
+export type CrownKind = 'mast' | 'deck' | 'lantern' | 'finial' | 'beacon' | 'ramp' | 'tank';
+
+/**
+ * What a lot's building knows of the city round it (the plan gives it; a lot alone has none): its district's kind and
+ * paint, and which landmark it is. Without it a lot is built as before (paint by slot `lot.district`).
+ */
+export interface DesignContext {
+  kind?: DistrictKind;
+  /** The district's colour slot (0 .. DISTRICT_COLOURS - 1), or -1. */
+  slot?: number;
+  landmark?: LandmarkStyle;
+}
 export type GroundKind = 'shopfront' | 'plain' | 'solid';
 export type DoorKind = 'door' | 'double' | 'roller' | 'glass';
 
@@ -123,8 +145,14 @@ export interface BuildingDesign {
   roofLogo: { colour: number; kind: 'deck' | 'ring' } | null;
   /** A mural on a blank party wall where it shows. */
   mural: { colours: [number, number, number] } | null;
-  /** The landmark's crown: a mast with a light on top, so the tower reads from across the planet. */
-  crown: { height: number } | null;
+  /** The landmark's crown, so the tower reads from across the planet; `height` is its top above the wall top. */
+  crown: { kind: CrownKind; height: number } | null;
+  /** The landmark's style, or null. */
+  landmark: LandmarkStyle | null;
+  /** The parapets' and cornices' cap: the district's paint on a city's flat roofs, so a district reads from orbit. */
+  cap: number;
+  /** The district's kind, when the plan gave it. */
+  kind: DistrictKind | null;
   /** The seed of the facade shader's window hash (lit windows at night). */
   hash: number;
 }
@@ -137,7 +165,7 @@ const USE_STOREYS: Record<LotUse, [number, number]> = {
   shop: [1, 4],
   flats: [3, 6],
   works: [1, 2],
-  landmark: [9, 14],
+  landmark: [6, 14],
 };
 
 const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
@@ -146,6 +174,30 @@ const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 export function storeysFor(lot: Pick<Lot, 'use' | 'storeys'>): number {
   const [a, b] = USE_STOREYS[lot.use];
   return clamp(Math.round(lot.storeys), a, b);
+}
+
+/**
+ * Storeys in a city: the plan's number, varied a little by the district so a skyline is not one height (downtown and
+ * midtown by a storey either way, the old town 2 to 4, homes 1 or 2), within what the use comes in. Landmarks keep
+ * the plan's own (6 to 9, the central one 12).
+ */
+function storeysInCity(lot: Lot, kind: DistrictKind, look: Rng): number {
+  if (lot.use === 'landmark') return Math.max(5, Math.round(lot.storeys));
+  const base = storeysFor(lot);
+  const [a, b] = USE_STOREYS[lot.use];
+  const r = look.next();
+  switch (kind) {
+    case 'downtown':
+      return clamp(base + (r < 0.3 ? -1 : r > 0.7 ? 1 : 0), Math.max(a, 4), Math.max(b, 7));
+    case 'midtown':
+      return clamp(base + (r < 0.25 ? -1 : r > 0.8 ? 1 : 0), a, b);
+    case 'oldtown':
+      return lot.use === 'works' ? base : clamp(2 + Math.floor(r * 3), a, b);
+    case 'residential':
+      return lot.use === 'home' ? (r < 0.45 ? 2 : 1) : base;
+    default:
+      return base;
+  }
 }
 
 /** A wall along a side of a rectangle: where it starts and its length (u runs from the start along it). */
@@ -164,14 +216,18 @@ export function bayFor(length: number, target: number): number {
 }
 
 /** The design of a lot's building. Deterministic in the lot. */
-export function designBuilding(lot: Lot): BuildingDesign {
+export function designBuilding(lot: Lot, ctx: DesignContext = {}): BuildingDesign {
   const rng = new Rng(mixSeed(lot.seed >>> 0, (lot.id * 7919 + 13) >>> 0));
   const pick = <T>(xs: readonly T[]) => xs[Math.floor(rng.next() * xs.length) % xs.length];
   const w = lot.width;
   const d = lot.depth;
   const sides = sideMap(lot);
-  const storeys = storeysFor(lot);
-  const accent = districtColour(lot.district);
+  const kind = ctx.kind ?? null;
+  const slot = ctx.slot ?? (lot.district >= 0 ? lot.district % DISTRICT_COLOURS.length : -1);
+  // A second stream for the district's touches, so a lot without a plan is built exactly as before.
+  const look = new Rng(mixSeed(lot.seed >>> 0, (lot.id * 104729 + 0x10c) >>> 0));
+  const storeys = kind ? storeysInCity(lot, kind, look) : storeysFor(lot);
+  const accent = slotColour(slot);
   const x0 = -w / 2;
   const x1 = w / 2;
   const z0 = -d / 2;
@@ -281,9 +337,105 @@ export function designBuilding(lot: Lot): BuildingDesign {
       setbackFrom = 3;
       setback = 2.0;
       roofLogo = { colour: accent, kind: 'deck' };
-      crown = { height: rng.range(7, 10) };
+      crown = { kind: 'mast', height: rng.range(7, 10) };
+      switch (ctx.landmark) {
+        case 'central':
+          wall = 0xe8e2d4;
+          roofLogo = null;
+          crown = { kind: 'deck', height: 16 };
+          break;
+        case 'lighthouse':
+          wall = 0xf4f1e8;
+          windows = WINDOW.punched;
+          upperWindows = WINDOW.punched;
+          winWidth = 0.8;
+          bayTarget = 2.0;
+          roof = { ...roof, parapet: 0.5 };
+          roofLogo = null;
+          crown = { kind: 'lantern', height: 4.6 };
+          break;
+        case 'spire':
+          roof = { kind: 'hip', pitch: 1.2, ridge: 'x', eave: 0.25, parapet: 0, colour: mixColour(0x3f7a6a, accent, 0.25) };
+          roofLogo = null;
+          crown = { kind: 'finial', height: 3.5 };
+          break;
+        case 'ziggurat':
+          upperWindows = WINDOW.ribbon;
+          winWidth = 0;
+          crown = { kind: 'beacon', height: 2.4 };
+          break;
+        case 'ramp':
+          roofLogo = null;
+          crown = { kind: 'ramp', height: 4.2 };
+          break;
+        case 'tank':
+          wall = 0xcfc6b5;
+          roofLogo = null;
+          crown = { kind: 'tank', height: 8.5 };
+          break;
+        case 'antenna':
+          crown = { kind: 'mast', height: 12 };
+          break;
+      }
       break;
     }
+  }
+
+  // ---- A city's district: walls, windows and roofs by its kind; roofs and caps by its paint, so a district reads from
+  // orbit as a patch of one roof colour ringed by its paint. Its own random stream: a lot without a plan is unchanged.
+  let cap: number = trim;
+  if (kind && lot.use !== 'landmark') {
+    const lpick = <T>(xs: readonly T[]) => xs[Math.floor(look.next() * xs.length) % xs.length];
+    const tile = DISTRICT_ROOFS[slot >= 0 ? slot % DISTRICT_ROOFS.length : 0];
+    const shade = (c: number) => mixColour(c, look.chance(0.5) ? 0x000000 : 0xffffff, look.range(0, 0.12));
+    switch (kind) {
+      case 'downtown':
+        // Higher and flatter fronted: glass and stone, ribbons and curtain walls, no balconies, a thin parapet.
+        if (lot.use === 'flats' || lot.use === 'shop') {
+          wall = lpick(KIND_WALLS.downtown);
+          if (lot.use === 'flats') {
+            windows = look.chance(0.55) ? WINDOW.curtain : WINDOW.ribbon;
+            winWidth = windows === WINDOW.ribbon ? 0 : 1.3;
+            bayTarget = look.range(2.6, 3.2);
+          }
+          roof = { ...roof, kind: 'flat', pitch: 0, eave: 0, parapet: look.range(0.35, 0.6) };
+          trim = look.chance(0.5) ? TRIM.light : TRIM.frame;
+        }
+        break;
+      case 'midtown':
+        if (lot.use === 'flats') wall = lpick(KIND_WALLS.midtown);
+        break;
+      case 'oldtown':
+        // Narrow and varied: bright render, tall windows, steep tiled roofs.
+        if (lot.use !== 'works') {
+          wall = lpick(KIND_WALLS.oldtown);
+          windows = WINDOW.tall;
+          winWidth = look.range(0.8, 1.0);
+          bayTarget = look.range(2.0, 2.5);
+          const ridge: 'x' | 'z' = joinedAny || w >= d ? 'x' : 'z';
+          roof = { kind: 'gable', pitch: look.range(0.62, 0.85), ridge, eave: 0.3, parapet: 0, colour: shade(tile) };
+          setback = 0;
+          roofLogo = null;
+        }
+        break;
+      case 'residential':
+        if (lot.use === 'home') wall = lpick(KIND_WALLS.residential);
+        break;
+      case 'harbour':
+        // Sheds and works: corrugated walls, a gable end or a shed roof to the street.
+        if (lot.use === 'works') {
+          wall = lpick(KIND_WALLS.harbour);
+          if (look.chance(0.5) && !joinedAny) roof = { kind: 'gable', pitch: look.range(0.28, 0.4), ridge: 'z', eave: 0.3, parapet: 0, colour: roof.colour };
+        }
+        break;
+    }
+    if (roof.kind === 'flat') {
+      roof = { ...roof, colour: mixColour(roof.colour, accent, 0.3) };
+      cap = accent;
+    } else if (lot.use === 'works') roof = { ...roof, colour: mixColour(roof.colour, accent, 0.3) };
+    else roof = { ...roof, colour: shade(tile) };
+  } else if (kind && lot.use === 'landmark') {
+    cap = accent;
   }
 
   // ---- Tiers: the ground floor fills the lot; upper storeys step back from the street (and from open sides, for
@@ -292,7 +444,46 @@ export function designBuilding(lot: Lot): BuildingDesign {
   const yAt = (k: number) => (k <= 0 ? 0 : groundHeight + (k - 1) * storeyHeight);
   const tier = (from: number, to: number, t: Pick<Tier, 'x0' | 'x1' | 'z0' | 'z1'>, win: WindowKind) =>
     tiers.push({ ...t, y0: yAt(from), y1: yAt(to), windows: win, bay: bayTarget, winWidth });
-  if (setback > 0 && setbackFrom > 0 && setbackFrom < storeys) {
+  if (lot.use === 'landmark' && ctx.landmark) {
+    // Inset on every side but a joined one (a landmark stands alone, so on all four).
+    const box = (k: number) => ({
+      x0: x0 + (sides.left === 'joined' ? 0 : k),
+      x1: x1 - (sides.right === 'joined' ? 0 : k),
+      z0: z0 + (sides.back === 'joined' ? 0 : k),
+      z1: z1 - k,
+    });
+    const up = upperWindows ?? windows;
+    const steps = (list: [number, number, number][]) => {
+      // [from storey, to storey, inset]: skips empty runs, keeps every tier at least 3 m across.
+      const most = Math.max(0, (Math.min(w, d) - 3) / 2);
+      for (const [a, b, k] of list) if (b > a) tier(a, b, box(Math.min(k, most)), a === 0 ? windows : up);
+    };
+    const s = storeys;
+    switch (ctx.landmark) {
+      case 'central':
+        steps([[0, 3, 0], [3, s - 3, 2.4], [s - 3, s, 4.0]]);
+        break;
+      case 'lighthouse':
+      case 'ramp':
+        steps([[0, s, 0]]);
+        break;
+      case 'spire':
+        steps([[0, 2, 0], [2, s, 1.4]]);
+        break;
+      case 'ziggurat': {
+        const q = Math.max(1, Math.round(s / 4));
+        steps([[0, q, 0], [q, 2 * q, 1.0], [2 * q, 3 * q, 2.0], [3 * q, s, 3.0]]);
+        break;
+      }
+      case 'tank':
+        steps([[0, 2, 0], [2, s, 1.0]]);
+        break;
+      case 'antenna':
+        steps([[0, 3, 0], [3, s - 1, 1.6], [s - 1, s, 2.6]]);
+        break;
+    }
+    setbackFrom = tiers.length > 1 ? Math.round((tiers[1].y0 - groundHeight) / storeyHeight) + 1 : 0;
+  } else if (setback > 0 && setbackFrom > 0 && setbackFrom < storeys) {
     tier(0, setbackFrom, { x0, x1, z0, z1 }, windows);
     const inset = (s: Side) => (sides[s] === 'joined' ? 0 : lot.use === 'landmark' ? setback : 0);
     let box = { x0: x0 + inset('left'), x1: x1 - inset('right'), z0: z0 + (lot.use === 'landmark' ? inset('back') : 0), z1: z1 - setback };
@@ -359,7 +550,7 @@ export function designBuilding(lot: Lot): BuildingDesign {
       for (let k = 1; k < Math.min(storeys, setbackFrom || storeys); k++) {
         for (let i = 0; i < n; i++) {
           const r = rng.next();
-          if (lot.use === 'flats' && s === 'front' && windows !== WINDOW.ribbon && r < 0.22) details.push({ kind: 'balcony', side: s, u: (i + 0.5) * bay, y: yAt(k), width: Math.min(bay - 0.3, 2.2) });
+          if (lot.use === 'flats' && kind !== 'downtown' && s === 'front' && windows !== WINDOW.ribbon && r < 0.22) details.push({ kind: 'balcony', side: s, u: (i + 0.5) * bay, y: yAt(k), width: Math.min(bay - 0.3, 2.2) });
           else if (r < (lot.use === 'landmark' ? 0 : 0.1)) details.push({ kind: 'ac', side: s, u: (i + 0.5) * bay, y: yAt(k) + 0.35 });
           else if (r > 0.96) details.push({ kind: 'vent', side: s, u: i * bay + (i === 0 ? bay * 0.5 : 0), y: yAt(k) + storeyHeight - 0.55 });
         }
@@ -375,7 +566,7 @@ export function designBuilding(lot: Lot): BuildingDesign {
       }
     }
   }
-  if (roof.kind === 'flat') {
+  if (roof.kind === 'flat' && !(lot.use === 'landmark' && ctx.landmark)) {
     if (rng.chance(0.6)) details.push({ kind: 'roofAc', side: 'front', u: rng.range(-0.3, 0.3) * (top.x1 - top.x0), y: rng.range(-0.3, 0.2) * (top.z1 - top.z0) });
     if (lot.use === 'flats' && rng.chance(0.5)) details.push({ kind: 'tank', side: 'front', u: rng.range(-0.25, 0.25) * (top.x1 - top.x0), y: -(top.z1 - top.z0) * 0.2 });
     if ((lot.use === 'flats' || lot.use === 'landmark') && rng.chance(0.7)) details.push({ kind: 'bulkhead', side: 'front', u: (top.x1 - top.x0) * rng.range(-0.25, 0.25), y: -(top.z1 - top.z0) / 2 + 1.7 });
@@ -411,6 +602,9 @@ export function designBuilding(lot: Lot): BuildingDesign {
     roofLogo,
     mural,
     crown,
+    landmark: lot.use === 'landmark' ? (ctx.landmark ?? null) : null,
+    cap,
+    kind,
     hash: (mixSeed(lot.seed >>> 0, lot.id >>> 0) % 997) / 997,
   };
 }

@@ -16,7 +16,7 @@ import { lotAxes, type Lot, type LotAxes } from '../shared/world/lots';
 import { PAINT } from '../dressing/palette';
 import { FOUNDATION, SIDES, STYLE, WINDOW, bayFor, designBuilding, type BuildingDesign, type Detail, type Door, type Side, type Tier } from './design';
 import { Mesher, type ColliderArrays, type MeshArrays, type Paint } from './mesher';
-import { TRIM } from './palette';
+import { TRIM, mixColour } from './palette';
 
 export type BuildQuality = 'low' | 'medium' | 'high';
 
@@ -46,6 +46,8 @@ export interface BuildOptions {
   quality?: BuildQuality;
   /** The neighbours' profiles on each side (Buildings finds them); a joined side with none gets a whole blank wall. */
   neighbours?: Partial<Record<Side, NeighbourProfile[]>>;
+  /** Walls across the gaps beside it that a board could wedge in (city.ts findGaps): ends in its own metres (x, z). */
+  gaps?: readonly { a: readonly [number, number]; b: readonly [number, number] }[];
 }
 
 /** Parapet thickness; how high a lower tier's terrace parapet stands; where the plinth stops. */
@@ -230,7 +232,9 @@ export function buildBuildingGeometry(lot: Lot, opts: BuildOptions = {}): BuiltB
 export function buildInto(mesher: Mesher, d: BuildingDesign, axes: LotAxes, opts: BuildOptions = {}): ColliderArrays {
   mesher.setAxes(axes);
   mesher.beginCollider();
-  new Builder(mesher, d, opts.quality ?? 'medium', opts.neighbours ?? {}).build();
+  const b = new Builder(mesher, d, opts.quality ?? 'medium', opts.neighbours ?? {});
+  b.build();
+  for (const g of opts.gaps ?? []) b.gapWall(g.a, g.b);
   return mesher.endCollider();
 }
 
@@ -364,7 +368,7 @@ class Builder {
     const p = top ? d.roof.parapet : TERRACE_PARAPET;
     const y = R.y1;
     const T = PARAPET_T;
-    const capPaint = this.plain(d.trim);
+    const capPaint = this.plain(top ? d.cap : d.trim);
     const innerPaint = this.plain(d.wall);
     const deckPaint = this.plain(top ? d.roof.colour : TRIM.concrete);
     // The ring of roof this tier shows: all of it, or what the tier above leaves.
@@ -906,25 +910,237 @@ class Builder {
     this.wallBox('front', this.R0, u - 0.09, u + 0.09, y, y + 0.26, 0, 0.14, this.plain(0xffe0a8, 1));
   }
 
+  /**
+   * A wall across a gap beside the building (a garden wall, 2.3 m, solid): from a to b in the lot's metres, set 15 cm
+   * back from the line between the two fronts and run 15 cm into both buildings' walls.
+   */
+  gapWall(a: readonly [number, number], b: readonly [number, number]): void {
+    const d = this.d;
+    const dx = b[0] - a[0];
+    const dz = b[1] - a[1];
+    const L = Math.hypot(dx, dz) || 1;
+    const ux = dx / L;
+    const uz = dz / L;
+    // The wall's outward normal: the side the owner's front faces (+z).
+    let nx = -uz;
+    let nz = ux;
+    if (nz < 0) {
+      nx = -nx;
+      nz = -nz;
+    }
+    const ext = 0.15;
+    const back = 0.15;
+    const t = 0.24;
+    const y0 = -FOUNDATION;
+    const y1 = 2.3;
+    const P = (s: number, o: number, y: number): P3 => [a[0] + ux * s - nx * (back + o), y, a[1] + uz * s - nz * (back + o)];
+    const s0 = -ext;
+    const s1 = L + ext;
+    const wall = this.plain(d.wall);
+    const cap = this.plain(d.trim);
+    const ccw = ux * nz - uz * nx > 0;
+    const q = (p: P3[], paint: Paint) => this.m.quad(quad(...((ccw ? [p[1], p[0], p[3], p[2]] : p) as [P3, P3, P3, P3])), paint, null, true);
+    // Front (facing the street), back, top, and the two ends.
+    q([P(s1, 0, y0), P(s0, 0, y0), P(s0, 0, y1), P(s1, 0, y1)], wall);
+    q([P(s0, t, y0), P(s1, t, y0), P(s1, t, y1), P(s0, t, y1)], wall);
+    q([P(s1, 0, y1), P(s0, 0, y1), P(s0, t, y1), P(s1, t, y1)], cap);
+  }
+
+  /** The landmark's crown: its mark on the skyline and its light at night (crown kinds in design.ts). */
   private crown(top: Tier, cx: number, cz: number): void {
-    const h = this.d.crown!.height;
+    const d = this.d;
+    const c = d.crown!;
     const y = top.y1;
+    switch (c.kind) {
+      case 'mast':
+        this.mast(cx, cz, y, c.height, 0.45);
+        break;
+      case 'finial':
+        this.mast(cx, cz, roofAt(d, cx, cz) - 0.3, c.height, 0.16);
+        break;
+      case 'beacon': {
+        const s = Math.min(1.3, (top.x1 - top.x0) * 0.3);
+        this.box(cx - s, cx + s, cz - s, cz + s, y, y + 1.2, this.plain(d.trim), this.plain(TRIM.darkSteel), true);
+        this.box(cx - s * 0.7, cx + s * 0.7, cz - s * 0.7, cz + s * 0.7, y + 1.2, y + c.height, this.plain(0xfff1c8, 1));
+        break;
+      }
+      case 'lantern':
+        this.lantern(top, cx, cz, y, c.height);
+        break;
+      case 'deck':
+        this.bigDeck(top, cx, cz, y, c.height);
+        break;
+      case 'ramp':
+        this.roofRamp(top, y, c.height);
+        break;
+      case 'tank':
+        this.waterTower(top, cx, cz, y, c.height);
+        break;
+    }
+  }
+
+  /** A tapering square mast with a red light on top (and one half way up on the tall ones). */
+  private mast(cx: number, cz: number, y: number, h: number, b: number): void {
     const steel = this.plain(TRIM.steel);
-    const m = this.m;
-    const b = 0.45;
-    const t = 0.12;
-    const ring: [number, number][] = [
-      [-1, 1],
-      [1, 1],
-      [1, -1],
-      [-1, -1],
-    ];
+    const t = Math.min(0.12, b * 0.5);
+    const ring: [number, number][] = [[-1, 1], [1, 1], [1, -1], [-1, -1]];
     for (let k = 0; k < 4; k++) {
       const [ax, az] = ring[k];
       const [bx, bz] = ring[(k + 1) % 4];
-      m.quad(quad([cx + ax * b, y, cz + az * b], [cx + bx * b, y, cz + bz * b], [cx + bx * t, y + h, cz + bz * t], [cx + ax * t, y + h, cz + az * t]), steel);
+      this.m.quad(quad([cx + ax * b, y, cz + az * b], [cx + bx * b, y, cz + bz * b], [cx + bx * t, y + h, cz + bz * t], [cx + ax * t, y + h, cz + az * t]), steel);
     }
-    this.box(cx - 0.22, cx + 0.22, cz - 0.22, cz + 0.22, y + h, y + h + 0.45, this.plain(0xff3a2a, 1));
+    const red = this.plain(0xff3a2a, 1);
+    this.box(cx - 0.32, cx + 0.32, cz - 0.32, cz + 0.32, y + h, y + h + 0.6, red);
+    if (h > 8) {
+      const yy = y + h * 0.5;
+      const s = b + (t - b) * 0.5 + 0.12;
+      this.box(cx - s, cx + s, cz - s, cz + s, yy, yy + 0.35, red);
+    }
+  }
+
+  /** An upright prism of `n` sides round (x, z), and optionally a cone over it. */
+  private prism(x: number, z: number, y0: number, y1: number, r: number, n: number, paint: Paint, lid: Paint | null, apex = 0): void {
+    for (let k = 0; k < n; k++) {
+      const a0 = (k / n) * Math.PI * 2;
+      const a1 = ((k + 1) / n) * Math.PI * 2;
+      const p0: P3 = [x + Math.cos(a0) * r, y0, z - Math.sin(a0) * r];
+      const p1: P3 = [x + Math.cos(a1) * r, y0, z - Math.sin(a1) * r];
+      this.m.quad(quad(p0, p1, [p1[0], y1, p1[2]], [p0[0], y1, p0[2]]), paint);
+      if (lid) this.m.tri([p0[0], y1, p0[2], p1[0], y1, p1[2], x, y1 + apex, z], lid);
+    }
+  }
+
+  /** Paint bands round a tier's walls (4 cm proud), from y0 to y1. */
+  private band(t: Tier, y0: number, y1: number, paint: Paint): void {
+    const o = 0.04;
+    const r = { x0: t.x0 - o, x1: t.x1 + o, z0: t.z0 - o, z1: t.z1 + o };
+    for (const s of SIDES) {
+      const L = sideLen(s, r);
+      this.m.quad(quad(wallPoint(s, r, 0, y0), wallPoint(s, r, L, y0), wallPoint(s, r, L, y1), wallPoint(s, r, 0, y1)), paint, [0, L, L, 0]);
+    }
+  }
+
+  /** The lighthouse's top: two bands of paint down the shaft, a gallery, a lit glass lantern and a cap. */
+  private lantern(top: Tier, cx: number, cz: number, y: number, h: number): void {
+    const d = this.d;
+    const paint = this.plain(d.accent);
+    const span = top.y1 - top.y0;
+    for (const f of [0.35, 0.7]) this.band(top, top.y0 + span * f, top.y0 + span * f + 1.2, paint);
+    const g = 0.35;
+    this.box(top.x0 - g, top.x1 + g, top.z0 - g, top.z1 + g, y + d.roof.parapet, y + d.roof.parapet + 0.18, this.plain(TRIM.darkSteel));
+    const r = Math.min(1.35, (top.x1 - top.x0) * 0.33);
+    const y0 = y + d.roof.parapet + 0.18;
+    this.prism(cx, cz, y0, y0 + 0.5, r, 8, this.plain(TRIM.darkSteel), null);
+    this.prism(cx, cz, y0 + 0.5, y + h - 1.2, r, 8, this.plain(0xffe9a8, 1), null);
+    this.prism(cx, cz, y + h - 1.2, y + h - 1.0, r + 0.15, 8, paint, this.plain(0x8a2f2a), 1.0);
+  }
+
+  /**
+   * The central landmark's mark: a skateboard deck the size of a house stood on its tail on the roof, wheels and trucks
+   * to the front, its nose lit. The planet's own, seen from every street round the Ring.
+   */
+  private bigDeck(top: Tier, cx: number, cz: number, y: number, h: number): void {
+    const d = this.d;
+    const m = this.m;
+    const hw = Math.min(2.4, (top.x1 - top.x0) * 0.36);
+    const th = 0.35;
+    // The outline in (u across, v up): straight sides, rounded nose and tail.
+    const outline: [number, number][] = [];
+    const n = 5;
+    for (let k = 0; k <= n; k++) {
+      const a = Math.PI + (k / n) * Math.PI;
+      outline.push([Math.cos(a) * hw, hw + Math.sin(a) * hw]);
+    }
+    for (let k = 0; k <= n; k++) {
+      const a = (k / n) * Math.PI;
+      outline.push([Math.cos(a) * hw, h - hw + Math.sin(a) * hw]);
+    }
+    const deck = this.plain(d.accent);
+    const grip = this.plain(0x1c1c22);
+    const steel = this.plain(TRIM.steel);
+    const wheel = this.plain(0xf4f1e8, 0.4);
+    // Two decks crossed (a cross from above), so one shows its face from any street round the Ring.
+    for (const turn of [Math.PI / 4, -Math.PI / 4]) {
+      const ct = Math.cos(turn);
+      const st = Math.sin(turn);
+      const P = (u: number, v: number, zz: number): P3 => [cx + u * ct + zz * st, y + 0.6 + v, cz - u * st + zz * ct];
+      /** A box in the deck's own axes (u across, v up, z out of its face). */
+      const rbox = (u0: number, u1: number, v0: number, v1: number, z0: number, z1: number, paint: Paint) => {
+        m.quad(quad(P(u0, v0, z1), P(u1, v0, z1), P(u1, v1, z1), P(u0, v1, z1)), paint);
+        m.quad(quad(P(u1, v0, z1), P(u1, v0, z0), P(u1, v1, z0), P(u1, v1, z1)), paint);
+        m.quad(quad(P(u1, v0, z0), P(u0, v0, z0), P(u0, v1, z0), P(u1, v1, z0)), paint);
+        m.quad(quad(P(u0, v0, z0), P(u0, v0, z1), P(u0, v1, z1), P(u0, v1, z0)), paint);
+        m.quad(quad(P(u0, v1, z1), P(u1, v1, z1), P(u1, v1, z0), P(u0, v1, z0)), paint);
+        m.quad(quad(P(u0, v0, z0), P(u1, v0, z0), P(u1, v0, z1), P(u0, v0, z1)), paint);
+      };
+      // The faces: a fan from the middle (convex), front painted, back grip tape.
+      const mid: [number, number] = [0, h / 2];
+      for (let k = 0; k < outline.length; k++) {
+        const a = outline[k];
+        const b = outline[(k + 1) % outline.length];
+        m.tri([...P(a[0], a[1], th), ...P(b[0], b[1], th), ...P(mid[0], mid[1], th)], deck);
+        m.tri([...P(b[0], b[1], -th), ...P(a[0], a[1], -th), ...P(mid[0], mid[1], -th)], grip);
+        m.quad(quad(P(b[0], b[1], th), P(a[0], a[1], th), P(a[0], a[1], -th), P(b[0], b[1], -th)), this.plain(TRIM.wood));
+      }
+      // A lit stripe down the graphic, trucks and wheels on the front.
+      m.quad(quad(P(-hw * 0.25, hw, th + 0.02), P(hw * 0.25, hw, th + 0.02), P(hw * 0.25, h - hw, th + 0.02), P(-hw * 0.25, h - hw, th + 0.02)), this.plain(0xffffff, 0.7));
+      for (const v of [hw * 2.2, h - hw * 2.2]) {
+        rbox(-hw * 0.8, hw * 0.8, v - 0.25, v + 0.25, th, th + 0.5, steel);
+        for (const sg of [-1, 1]) rbox(sg * hw * 0.95 - 0.35, sg * hw * 0.95 + 0.35, v - 0.4, v + 0.4, th + 0.2, th + 0.9, wheel);
+      }
+    }
+    this.box(cx - hw - 0.4, cx + hw + 0.4, cz - 1.0, cz + 1.0, y, y + 0.7, this.plain(TRIM.concrete), this.plain(TRIM.concrete), true);
+    this.box(cx - 0.4, cx + 0.4, cz - 0.4, cz + 0.4, y + 0.6 + h, y + 0.6 + h + 0.8, this.plain(0xfff1c8, 1));
+  }
+
+  /** A quarter pipe built on the roof (the skaters built this town), its coping lit along the top. */
+  private roofRamp(top: Tier, y: number, h: number): void {
+    const d = this.d;
+    const m = this.m;
+    const x0 = top.x0 + PARAPET_T + 0.3;
+    const x1 = top.x1 - PARAPET_T - 0.3;
+    const zb = top.z0 + PARAPET_T + 0.9;
+    const r = Math.min(h - 0.6, top.z1 - top.z0 - 3);
+    const surf = this.plain(mixColour(TRIM.wood, d.accent, 0.35));
+    const side = this.plain(TRIM.wood);
+    const n = 6;
+    // The transition: from flat (z = zb + r, y) curving up to vertical (zb, y + r), then 0.6 m of vert.
+    const pt = (k: number): [number, number] => {
+      const a = (k / n) * (Math.PI / 2);
+      return [zb + r - Math.sin(a) * r, y + r - Math.cos(a) * r];
+    };
+    for (let k = 0; k < n; k++) {
+      const [za, ya] = pt(k);
+      const [zb2, yb] = pt(k + 1);
+      m.quad(quad([x0, ya, za], [x1, ya, za], [x1, yb, zb2], [x0, yb, zb2]), surf);
+      for (const [x, s] of [[x0, -1], [x1, 1]] as const) {
+        // The side walls, filled down to the roof.
+        const q = s > 0 ? quad([x, y, za], [x, y, zb2], [x, yb, zb2], [x, ya, za]) : quad([x, y, zb2], [x, y, za], [x, ya, za], [x, yb, zb2]);
+        m.quad(q, side);
+      }
+    }
+    const yv = y + r + 0.6;
+    m.quad(quad([x0, y + r, zb], [x1, y + r, zb], [x1, yv, zb], [x0, yv, zb]), surf);
+    // The deck behind the coping, and the coping: a lit bar.
+    this.box(x0, x1, top.z0 + PARAPET_T, zb, y, yv, side, this.plain(TRIM.concrete));
+    this.box(x0, x1, zb - 0.08, zb + 0.08, yv, yv + 0.16, this.plain(d.accent, 1));
+  }
+
+  /** A water tower on legs, its drum in the district's paint and a red light on its cap. */
+  private waterTower(top: Tier, cx: number, cz: number, y: number, h: number): void {
+    const d = this.d;
+    const r = Math.min(2.3, (top.x1 - top.x0) * 0.38);
+    const legs = h * 0.4;
+    const steel = this.plain(TRIM.darkSteel);
+    for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+      const x = cx + sx * r * 0.62;
+      const z = cz + sz * r * 0.62;
+      this.box(x - 0.14, x + 0.14, z - 0.14, z + 0.14, y, y + legs, steel);
+    }
+    this.prism(cx, cz, y + legs, y + legs + 0.25, r + 0.2, 10, steel, steel);
+    this.prism(cx, cz, y + legs + 0.25, y + h - 1.4, r, 10, this.plain(d.accent), null);
+    this.prism(cx, cz, y + h - 1.4, y + h - 1.2, r + 0.08, 10, this.plain(0xf4f1e8, 0.4), this.plain(0x4a4f56), 1.1);
+    this.box(cx - 0.25, cx + 0.25, cz - 0.25, cz + 0.25, y + h - 0.1, y + h + 0.4, this.plain(0xff3a2a, 1));
   }
 
   private roofLogo(R: Tier): void {

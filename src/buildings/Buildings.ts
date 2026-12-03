@@ -6,8 +6,9 @@ import type { QualityLevel } from '../render/quality';
 import type { Vec3 } from '../shared/math';
 import { lotAxes, type Lot } from '../shared/world/lots';
 import type { DressingLight } from '../dressing/material';
-import { designBuilding, type BuildingDesign } from './design';
-import { buildInto, type BuildQuality } from './geometry';
+import { designBuilding, type BuildingDesign, type DesignContext, type Side } from './design';
+import { buildInto, type BuildQuality, type NeighbourProfile } from './geometry';
+import { cityContexts, findGaps, worldPlan, type BuildingsPlan, type GapWall } from './city';
 import { createBuildingMaterial, type BuildingUniforms } from './material';
 import { Mesher, type ColliderArrays, type MeshArrays } from './mesher';
 import { findNeighbours, type Placed } from './row';
@@ -32,9 +33,15 @@ export interface BuildingsParams {
 
 export interface BuildingsStats {
   lots: number;
-  /** Landmarks the lots asked for beyond the first (built as flats instead). */
+  /** Landmarks the lots asked for beyond the first (built as flats instead): only lots without a plan (a dev page's). */
   demoted: number;
   byUse: Record<string, number>;
+  /** Lot id to landmark style. */
+  landmarks: Record<number, string>;
+  /** Gaps between buildings closed by a wall (city.ts findGaps). */
+  gaps: number;
+  /** The longest slice of the bake (ms; 0 when prewarmed): the most it held a frame. */
+  longestSlice: number;
   /** Shared walls found (joined sides with a neighbour on them). */
   joins: number;
   triangles: number;
@@ -48,6 +55,13 @@ export interface BuildingsStats {
 export interface BakedBuildings {
   lots: Lot[];
   designs: BuildingDesign[];
+  /** What the plan told each lot (empty without a plan). */
+  contexts: DesignContext[];
+  /** The gaps closed by a wall. */
+  gaps: GapWall[];
+  /** The longest slice of the bake and how many there were (one for a bake in one go). */
+  longest: number;
+  slices: number;
   mesh: MeshArrays;
   colliders: ColliderArrays[];
   joins: number;
@@ -60,7 +74,7 @@ export function worldLots(world: object): readonly Lot[] {
   return (world as { lots?: readonly Lot[] }).lots ?? [];
 }
 
-/** One landmark a planet, the tallest asked for: the others are built as flats. */
+/** One landmark a planet, the tallest asked for: the others are built as flats (lots without a plan only). */
 function oneLandmark(lots: readonly Lot[]): { lots: Lot[]; demoted: number } {
   let keep = -1;
   for (let i = 0; i < lots.length; i++) {
@@ -76,22 +90,143 @@ function oneLandmark(lots: readonly Lot[]): { lots: Lot[]; demoted: number } {
   return { lots: out, demoted };
 }
 
-const mesher = new Mesher();
+/** Lots designed per slice, and buildings meshed per slice, before the clock is looked at again. */
+const DESIGN_SLICE = 40;
+const NEIGHBOUR_SLICE = 60;
+const MESH_SLICE = 6;
 
-/** Designs, neighbours, mesh and colliders for a set of lots: pure arrays (tests and workers can call it). */
-export function bakeBuildings(lots: readonly Lot[], quality: BuildQuality): BakedBuildings {
-  const t0 = performance.now();
-  const one = oneLandmark(lots);
-  const placed: Placed[] = one.lots.map((lot) => ({ lot, axes: lotAxes(lot), design: designBuilding(lot) }));
-  const neighbours = findNeighbours(placed);
-  let joins = 0;
-  for (const n of neighbours) for (const list of Object.values(n)) joins += list?.length ?? 0;
-  const t1 = performance.now();
-  mesher.reset();
-  const colliders = placed.map((p, i) => buildInto(mesher, p.design, p.axes, { quality, neighbours: neighbours[i] }));
-  const mesh = mesher.arrays();
-  const t2 = performance.now();
-  return { lots: one.lots, designs: placed.map((p) => p.design), mesh, colliders, joins, demoted: one.demoted, ms: { design: t1 - t0, mesh: t2 - t1 } };
+/**
+ * A bake in slices: `step(ms)` works for about that long and says whether it is done, so a loading screen can bake a
+ * planet's buildings over several frames without holding any of them (`Buildings.prewarmAsync`, `Buildings.create`).
+ * Stages: the designs (with the plan's contexts), the neighbours on joined sides, the gaps to close, the meshes (one
+ * mesher kept between slices), the arrays. The result is the same, to the byte, however it is sliced.
+ */
+export class BuildingBake {
+  private stage = 0;
+  private i = 0;
+  private readonly lots: Lot[];
+  private readonly demoted: number;
+  private readonly contexts: DesignContext[];
+  private readonly placed: Placed[] = [];
+  private neighbours: Partial<Record<Side, NeighbourProfile[]>>[] = [];
+  private gaps: GapWall[] = [];
+  private gapsBy: { a: [number, number]; b: [number, number] }[][] = [];
+  private readonly colliders: ColliderArrays[] = [];
+  private readonly mesher = new Mesher();
+  private mesh: MeshArrays | null = null;
+  private readonly ms = { design: 0, mesh: 0 };
+  /** The longest slice (milliseconds). */
+  longest = 0;
+  slices = 0;
+
+  constructor(
+    lots: readonly Lot[],
+    private readonly quality: BuildQuality,
+    private readonly plan: BuildingsPlan | null = null,
+  ) {
+    // With a plan every landmark is built as one; without (a dev page's lots), one a planet as before.
+    const one = plan ? { lots: lots.slice(), demoted: 0 } : oneLandmark(lots);
+    this.lots = one.lots;
+    this.demoted = one.demoted;
+    this.contexts = cityContexts(plan, this.lots);
+  }
+
+  get done(): boolean {
+    return this.stage >= 5;
+  }
+
+  /** Works for about `budget` milliseconds (at least one unit of work); true when the bake is done. */
+  step(budget = Infinity): boolean {
+    const t0 = performance.now();
+    while (!this.done) {
+      const s0 = performance.now();
+      this.unit();
+      const dt = performance.now() - s0;
+      if (this.stage <= 2) this.ms.design += dt;
+      else this.ms.mesh += dt;
+      if (performance.now() - t0 >= budget) break;
+    }
+    const took = performance.now() - t0;
+    this.longest = Math.max(this.longest, took);
+    this.slices++;
+    return this.done;
+  }
+
+  private unit(): void {
+    const n = this.lots.length;
+    switch (this.stage) {
+      case 0: {
+        const end = Math.min(n, this.i + DESIGN_SLICE);
+        for (; this.i < end; this.i++) {
+          const lot = this.lots[this.i];
+          this.placed.push({ lot, axes: lotAxes(lot), design: designBuilding(lot, this.contexts[this.i]) });
+        }
+        if (this.i >= n) this.next();
+        break;
+      }
+      case 1: {
+        if (this.i === 0) this.neighbours = this.placed.map(() => ({}));
+        const end = Math.min(n, this.i + NEIGHBOUR_SLICE);
+        findNeighbours(this.placed, this.i, end, this.neighbours);
+        this.i = end;
+        if (this.i >= n) this.next();
+        break;
+      }
+      case 2:
+        this.gaps = findGaps(this.lots, this.placed.map((p) => p.axes), this.plan);
+        this.gapsBy = this.lots.map(() => []);
+        for (const g of this.gaps) this.gapsBy[g.owner].push({ a: g.a, b: g.b });
+        this.mesher.reset();
+        this.next();
+        break;
+      case 3: {
+        const end = Math.min(n, this.i + MESH_SLICE);
+        for (; this.i < end; this.i++) {
+          const p = this.placed[this.i];
+          this.colliders.push(buildInto(this.mesher, p.design, p.axes, { quality: this.quality, neighbours: this.neighbours[this.i], gaps: this.gapsBy[this.i] }));
+        }
+        if (this.i >= n) this.next();
+        break;
+      }
+      case 4:
+        this.mesh = this.mesher.arrays();
+        this.next();
+        break;
+    }
+  }
+
+  private next(): void {
+    this.stage++;
+    this.i = 0;
+  }
+
+  /** The bake, once done (it finishes it first if not). */
+  result(): BakedBuildings {
+    if (!this.done) this.step();
+    let joins = 0;
+    for (const nb of this.neighbours) for (const list of Object.values(nb)) joins += list?.length ?? 0;
+    return {
+      lots: this.lots,
+      designs: this.placed.map((p) => p.design),
+      contexts: this.contexts,
+      mesh: this.mesh!,
+      colliders: this.colliders,
+      joins,
+      demoted: this.demoted,
+      gaps: this.gaps,
+      ms: { design: this.ms.design, mesh: this.ms.mesh },
+      longest: this.longest,
+      slices: this.slices,
+    };
+  }
+}
+
+/**
+ * Designs, neighbours, gaps, mesh and colliders for a set of lots, in one go: pure arrays (tests and workers can call
+ * it). With the world's plan (`world.city`) the buildings know their districts and landmarks.
+ */
+export function bakeBuildings(lots: readonly Lot[], quality: BuildQuality, plan: BuildingsPlan | null = null): BakedBuildings {
+  return new BuildingBake(lots, quality, plan).result();
 }
 
 /** The GPU geometry of baked buildings (the attributes material.ts reads). */
@@ -139,28 +274,90 @@ function warmLots(): Lot[] {
 /**
  * Gets the buildings ready while a round loads: runs the code once (so the real build runs warm) and, when the world
  * has lots, bakes them for `quality` so the constructor only makes the GPU objects. Returns the milliseconds it took.
+ * In one go: on a big city it holds the thread for tens of milliseconds; `prewarmAsync` does the same in slices.
  */
 export function prewarmBuildings(world?: object, quality: QualityLevel = 'medium'): number {
   const t0 = performance.now();
   bakeBuildings(warmLots(), qualityOf(quality));
   const lots = world ? worldLots(world) : [];
-  if (lots.length) {
-    let byQ = ready.get(lots);
-    if (!byQ) ready.set(lots, (byQ = new Map()));
-    byQ.set(qualityOf(quality), bakeBuildings(lots, qualityOf(quality)));
-  }
+  if (lots.length) keep(lots, qualityOf(quality), bakeBuildings(lots, qualityOf(quality), worldPlan(world!)));
   return performance.now() - t0;
 }
 
+function keep(lots: readonly Lot[], q: BuildQuality, baked: BakedBuildings): void {
+  let byQ = ready.get(lots);
+  if (!byQ) ready.set(lots, (byQ = new Map()));
+  byQ.set(q, baked);
+}
+
+/** Waits for the next turn of the event loop (a frame on a page that is drawing). */
+function nextTurn(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+export interface PrewarmAsyncOptions {
+  /** Milliseconds a slice works for before it lets the page draw (default 12). */
+  sliceMs?: number;
+  /** How to wait between slices (default: a timeout of 0). */
+  yieldTo?: () => Promise<void>;
+}
+
+/**
+ * `prewarm` in slices: bakes the world's buildings for `quality` a slice at a time (about `sliceMs` each), letting the
+ * page draw between, and keeps the bake for the next constructor. Resolves to the milliseconds of work and the longest
+ * slice.
+ */
+export async function prewarmBuildingsAsync(world: object, quality: QualityLevel = 'medium', opts: PrewarmAsyncOptions = {}): Promise<{ ms: number; longest: number; slices: number }> {
+  const slice = opts.sliceMs ?? 12;
+  const wait = opts.yieldTo ?? nextTurn;
+  let work = 0;
+  let longest = 0;
+  let slices = 0;
+  const timed = (f: () => void) => {
+    const t0 = performance.now();
+    f();
+    const dt = performance.now() - t0;
+    work += dt;
+    longest = Math.max(longest, dt);
+    slices++;
+  };
+  timed(() => bakeBuildings(warmLots(), qualityOf(quality)));
+  const lots = worldLots(world);
+  if (lots.length) {
+    let job: BuildingBake | null = null;
+    timed(() => (job = new BuildingBake(lots, qualityOf(quality), worldPlan(world))));
+    for (;;) {
+      await wait();
+      let done = false;
+      timed(() => (done = job!.step(slice)));
+      if (done) break;
+    }
+    keep(lots, qualityOf(quality), job!.result());
+  }
+  return { ms: work, longest, slices };
+}
+
 export class Buildings {
-  /** Bakes ahead (see prewarmBuildings). */
+  /** Bakes ahead (see prewarmBuildings), in one go or in slices. */
   static prewarm = prewarmBuildings;
+  static prewarmAsync = prewarmBuildingsAsync;
+
+  /** Bakes in slices (unless prewarmed), then builds: no frame held longer than a slice and the GPU objects. */
+  static async create(params: BuildingsParams, opts: PrewarmAsyncOptions = {}): Promise<Buildings> {
+    const lots = params.lots ?? worldLots(params.world);
+    if (!params.lots && lots.length && !ready.get(lots)?.get(qualityOf(params.quality))) await prewarmBuildingsAsync(params.world, params.quality, opts);
+    return new Buildings(params);
+  }
 
   /** Everything drawn, in planet metres. */
   readonly group = new THREE.Group();
   readonly mesh: THREE.Mesh;
   readonly lots: readonly Lot[];
   readonly designs: readonly BuildingDesign[];
+  /** What the plan told each lot (its district's kind and paint, its landmark style). */
+  readonly contexts: readonly DesignContext[];
+  /** The gaps between buildings closed by a wall. */
+  readonly gaps: readonly GapWall[];
   readonly stats: BuildingsStats;
   readonly uniforms: BuildingUniforms;
   /** Whether the bake came from `prewarm`. */
@@ -174,10 +371,12 @@ export class Buildings {
     const q = qualityOf(params.quality);
     const pre = params.lots ? undefined : ready.get(lots)?.get(q);
     if (pre) ready.get(lots)!.delete(q);
-    const baked = pre ?? bakeBuildings(lots, q);
+    const baked = pre ?? bakeBuildings(lots, q, params.lots ? null : worldPlan(params.world));
     this.prebaked = !!pre;
     this.lots = baked.lots;
     this.designs = baked.designs;
+    this.contexts = baked.contexts;
+    this.gaps = baked.gaps;
     this.colliderArrays = baked.colliders;
 
     const g = buildingGeometry(baked.mesh);
@@ -198,6 +397,9 @@ export class Buildings {
       lots: baked.lots.length,
       demoted: baked.demoted,
       byUse,
+      landmarks: Object.fromEntries(baked.designs.filter((d) => d.landmark).map((d) => [d.lotId, d.landmark!])),
+      gaps: baked.gaps.length,
+      longestSlice: pre ? 0 : baked.longest,
       joins: baked.joins,
       triangles: baked.mesh.index.length / 3,
       vertices: baked.mesh.position.length / 3,

@@ -9,8 +9,10 @@
 // TEMPORARY: the planet's lots are the provisional rows round its villages until the world lays out `world.lots`.
 //
 // The planet runs ask for their planet (`?terraform=1|0`, whatever the shared switch says): the classic planet 1234
-// on medium and 7 on low, and poured planets 1234, 22 (mostly sea) and 52 (the big one) on medium, whose lots keep
-// off the concrete. Poured screenshots: poured-<seed>-{street-day,street-night,town,orbit-day,orbit-night}.png.
+// on medium and 7 on low, and poured planets 1234, 22 (mostly sea) and 52 (the big one) on medium. On a poured planet
+// the city's own poured ground is under every lot; what must hold is that no footprint reaches a carriageway or a
+// pavement (it stays inside its own block, behind the back of the pavement) and none stands under any other poured
+// ground (the Loop's wild ribbon, a bowl, a lane). Poured screenshots: poured-<seed>-{street-day,street-night,town,orbit-day,orbit-night}.png.
 //
 // Run it alone: `node tools/smoke.mjs --only=buildings`.
 import { mkdirSync } from 'node:fs';
@@ -163,8 +165,9 @@ async function planet(browser, base, c, seed, quality, shots, poured = false) {
     else c.pass(`from orbit by night the towns show by their windows (${counts['orbit-night']} warm pixels, ${counts['orbit-day']} by day)`);
     if (s.poured !== poured) c.fail(`seed ${seed}: asked for a ${poured ? 'poured' : 'classic'} planet, got the other`);
     if (poured) {
-      if (s.onPoured) c.fail(`seed ${seed}: ${s.onPoured} lots stand on poured ground`);
-      else c.pass(`seed ${seed}, poured: no lot on the concrete (${s.stats.lots} lots)`);
+      if (s.offBlock) c.fail(`seed ${seed}: ${s.offBlock} lots reach a carriageway or a pavement (lots ${s.offBlockIds.join(', ')})`);
+      if (s.onPoured) c.fail(`seed ${seed}: ${s.onPoured} lots stand under poured ground other than the city's (lots ${s.onPouredIds.join(', ')})`);
+      if (!s.offBlock && !s.onPoured) c.pass(`seed ${seed}, poured: every lot inside its block behind the pavement, none under the Loop, a bowl or a lane (${s.stats.lots} lots)`);
     }
     if (shots && !poured) {
       await page.evaluate(() => window.__buildings.view('ride'));

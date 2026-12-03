@@ -45,3 +45,30 @@ export const TRIM = {
 export function districtColour(district: number): number {
   return district >= 0 ? DISTRICT_COLOURS[district % DISTRICT_COLOURS.length] : NO_DISTRICT;
 }
+
+/** A slot's paint (slots wrap), or the Loop's white for none. */
+export function slotColour(slot: number): number {
+  return slot >= 0 ? DISTRICT_COLOURS[slot % DISTRICT_COLOURS.length] : NO_DISTRICT;
+}
+
+/** `a` toward `b` by `t` (0..1), per channel. */
+export function mixColour(a: number, b: number, t: number): number {
+  const ch = (s: number) => Math.round(((a >> s) & 255) * (1 - t) + ((b >> s) & 255) * t);
+  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
+}
+
+/**
+ * Pitched roofs by district slot: one tone a district, so a district of homes or old town reads from orbit as a
+ * patch of one colour (terracotta, blue slate, green copper, plum, ochre, teal), and touching districts differ.
+ */
+export const DISTRICT_ROOFS: readonly number[] = [0xb8473a, 0x3f5a7a, 0x4f8a64, 0x7a3f66, 0xc4862e, 0x2f7378];
+
+/** Walls by district kind (city planets): glass, stone and pale render downtown, brick midtown, bright old town. */
+export const KIND_WALLS = {
+  downtown: [0xd9dde0, 0xc8ccd0, 0xb9c4cc, 0xe8e2d4, 0xa7b3bd, 0xd6cfc2],
+  midtown: [0xb5674a, 0xc98a5e, 0x9e5b45, 0xd8cbb4, 0xbf7b58, 0xa9706a],
+  oldtown: [0xf2c46d, 0xe98a6a, 0x8cc4c0, 0xf3e1b8, 0xd9a4c4, 0xb6d37e, 0xf6efe1, 0xe7b07a],
+  residential: [0xf1e4cb, 0xe9cfa9, 0xd8e3e8, 0xf3d6c9, 0xdfe6c8, 0xf6efe1],
+  harbour: [0x9aa4a8, 0x7f8b8f, 0x5f7f96, 0xb8b1a1, 0x8f6a5a, 0x6f8f7a],
+  park: [0xf1e4cb, 0xdfe6c8],
+} as const;

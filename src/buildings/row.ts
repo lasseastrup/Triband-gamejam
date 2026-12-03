@@ -36,11 +36,18 @@ function onSide(s: Side, r: { x0: number; x1: number; z0: number; z1: number }, 
   }
 }
 
-/** For every placed building, the neighbours' profiles on each of its joined sides. */
-export function findNeighbours(placed: readonly Placed[]): Partial<Record<Side, NeighbourProfile[]>>[] {
-  const out: Partial<Record<Side, NeighbourProfile[]>>[] = placed.map(() => ({}));
+/**
+ * For every placed building, the neighbours' profiles on each of its joined sides. `from` and `to` take a slice of
+ * the buildings (a bake in slices), written into `out`.
+ */
+export function findNeighbours(
+  placed: readonly Placed[],
+  from = 0,
+  to = placed.length,
+  out: Partial<Record<Side, NeighbourProfile[]>>[] = placed.map(() => ({})),
+): Partial<Record<Side, NeighbourProfile[]>>[] {
   const reach = placed.map((p) => Math.hypot(p.lot.width, p.lot.depth) / 2);
-  for (let i = 0; i < placed.length; i++) {
+  for (let i = from; i < to; i++) {
     const me = placed[i];
     const joined = SIDES.filter((s) => me.design.sides[s] === 'joined');
     if (!joined.length) continue;

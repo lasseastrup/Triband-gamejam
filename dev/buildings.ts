@@ -16,6 +16,9 @@ import { Buildings, bakeBuildings, buildingGeometry, prewarmBuildings, worldLots
 import { checkRow, finiteMesh } from '../src/buildings/checks';
 import { designBuilding, storeysFor } from '../src/buildings/design';
 import { roofAt } from '../src/buildings/geometry';
+import { worldPlan } from '../src/buildings/city';
+import { Dressing } from '../src/dressing/Dressing';
+import { LOOKS, lookAt } from './buildings.look';
 import { createBuildingMaterial } from '../src/buildings/material';
 import { provisionalLots } from '../src/buildings/provisionalLots';
 
@@ -39,6 +42,33 @@ declare global {
   interface Window {
     __buildings?: Record<string, unknown> & { ready: boolean; state: () => unknown };
   }
+}
+
+/**
+ * The lots of a poured planet that stand where no building may: `offBlock`, a footprint point (middle, corners, the
+ * middle of each side, 2 cm in) on a carriageway or a pavement, or in another block than the lot's own (the city
+ * index puts it more than 5 cm outside its block's outline, which is the back of the pavement); `onPoured`, a
+ * footprint point under poured ground other than the city's (the Loop's wild ribbon, a bowl, a lane). The city's own
+ * poured ground is under every lot by design.
+ */
+function groundProblems(world: GameWorld, lots: readonly Lot[], planned: boolean): { offBlock: number; onPoured: number; offBlockIds: number[]; onPouredIds: number[] } {
+  const offBlockIds: number[] = [];
+  const onPouredIds: number[] = [];
+  const others = world.landforms.filter((lf) => lf !== world.cityGround);
+  const index = world.cityIndex;
+  const hit = { block: -1, edge: -1, distance: Infinity, road: -1, pavement: 0 };
+  lots.forEach((l, i) => {
+    const ax = lotAxes(l);
+    const hw = l.width / 2 - 0.02;
+    const hd = l.depth / 2 - 0.02;
+    const pts: Vec3[] = [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1], [0, -1], [0, 1], [-1, 0], [1, 0]].map(([sx, sz]) => normalize(lotPoint(ax, sx * hw, 0, sz * hd)));
+    if (others.some((lf) => pts.some((d) => !Number.isNaN(lf.surface(d))))) onPouredIds.push(l.id);
+    if (index && world.city) {
+      const own = planned ? world.city.lotBlocks[i] : -1;
+      if (pts.some((d) => { index.query(d, hit); return hit.block < 0 || hit.distance > 0.05 || (own >= 0 && hit.block !== own); })) offBlockIds.push(l.id);
+    }
+  });
+  return { offBlock: offBlockIds.length, onPoured: onPouredIds.length, offBlockIds: offBlockIds.slice(0, 8), onPouredIds: onPouredIds.slice(0, 8) };
 }
 
 function qualityFrom(text: string | null): QualityLevel {
@@ -98,11 +128,20 @@ async function planetPage(): Promise<void> {
   const templates = makePieceTemplates((await loadFBX('models/Skatepark.fbx')) as THREE.Object3D);
   const pw = new PlanetWorld(RAPIER, world, templates);
   const app = new App(document.getElementById('viewport')!, world.spec.params, quality, { externalWorld: true });
-  app.showWorld(world.spec.params, world.terrain, world.props);
+  // Only the open terrain: under the city the poured ground stands instead, all of it built at once here.
+  app.showWorld(world.spec.params, world.terrain, world.props, world.city ? world.openTerrainIndices() : undefined);
+  if (world.city) pw.ensureCity([0, 1, 0], Infinity, Infinity);
   app.planet.spin.add(pw.visuals);
   const light = new PlanetLight(app.planet, app.scene);
+  const baseFov = app.camera.fov;
 
-  let buildings = new Buildings({ world, quality, light: app.planet.uniforms, lots });
+  let buildings = new Buildings({ world, quality, light: app.planet.uniforms, lots: fromWorld.length ? undefined : lots });
+  // The dressing too (the street lamps), unless `?dressing=0`.
+  const dressing = params.get('dressing') === '0' ? null : new Dressing({ world, quality, light: app.planet.uniforms });
+  if (dressing) {
+    pw.visuals.add(dressing.group);
+    dressing.addColliders(RAPIER, pw.physics, pw.planetBody, pw.park);
+  }
   pw.visuals.add(buildings.group);
   let colliders = buildings.addColliders(RAPIER, pw.physics, pw.planetBody, pw.park);
   const firstBuild = { ...buildings.stats.ms };
@@ -122,7 +161,10 @@ async function planetPage(): Promise<void> {
 
   // ---- The camera and the sun -----------------------------------------------------------------------------------
   const cam = {
-    mode: 'free' as 'free' | 'street' | 'ride' | 'town' | 'orbit',
+    mode: 'free' as 'free' | 'street' | 'ride' | 'town' | 'orbit' | 'look',
+    /** The look view's eye and target (PM). */
+    lookC: [0, 0, 0] as Vec3,
+    lookT: [0, 0, 0] as Vec3,
     row: 0,
     target: rows[0] ? normalize(rows[0].lots[0].dir) : world.spawnPoints[0],
     side: rows[0] ? rows[0].lots[0].front : tangent(world.spawnPoints[0]),
@@ -221,7 +263,7 @@ async function planetPage(): Promise<void> {
       pw.visuals.updateMatrixWorld(true);
       const c = app.camera;
       const r = rows[cam.row];
-      let at: Vec3 = cam.mode === 'orbit' ? cam.orbitDir : cam.target;
+      let at: Vec3 = cam.mode === 'orbit' ? cam.orbitDir : cam.mode === 'look' ? normalize(cam.lookC) : cam.target;
       if ((cam.mode === 'street' || cam.mode === 'ride' || cam.mode === 'town') && r) at = normalize(street(r, (r.start + r.end) / 2, 0, 0));
       const sun = dirToWorld(sunOver(at, cam.night, cam.mode === 'orbit'), _v).normalize();
       app.planet.uniforms.uSunDir.value.copy(sun);
@@ -248,6 +290,9 @@ async function planetPage(): Promise<void> {
           // The skater's eye: 1.2 m up, 3.5 m out from the fronts, looking down the street and a little at them.
           C = street(r, cam.along, 5, EYE);
           T = street(r, cam.along + 14, -1.5, EYE + 1.8);
+        } else if (cam.mode === 'look') {
+          C = cam.lookC;
+          T = cam.lookT;
         } else if (cam.mode === 'town' && r) {
           const mid = (r.start + r.end) / 2;
           C = street(r, mid - 25, 45, 60);
@@ -268,6 +313,12 @@ async function planetPage(): Promise<void> {
         dirToWorld(normalize(C), c.up);
         c.lookAt(toWorld(T, _t));
         setNear(0.15 / R, 40);
+        // The look views see wider: a street and the towers over it.
+        const fov = cam.mode === 'look' ? 72 : baseFov;
+        if (c.fov !== fov) {
+          c.fov = fov;
+          c.updateProjectionMatrix();
+        }
         app.planet.uniforms.uNearDetail.value.set(1 / R, 1);
         app.planet.setCloudNearFade(18 / R);
         light.update(_t, dirToWorld(normalize(T), _up));
@@ -275,6 +326,7 @@ async function planetPage(): Promise<void> {
       c.updateMatrixWorld();
       const u0 = performance.now();
       buildings.update(time, app.planet.uniforms.uSunDir.value, nearPM);
+      dressing?.update(time, app.planet.uniforms.uSunDir.value, nearPM);
       updateMs += (performance.now() - u0 - updateMs) * 0.1;
       frameMs += (performance.now() - f0 - frameMs) * 0.1;
       acc += dt;
@@ -361,9 +413,9 @@ async function planetPage(): Promise<void> {
       camera: cam.mode,
       night: cam.night,
       provisional: !fromWorld.length,
-      /** A poured planet, and how many lots stand on its concrete (their middle or a corner): none, wanted. */
+      /** A poured planet, and its lots that break the ground rules (none wanted): see groundProblems. */
       poured: world.landforms.length > 0,
-      onPoured: world.field ? lots.filter((l) => { const ax = lotAxes(l); return [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]].some(([sx, sz]) => !Number.isNaN(world.field!.surface(normalize(lotPoint(ax, (sx * l.width) / 2, 0, (sz * l.depth) / 2))))); }).length : 0,
+      ...groundProblems(world, lots, fromWorld.length > 0),
       rows: rows.map((r) => r.lots.length),
       stats: s,
       drawCalls: { main: calls.lastMain, shadow: calls.lastShadow },
@@ -431,11 +483,11 @@ async function planetPage(): Promise<void> {
       }
     }
     // The same lots again give the same buildings, to the byte.
-    const again = bakeBuildings(buildings.lots, quality);
+    const again = bakeBuildings(buildings.lots, quality, fromWorld.length ? worldPlan(world) : null);
     const pos = g.getAttribute('position').array as Float32Array;
     let same = again.mesh.position.length === pos.length;
     for (let i = 0; same && i < pos.length; i++) if (again.mesh.position[i] !== pos[i]) same = false;
-    const sameDesigns = JSON.stringify(buildings.lots.map(designBuilding)) === JSON.stringify(buildings.designs);
+    const sameDesigns = JSON.stringify(buildings.lots.map((l, i) => designBuilding(l, buildings.contexts[i]))) === JSON.stringify(buildings.designs);
     // Every shared wall of the planet's rows: covered once.
     const row = checkRow(buildings.lots, quality === 'low' ? 'low' : 'medium');
     return { problems, same, sameDesigns, row, rays: rays() };
@@ -456,7 +508,7 @@ async function planetPage(): Promise<void> {
   function rebuild() {
     for (const col of colliders) pw.physics.removeCollider(col, false);
     buildings.dispose();
-    buildings = new Buildings({ world, quality, light: app.planet.uniforms, lots });
+    buildings = new Buildings({ world, quality, light: app.planet.uniforms, lots: fromWorld.length ? undefined : lots });
     pw.visuals.add(buildings.group);
     colliders = buildings.addColliders(RAPIER, pw.physics, pw.planetBody, pw.park);
     count(buildings);
@@ -472,6 +524,27 @@ async function planetPage(): Promise<void> {
     budget150,
     view,
     row: goRow,
+    /** A named view of the city (buildings.look.ts LOOKS), by day or night: what it shows, or null if none. */
+    look: (name: string, night = false) => {
+      if (!world.city) return null;
+      const v = lookAt(world.city, name, (d) => world.groundRadius(d), R);
+      if (!v) return null;
+      cam.night = night;
+      cam.view = name;
+      if (v.kind === 'orbit') {
+        cam.mode = 'orbit';
+        cam.orbitDir = v.dir;
+        cam.orbitDist = v.dist;
+        return name;
+      }
+      cam.mode = 'look';
+      cam.lookC = v.C;
+      cam.lookT = v.T;
+      return v.what;
+    },
+    looks: LOOKS,
+    /** The dressing's numbers (null with ?dressing=0). */
+    dressing: () => (dressing ? { stats: dressing.stats } : null),
     /**
      * Pixels the windows light: the frame drawn twice in one go (nothing else moves between), the windows' light off
      * and on; counted where it is clearly brighter and warmer with it.
