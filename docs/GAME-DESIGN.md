@@ -31,8 +31,9 @@ Everything below is the first version's reading of that pitch. The numbers are s
    wider and harder it hits. Enemies and other players in it take damage.
 4. **Kills drop points.** A dead enemy or player leaves **orbs** on the ground. Skate over them to earn them.
 5. **Points are XP.** Banked combos and collected orbs both add to your score, and the same number fills the XP bar.
-6. **Level up.** A full bar offers three cards. Pick one. The world does not pause; you are shielded while you choose
-   (at most 6 s, then the first card is taken for you).
+6. **Level up.** A full bar offers three cards. Pick one. The world does not pause and neither do you: you keep
+   skating, shielded, while you choose (at most 6 s, then the first card is taken for you). So the cards are picked
+   with keys that skating does not use.
 7. **The round ends** after 5 minutes. Highest score wins. Levels and upgrades reset for the next round, on a new
    planet.
 
@@ -48,7 +49,7 @@ The web skateboard's own, unchanged, on keyboard, gamepad and touch.
 | Flip trick | draw it on the stick just before releasing | same | same |
 | Spin in the air | stick left / right | same | same |
 | Grind | land on a rail; the board's angle picks the style | | |
-| Level-up card | 1 / 2 / 3, or ← → then Space | d-pad, A | tap the card |
+| Level-up card (while you keep skating) | 1 / 2 / 3 | X / Y / B: the left, top and right button for the left, middle and right card | tap the card |
 
 Stick gestures (on screen, any stance): ← kickflip, → heelflip, ↓ pop shove-it, ↓← varial kickflip, ↓→ varial
 heelflip, ↓↑ 360 shove-it, ←·← double kickflip, →·→ double heelflip, ↓←↑ 360 flip, ↓→↑ laser flip, ↑←↓ hardflip,
