@@ -61,9 +61,9 @@ async function planetPage(): Promise<void> {
   await RAPIER.init();
   // `?terraform=1` (or 0) overrides the shared world's switch (TERRAFORM) for this page.
   const world: GameWorld = buildGameWorld(seed, params.has('terraform') ? { terraform: params.get('terraform') !== '0' } : {});
-  // The game would prewarm while the round loads (the kit, and the layout of its world); `?cold` shows the first
-  // build without it.
-  const prewarmMs = params.has('cold') ? 0 : Dressing.prewarm(world);
+  // The game would prewarm while the round loads (the kit, and its world's layout and bake for the round's quality);
+  // `?cold` shows the first build without it.
+  const prewarmMs = params.has('cold') ? 0 : Dressing.prewarm(world, undefined, quality);
   const R = world.radius;
   const templates = makePieceTemplates((await loadFBX('models/Skatepark.fbx')) as THREE.Object3D);
   const pw = new PlanetWorld(RAPIER, world, templates);
@@ -442,11 +442,11 @@ async function planetPage(): Promise<void> {
         // A poured planet: off its concrete (the item's middle), out of the spawn points' runs. A street lamp stands
         // on the city's own ground by design: off every other poured ground, off the lots, its pole a metre and more
         // from the kerb.
-        const lamp = it.kind === 'streetLamp' || it.kind === 'wallLamp';
+        const lamp = it.kind === 'streetLamp' || it.kind === 'wallLamp' || /^(middle|square|pocket|park|bigPlaza|market|plaza|quay|median) [0-9]+$/.test(it.at);
         if (lamp && world.cityGround) {
           const on = world.landforms.find((lf) => lf !== world.cityGround && !Number.isNaN(lf.surface(dir)));
           if (on) problems.push(`${it.kind} ${it.id} (${it.at}) stands on the ${on.kind}`);
-          if (it.kind === 'streetLamp') {
+          if (KIND_INFO[it.kind].solid) {
             const k = world.cityGround.field(dir);
             if (k > -(1 + r) + 1e-3) problems.push(`${it.kind} ${it.id} (${it.at}) is ${(-k - r).toFixed(2)} m from a kerb`);
             if (world.lotAt(dir, r)) problems.push(`${it.kind} ${it.id} (${it.at}) stands on a lot`);
@@ -476,15 +476,19 @@ async function planetPage(): Promise<void> {
     return { problems: problems.slice(0, 40), count: problems.length, checked, rails: rails.length, minRail: round(minRail), minSpawn: round(minSpawn) };
   }
 
-  /** Builds the dressing again (the same layout): its build times, for a timing bound measured more than once. */
+  /**
+   * Builds the dressing again as a round does: laid out and baked afresh behind the loading screen (`loading`, the
+   * prewarm), then the Dressing made from that (its own times, `total` the round's start).
+   */
   function rebuild() {
     for (const col of colliders) pw.physics.removeCollider(col, false);
     dressing.dispose();
+    const loading = Dressing.prewarm(world, undefined, quality);
     dressing = new Dressing({ world, quality, light: app.planet.uniforms });
     pw.visuals.add(dressing.group);
     colliders = dressing.addColliders(RAPIER, pw.physics, pw.planetBody, pw.park);
     count(dressing);
-    return dressing.stats.ms;
+    return { ...dressing.stats.ms, loading, prebaked: dressing.prebaked };
   }
 
   /**

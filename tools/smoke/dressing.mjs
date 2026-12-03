@@ -22,8 +22,16 @@ const BUDGET = {
   /** Draw calls in the main pass (solid, cloth, light) and in the sun's shadow pass (solid, cloth). */
   mainCalls: 3,
   shadowCalls: 2,
-  /** Milliseconds to lay out and build it (the best of up to three builds: four agents share this machine). */
+  /**
+   * Milliseconds the round's start may hold a frame making the dressing, the layout and bake already done while
+   * loading (Dressing.prewarm with the round's quality): the best of up to three builds (agents share this machine).
+   */
   buildMs: 30,
+  /**
+   * Milliseconds for that prewarm (layout and bake, in one piece behind the loading screen): a guard against a gross
+   * slip only, the least of three; the number is printed and RoundView's own build times watch it in the game.
+   */
+  loadingMs: 150,
 };
 /** The classic planet's seed, and the poured planets'. */
 const CLASSIC = 1234;
@@ -137,14 +145,22 @@ async function planet(browser, base, c, seed, quality, shots, cold = false, pour
     // (the machine is shared).
     let best = Infinity;
     const tries = [];
+    const loads = [];
     for (let k = 0; k < 3 && best > BUDGET.buildMs; k++) {
       const ms = await page.evaluate(() => window.__dressing.rebuild());
       tries.push(ms.total);
       best = Math.min(best, ms.total);
+      loads.push(ms.loading);
+      if (!ms.prebaked) c.fail(`seed ${seed}: the Dressing baked again although the prewarm baked for its quality`);
     }
-    const line = `seed ${seed}: built warm in ${best.toFixed(1)} ms (tries ${tries.map((t) => t.toFixed(1)).join(', ')})`;
+    while (loads.length < 3) loads.push((await page.evaluate(() => window.__dressing.rebuild())).loading);
+    const line = `seed ${seed}: built warm in ${best.toFixed(1)} ms (tries ${tries.map((t) => t.toFixed(1)).join(', ')}), laid out and baked while loading`;
     if (best <= BUDGET.buildMs) c.pass(line);
     else c.fail(`${line}: over ${BUDGET.buildMs} ms`);
+    const load = Math.min(...loads);
+    const lline = `seed ${seed}: layout and bake behind the loading screen ${load.toFixed(1)} ms (least of ${loads.map((t) => t.toFixed(1)).join(', ')})`;
+    if (load <= BUDGET.loadingMs) c.pass(lline);
+    else c.fail(`${lline}: over the ${BUDGET.loadingMs} ms guard`);
     s = await st(page);
     log(`  update() ${s.updateMs} ms per frame`);
 

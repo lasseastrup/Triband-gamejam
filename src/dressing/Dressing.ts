@@ -413,20 +413,30 @@ class LampLights {
 
 /** Layouts made while loading, for the next `new Dressing` of that world and seed to take (once). */
 const laidOut = new WeakMap<GameWorld, Map<number, DressingLayout>>();
+/** Their bakes for one quality ("seed:quality"), made while loading too, taken with the layout. */
+const bakedOut = new WeakMap<GameWorld, Map<string, Baked>>();
 
 /**
  * Builds every model of the kit once and bakes one of each, so a page's first `new Dressing` does not pay for them
  * (nor for its code warming up): call it while the round loads. Given the round's world (and seed, the world's own by
  * default), it lays the dressing out too and keeps the layout for the next `new Dressing` of that world and seed
- * without `keepClear`, which then only bakes. Milliseconds it took.
+ * without `keepClear`. Given the round's `quality` as well, it bakes that layout for it too, and that `new Dressing`
+ * then only makes the GPU objects (a few milliseconds): the layout and the bake (about 20 to 60 ms on a city planet)
+ * are paid here, behind the round's loading screen, in one piece. Milliseconds it took.
  */
-export function prewarmDressing(world?: GameWorld, seed?: number): number {
+export function prewarmDressing(world?: GameWorld, seed?: number, quality?: QualityLevel): number {
   const t0 = performance.now();
   if (world) {
     const s = seed ?? world.spec.params.seed;
     const byWorld = laidOut.get(world) ?? new Map<number, DressingLayout>();
-    byWorld.set(s, layoutDressing(world, s));
+    const layout = layoutDressing(world, s);
+    byWorld.set(s, layout);
     laidOut.set(world, byWorld);
+    if (quality) {
+      const bakes = bakedOut.get(world) ?? new Map<string, Baked>();
+      bakes.set(`${s}:${quality}`, bakeItems(itemsToDraw(layout.items, quality), world));
+      bakedOut.set(world, bakes);
+    }
   }
   const items: DressingItem[] = [];
   const item = (kind: DressingItem['kind'], variant: number, pos: Vec3, to?: Vec3): DressingItem => ({
@@ -462,6 +472,7 @@ export class Dressing {
   readonly group = new THREE.Group();
   readonly layout: DressingLayout;
   readonly prelaid: boolean;
+  readonly prebaked: boolean;
   /** The items this quality draws (all of them but on low). */
   readonly drawn: readonly DressingItem[];
   readonly stats: DressingStats;
@@ -477,12 +488,17 @@ export class Dressing {
     const seed = params.seed ?? world.spec.params.seed;
     const ready = params.keepClear ? undefined : laidOut.get(world)?.get(seed);
     if (ready) laidOut.get(world)!.delete(seed);
+    const key = `${seed}:${params.quality}`;
+    const prebaked = ready ? bakedOut.get(world)?.get(key) : undefined;
+    bakedOut.get(world)?.delete(key);
     this.layout = ready ?? layoutDressing(world, seed, { keepClear: params.keepClear });
     /** Whether the layout came from `prewarm` (laid out while loading: not part of this build's time). */
     this.prelaid = !!ready;
     this.drawn = itemsToDraw(this.layout.items, params.quality);
     const t1 = performance.now();
-    const baked = bakeItems(this.drawn, world);
+    const baked = prebaked ?? bakeItems(this.drawn, world);
+    /** Whether the bake came from `prewarm` too. */
+    this.prebaked = !!prebaked;
     const t2 = performance.now();
 
     const mats = createDressingMaterials(params.light);
