@@ -1,0 +1,498 @@
+import { describe, expect, it } from 'vitest';
+import { Rng } from '../../core/rng';
+import { anyTangent } from '../frame';
+import { arcMetres, moveAlong, normalize, scale, tangentToward, turnTangent, type Vec3 } from '../math';
+import {
+  PROTOCOL_VERSION,
+  REPORT_FLAGS,
+  type OfferMsg,
+  type Report,
+  type ServerMessage,
+  type SnapshotMsg,
+  type WireTrick,
+} from '../protocol';
+import { ENEMY_KINDS, ORBS, ROUND, SPAWNING, computeStats } from '../rules';
+import { buildGameWorld, type GameWorld } from '../world';
+import { Room } from './Room';
+
+const worlds = new Map<number, GameWorld>();
+const cachedWorld = (seed: number) => {
+  let w = worlds.get(seed);
+  if (!w) worlds.set(seed, (w = buildGameWorld(seed)));
+  return w;
+};
+
+const DT = 1 / ROUND.tickRate;
+type Msg<T extends ServerMessage['t']> = Extract<ServerMessage, { t: T }>;
+
+/** A room and scripted bots: each bot is a skater that reports where it is and reads what it is sent. */
+class Harness {
+  readonly room: Room;
+  readonly inbox = new Map<string, ServerMessage[]>();
+  readonly dirs = new Map<string, Vec3>();
+
+  constructor(seed = 7) {
+    this.room = new Room({ seed, buildWorld: cachedWorld });
+  }
+
+  get world() {
+    return this.room.world;
+  }
+
+  join(id: string, name = id) {
+    this.inbox.set(id, []);
+    this.room.join(id);
+    this.room.receive(id, { t: 'hello', v: PROTOCOL_VERSION, name });
+    this.pump();
+  }
+
+  pump() {
+    for (const o of this.room.drain()) {
+      for (const id of o.to) {
+        this.inbox.get(id)?.push(o.msg);
+        if (o.msg.t === 'spawn' && o.msg.id === id) this.dirs.set(id, o.msg.dir);
+      }
+    }
+  }
+
+  step(seconds: number, each?: () => void) {
+    const n = Math.round(seconds / DT);
+    for (let i = 0; i < n; i++) {
+      each?.();
+      this.room.tick(DT);
+      this.pump();
+    }
+  }
+
+  all<T extends ServerMessage['t']>(id: string, t: T): Msg<T>[] {
+    return (this.inbox.get(id) ?? []).filter((m): m is Msg<T> => m.t === t);
+  }
+
+  last<T extends ServerMessage['t']>(id: string, t: T): Msg<T> | undefined {
+    const a = this.all(id, t);
+    return a[a.length - 1];
+  }
+
+  me(id: string) {
+    return this.room.privateState(id)!;
+  }
+
+  /** The bot reports itself at `dir`, `lift` metres over the ground. */
+  report(id: string, dir: Vec3, speed = 3, flags: number = REPORT_FLAGS.grounded, lift = 0.3) {
+    const d = normalize(dir);
+    this.dirs.set(id, d);
+    const p = scale(d, this.world.groundRadius(d) + lift);
+    const R = this.world.radius;
+    const report: Report = [p[0], p[1], p[2], speed, 0, 0, 0, 1, 0, -R, 0, flags];
+    this.room.receive(id, { t: 's', d: report, b: [flags, 1, 2, 3] });
+  }
+
+  /** Keeps reporting where the bot is (as a client does at 15 Hz). */
+  hold(id: string) {
+    this.report(id, this.dirs.get(id)!);
+  }
+
+  combo(id: string, k: WireTrick[]) {
+    this.room.receive(id, { t: 'combo', k });
+    this.pump();
+  }
+
+  snap(id: string): SnapshotMsg {
+    return this.last(id, 'snap')!;
+  }
+}
+
+/** A combo every starting skater can land, worth (500 + 750 + 650 + 900) × 4 = 11,200. */
+const BIG: WireTrick[] = [
+  ['kickflip', 360, 0, 0],
+  ['50-50', 0, 5, 0],
+  ['shoveit', 540, 0, 0],
+  ['VertAir', 360, 0, 3],
+];
+const SMALL: WireTrick[] = [
+  ['Ollie', 0, 0, 0],
+  ['kickflip', 0, 0, 0],
+];
+
+function allFinite(x: unknown): boolean {
+  if (typeof x === 'number') return Number.isFinite(x);
+  if (Array.isArray(x)) return x.every(allFinite);
+  if (x && typeof x === 'object') return Object.values(x).every(allFinite);
+  return true;
+}
+
+const enemyDir = (row: SnapshotMsg['e'][number]): Vec3 => [row[2], row[3], row[4]];
+
+describe('Room', () => {
+  it('welcomes a player, starts a lone player at once and spawns them', () => {
+    const h = new Harness();
+    expect(h.room.phase).toBe('waiting');
+    h.join('a', 'Alice');
+    const w = h.last('a', 'welcome')!;
+    expect(w.you).toBe('a');
+    expect(w.v).toBe(PROTOCOL_VERSION);
+    expect(w.round.phase).toBe('playing');
+    expect(w.round.seed).toBe(h.world.spec.seed);
+    expect(w.players.map((p) => p.name)).toEqual(['Alice']);
+    expect(w.me.hp).toBe(100);
+    expect(w.me.level).toBe(1);
+    const spawn = h.last('a', 'spawn')!;
+    expect(h.world.onMainland(spawn.dir)).toBe(true);
+    expect(Math.abs(spawn.dir.reduce((s, x, i) => s + x * spawn.heading[i], 0))).toBeLessThan(1e-3);
+    // The welcome comes first.
+    expect(h.inbox.get('a')![0].t).toBe('welcome');
+
+    h.join('b', 'Bob');
+    expect(h.last('a', 'join')!.player.name).toBe('Bob');
+    expect(h.all('a', 'spawn').map((s) => s.id)).toEqual(['a', 'b']);
+    expect(h.last('b', 'welcome')!.players.map((p) => p.id)).toEqual(['a', 'b']);
+    h.room.leave('b');
+    h.pump();
+    expect(h.last('a', 'leave')!.id).toBe('b');
+  });
+
+  it('scores a banked combo, sets off a wave, levels up, offers cards and applies the pick', () => {
+    const h = new Harness();
+    h.join('a');
+    h.step(2, () => h.hold('a'));
+    h.combo('a', [['kickflip', 0, 0, 0], ['50-50', 0, 1, 0]]);
+    expect(h.last('a', 'banked')).toEqual({ t: 'banked', by: 'a', total: 940 });
+    const wave = h.last('a', 'wave')!;
+    expect(wave.radius).toBeCloseTo(4 + 940 / 400, 2);
+    expect(wave.damage).toBeCloseTo(940 * 0.06, 2);
+    expect(h.me('a').score).toBe(940);
+    expect(h.me('a').level).toBe(2);
+    expect(h.me('a').xp).toBe(940 - 650);
+    const offer = h.last('a', 'offer') as OfferMsg;
+    expect(offer.cards.length).toBe(3);
+    expect(new Set(offer.cards.map((c) => c[0])).size).toBe(3);
+    // Shielded while choosing.
+    expect(h.me('a').shield).toBeGreaterThan(0);
+    h.room.receive('a', { t: 'pick', n: offer.n, card: 1 });
+    h.pump();
+    const picked = h.last('a', 'picked')!;
+    expect(picked.card).toBe(offer.cards[1][0]);
+    expect(h.me('a').upgrades).toEqual([[picked.card, 1]]);
+    expect(h.me('a').stats).toEqual(computeStats({ [picked.card]: 1 }));
+    expect(h.me('a').stats).not.toEqual(computeStats({}));
+  });
+
+  it('takes the first card for you when the choice times out', () => {
+    const h = new Harness();
+    h.join('a');
+    h.step(2, () => h.hold('a'));
+    h.combo('a', [['kickflip', 0, 0, 0], ['50-50', 0, 1, 0]]);
+    const offer = h.last('a', 'offer')!;
+    h.step(6.5, () => h.hold('a'));
+    expect(h.last('a', 'picked')!.card).toBe(offer.cards[0][0]);
+  });
+
+  it('spawns enemies out of sight, and they chase the nearest skater', () => {
+    const h = new Harness();
+    h.join('a');
+    const seen = new Map<number, number>();
+    const firstDist: number[] = [];
+    h.step(4, () => {
+      h.hold('a');
+      const s = h.last('a', 'snap');
+      for (const e of s?.e ?? []) {
+        if (seen.has(e[0])) continue;
+        const d = arcMetres(enemyDir(e), h.dirs.get('a')!, h.world.radius);
+        seen.set(e[0], d);
+        firstDist.push(d);
+      }
+    });
+    expect(firstDist.length).toBeGreaterThan(3);
+    for (const d of firstDist) expect(d).toBeGreaterThan(SPAWNING.outOfSight - 1);
+    for (const e of h.snap('a').e) expect(h.world.onMainland(enemyDir(e))).toBe(true);
+    const before = h.snap('a').e.map((e) => [e[0], arcMetres(enemyDir(e), h.dirs.get('a')!, h.world.radius)]);
+    h.step(4, () => h.hold('a'));
+    const after = new Map(h.snap('a').e.map((e) => [e[0], arcMetres(enemyDir(e), h.dirs.get('a')!, h.world.radius)]));
+    let closer = 0;
+    for (const [id, d] of before) if ((after.get(id) ?? Infinity) < d - 5) closer++;
+    expect(closer).toBeGreaterThan(before.length / 2);
+    for (const e of h.snap('a').e) expect(h.world.onMainland(enemyDir(e))).toBe(true);
+    expect(ENEMY_KINDS[h.snap('a').e[0][1]]).toBe('grub');
+  });
+
+  it('kills enemies with a shockwave; they drop orbs a bot skating over them is paid for', () => {
+    const h = new Harness(11);
+    h.join('a');
+    const R = h.world.radius;
+    const near = () => {
+      const a = h.dirs.get('a')!;
+      return Math.min(...h.snap('a').e.map((e) => arcMetres(enemyDir(e), a, R)));
+    };
+    // Wait for the swarm to arrive.
+    for (let i = 0; i < 400 && !(h.last('a', 'snap') && near() < 6); i++) h.step(DT, () => h.hold('a'));
+    expect(near()).toBeLessThan(6);
+    const enemiesBefore = h.room.counts().enemies;
+    const scoreBefore = h.me('a').score;
+    h.combo('a', BIG);
+    expect(h.last('a', 'banked')!.total).toBe(11200);
+    h.room.tick(DT);
+    h.pump();
+    const kills = h.last('a', 'hits')!.h.filter((x) => x[0] === 0 && x[3] === 1);
+    expect(kills.length).toBeGreaterThan(0);
+    expect(h.room.counts().enemies).toBe(enemiesBefore - kills.length);
+    const orbs = h.all('a', 'orbs').flatMap((m) => m.o);
+    expect(orbs.length).toBeGreaterThanOrEqual(kills.length);
+    // Skate to the orbs not already pulled in, at 8 m/s.
+    const scoreAfterCombo = h.me('a').score;
+    expect(scoreAfterCombo).toBeGreaterThanOrEqual(scoreBefore + 11200);
+    const taken = new Set(h.all('a', 'took').filter((t) => t.by === 'a').flatMap((t) => t.ids));
+    for (const o of orbs) {
+      if (taken.has(o[0])) continue;
+      const target: Vec3 = [o[1], o[2], o[3]];
+      for (let i = 0; i < 200 && !taken.has(o[0]); i++) {
+        const at = h.dirs.get('a')!;
+        const t = tangentToward(at, target);
+        const left = arcMetres(at, target, R);
+        h.report('a', t && left > 0.1 ? moveAlong(at, t, Math.min(left, 8 * DT) / R) : at, 8);
+        h.room.tick(DT);
+        h.pump();
+        for (const m of h.all('a', 'took')) if (m.by === 'a') for (const id of m.ids) taken.add(id);
+      }
+      expect(taken.has(o[0])).toBe(true);
+    }
+    const paid = h.all('a', 'took').filter((t) => t.by === 'a').reduce((s, t) => s + t.value, 0);
+    expect(paid).toBeGreaterThanOrEqual(orbs.reduce((s, o) => s + o[4], 0));
+    expect(h.me('a').score).toBeGreaterThanOrEqual(scoreAfterCombo);
+  });
+
+  it('a player killed by another drops orbs, credits the kill and respawns shielded', () => {
+    const h = new Harness(5);
+    h.join('a');
+    h.join('b');
+    h.step(2.5, () => {
+      h.hold('a');
+      h.hold('b');
+    });
+    h.combo('b', SMALL);
+    expect(h.me('b').score).toBe(500);
+    // B rides up next to A, past its spawn shield.
+    const a = h.dirs.get('a')!;
+    const t = anyTangent(a);
+    h.report('b', moveAlong(a, t, 2 / h.world.radius));
+    h.room.receive('b', { t: 'bail', water: true });
+    h.report('b', moveAlong(a, t, 2 / h.world.radius));
+    h.step(3, () => {
+      h.hold('a');
+      h.hold('b');
+    });
+    h.combo('a', BIG);
+    const death = h.last('a', 'death')!;
+    expect(death).toMatchObject({ t: 'death', id: 'b', by: 'a' });
+    expect(h.me('b').alive).toBe(false);
+    expect(h.me('b').score).toBe(500 - 125);
+    expect(h.me('a').kills).toBeGreaterThanOrEqual(1);
+    const dropped = h.all('a', 'orbs').flatMap((m) => m.o);
+    // B's 125 points for anyone, and A's 300-point bonus reserved for A.
+    expect(dropped.filter((o) => o[6] === '').reduce((s, o) => s + o[4], 0)).toBeGreaterThanOrEqual(125);
+    expect(dropped.filter((o) => o[6] === 'a').reduce((s, o) => s + o[4], 0)).toBe(300);
+    h.step(3.2, () => h.hold('a'));
+    const respawn = h.all('b', 'spawn').filter((s) => s.id === 'b');
+    expect(respawn.length).toBe(2);
+    expect(h.me('b').alive).toBe(true);
+    expect(h.me('b').hp).toBe(h.me('b').maxHp);
+    expect(h.me('b').shield).toBeGreaterThan(1);
+  });
+
+  it('ends the round, sends results, and starts a new round on a new planet', () => {
+    const h = new Harness(3);
+    h.join('a');
+    h.step(2, () => h.hold('a'));
+    h.combo('a', [['kickflip', 0, 0, 0], ['50-50', 0, 1, 0]]);
+    const firstSeed = h.room.round.seed;
+    h.step(ROUND.playSeconds, () => h.hold('a'));
+    const results = h.all('a', 'phase').find((p) => p.round.phase === 'results')!;
+    // A bot that stands still all round dies a lot, so only the shape of the results is certain.
+    expect(results.results!.map((r) => r[0])).toEqual(['a']);
+    expect(results.results![0][6]).toBe(940);
+    expect(h.room.counts().enemies).toBe(0);
+    h.step(ROUND.resultsSeconds + 0.2, () => h.hold('a'));
+    const countdown = h.last('a', 'phase')!;
+    expect(countdown.round.phase).toBe('countdown');
+    expect(countdown.round.index).toBe(2);
+    expect(countdown.round.seed).not.toBe(firstSeed);
+    expect(h.room.world.spec.seed).toBe(countdown.round.seed);
+    expect(h.me('a').level).toBe(1);
+    expect(h.me('a').score).toBe(0);
+    expect(h.me('a').upgrades).toEqual([]);
+    const spawn = h.last('a', 'spawn')!;
+    expect(h.room.world.onMainland(spawn.dir)).toBe(true);
+    h.step(ROUND.countdownSeconds + 0.2, () => h.hold('a'));
+    expect(h.last('a', 'phase')!.round.phase).toBe('playing');
+  });
+
+  it('gives a late joiner everything in its welcome', () => {
+    const h = new Harness(11);
+    h.join('a');
+    h.step(12, () => h.hold('a'));
+    h.combo('a', BIG);
+    h.step(0.5, () => h.hold('a'));
+    h.join('late');
+    const w = h.last('late', 'welcome')!;
+    expect(w.round.phase).toBe('playing');
+    expect(w.players.map((p) => p.id)).toEqual(['a', 'late']);
+    expect(w.snap.e.length).toBe(h.room.counts().enemies);
+    expect(w.snap.e.length).toBeGreaterThan(0);
+    expect(w.snap.p.map((p) => p[0])).toEqual(['a']);
+    expect(w.orbs.length).toBe(h.room.counts().orbs);
+    expect(w.scores[0][0]).toBe('a');
+    expect(w.scores[0][2]).toBeGreaterThanOrEqual(11200);
+    expect(w.me.score).toBe(0);
+    expect(h.last('a', 'join')!.player.id).toBe('late');
+  });
+
+  it('shrugs off malformed and implausible messages', () => {
+    const h = new Harness();
+    h.room.join('x');
+    h.room.receive('x', { t: 'combo', k: BIG });
+    h.room.receive('x', { t: 'hello', v: PROTOCOL_VERSION + 1, name: 'old' });
+    h.pump();
+    expect(h.room.drain()).toEqual([]);
+    h.join('a');
+    expect(h.room.counts().players).toBe(1);
+    h.step(1, () => h.hold('a'));
+    const before = JSON.stringify(h.me('a'));
+    const junk: unknown[] = [null, 'garbage', '{"t":"s"}', { t: 's', d: [NaN], b: [] }, { t: 'combo', k: [['x', -5]] },
+      { t: 'pick', n: 99, card: 0 }, { t: 'pick', n: 1, card: 7 }, 12, [], { t: 'hello', v: 1, name: 'again' }];
+    for (const m of junk) h.room.receive('a', m);
+    h.room.receive('nobody', { t: 'combo', k: BIG });
+    expect(h.room.rejectedMessages).toBeGreaterThanOrEqual(6);
+    // Locked tricks, too many too fast, a grind that spins.
+    h.combo('a', [['treflip', 0, 0, 0]]);
+    h.combo('a', [['50-50', 0, 25, 0]]);
+    h.combo('a', [['50-50', 360, 1, 0]]);
+    expect(h.room.rejectedCombos).toBe(3);
+    expect(JSON.stringify(h.me('a'))).toBe(before);
+    // A report from the other side of the planet is relayed but not believed: the wave goes off where A was.
+    const at = h.dirs.get('a')!;
+    h.report('a', scale(at, -1));
+    h.step(2 * DT);
+    expect(arcMetres(normalize(h.snap('a').p[0][4].slice(0, 3) as Vec3), scale(at, -1), 1)).toBeLessThan(1e-3);
+    h.combo('a', SMALL);
+    expect(h.me('a').score).toBe(500);
+    expect(arcMetres(h.last('a', 'wave')!.at, at, h.world.radius)).toBeLessThan(0.1);
+    expect(allFinite(h.room.drain())).toBe(true);
+  });
+
+  it('applies card effects: the fire deck burns the ground and the aftershock follows the wave', () => {
+    const h = new Harness(13);
+    h.join('a');
+    const wanted = ['b-fire', 'w-aftershock'];
+    const has = () => wanted.every((c) => h.me('a').upgrades.some(([id]) => id === c));
+    // Bank big combos and take the wanted cards when they come up (any card otherwise).
+    for (let round = 0; round < 40 && !has(); round++) {
+      h.step(4.2, () => {
+        h.hold('a');
+        const offer = h.last('a', 'offer');
+        if (offer && h.me('a').shield > 0 && h.room.privateState('a')) {
+          const i = offer.cards.findIndex(([c]) => wanted.includes(c) && !h.me('a').upgrades.some(([id]) => id === c));
+          h.room.receive('a', { t: 'pick', n: offer.n, card: Math.max(0, i) });
+        }
+      });
+      if (!has()) h.combo('a', BIG);
+    }
+    expect(has()).toBe(true);
+    h.step(4.2, () => h.hold('a'));
+    const waves = h.all('a', 'wave').length;
+    h.combo('a', SMALL);
+    expect(h.last('a', 'fire')!.f[5]).toBeGreaterThan(h.room.time);
+    expect(h.room.counts().fires).toBeGreaterThan(0);
+    h.step(0.6, () => h.hold('a'));
+    const after = h.all('a', 'wave').slice(waves);
+    expect(after.map((w) => w.after)).toEqual([false, true]);
+    expect(after[1].damage).toBeCloseTo(after[0].damage * 0.5, 1);
+  });
+
+  it('is deterministic: the same inputs give the same messages', () => {
+    const run = () => {
+      const h = new Harness(21);
+      const log: string[] = [];
+      h.join('a');
+      h.join('b');
+      h.step(20, () => {
+        h.hold('a');
+        h.hold('b');
+        if (Math.round(h.room.time / DT) % 80 === 0) h.combo('a', SMALL);
+        for (const o of h.room.drain()) log.push(JSON.stringify(o));
+      });
+      for (const m of h.inbox.values()) log.push(JSON.stringify(m));
+      return log.join('|');
+    };
+    expect(run()).toBe(run());
+  });
+
+  it('survives 16 bots for five minutes, fast, finite and bounded', () => {
+    const h = new Harness(99);
+    const rng = new Rng(1);
+    const ids = Array.from({ length: 16 }, (_, i) => `bot${i}`);
+    for (const id of ids) h.join(id);
+    const R = h.world.radius;
+    const heading = new Map<string, Vec3>();
+    const nextCombo = new Map<string, number>();
+    let maxEnemies = 0;
+    let maxOrbs = 0;
+    let finite = true;
+    let messages = 0;
+    let bytes = 0;
+    const t0 = performance.now();
+    const ticks = Math.round(ROUND.playSeconds / DT) - 40;
+    for (let tick = 0; tick < ticks; tick++) {
+      for (const id of ids) {
+        const me = h.room.privateState(id)!;
+        const offer = h.last(id, 'offer');
+        if (offer && h.last(id, 'picked')?.card !== offer.cards[0][0] && me.shield > 0) {
+          h.room.receive(id, { t: 'pick', n: offer.n, card: rng.int(0, offer.cards.length - 1) });
+        }
+        let at = h.dirs.get(id)!;
+        let t = heading.get(id) ?? anyTangent(at);
+        t = turnTangent(at, normalize(tangentToward(at, moveAlong(at, t, 0.01)) ?? anyTangent(at)), rng.range(-0.2, 0.2));
+        // Half the bots ride slower than ramming speed, so enemies get to hurt them.
+        const speed = Number(id.slice(3)) % 2 ? 6.5 : 4;
+        const next = moveAlong(at, t, (speed * DT) / R);
+        if (h.world.onMainland(next)) at = next;
+        else t = turnTangent(at, t, Math.PI * rng.range(0.5, 1.5));
+        heading.set(id, t);
+        const grinding = rng.chance(0.1) ? REPORT_FLAGS.grinding : REPORT_FLAGS.grounded;
+        h.report(id, at, speed, grinding);
+        if (me.alive && h.room.time >= (nextCombo.get(id) ?? 3)) {
+          nextCombo.set(id, h.room.time + rng.range(3, 8));
+          h.room.receive(id, { t: 'combo', k: rng.chance(0.3) ? BIG.slice(0, 2) : SMALL });
+        }
+      }
+      h.room.tick(DT);
+      for (const o of h.room.drain()) {
+        messages += o.to.length;
+        if (tick % 50 === 0) finite &&= allFinite(o.msg);
+        if (tick >= ticks - 400) bytes += JSON.stringify(o.msg).length * o.to.length;
+        for (const id of o.to) {
+          if (o.msg.t === 'spawn' && o.msg.id === id) h.dirs.set(id, o.msg.dir);
+          if (o.msg.t === 'offer' || o.msg.t === 'picked') h.inbox.get(id)!.push(o.msg);
+        }
+      }
+      const c = h.room.counts();
+      maxEnemies = Math.max(maxEnemies, c.enemies);
+      maxOrbs = Math.max(maxOrbs, c.orbs);
+    }
+    const ms = performance.now() - t0;
+    const scores = ids.map((id) => h.room.privateState(id)!);
+    console.log(`soak: 16 bots, ${(ticks * DT).toFixed(0)} s simulated in ${ms.toFixed(0)} ms; `
+      + `max ${maxEnemies} enemies, ${maxOrbs} orbs; ${messages} deliveries; last 20 s: ${(bytes / 20 / 16 / 1024).toFixed(1)} KB/s to each player; `
+      + `levels ${scores.map((s) => s.level).join(',')}; deaths ${scores.reduce((s, p) => s + p.deaths, 0)}`);
+    expect(h.room.phase).toBe('playing');
+    expect(finite).toBe(true);
+    expect(maxEnemies).toBeLessThanOrEqual(SPAWNING.cap);
+    expect(maxEnemies).toBeGreaterThan(20);
+    expect(maxOrbs).toBeLessThanOrEqual(ORBS.maxOnGround);
+    expect(scores.reduce((s, p) => s + p.deaths, 0)).toBeGreaterThan(0);
+    expect(ms).toBeLessThan(20000);
+    for (const s of scores) {
+      expect(allFinite(s)).toBe(true);
+      expect(s.level).toBeGreaterThan(1);
+      expect(s.hp).toBeGreaterThanOrEqual(0);
+    }
+  }, 60000);
+});
