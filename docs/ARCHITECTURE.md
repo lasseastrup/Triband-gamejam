@@ -193,9 +193,13 @@ and the room build the same one, because a rail has to be in the same place on e
 - **The city in a round and on the title** (`game/Match.ts`, `game/TitleCity.ts`, `game/StreetCamera.ts`): a round
   bakes its buildings and dressing behind the loading screen (`Buildings.prewarmAsync` in slices of 12 ms,
   `Dressing.prewarm`) and builds every tile of the city's ground there too, in the same slices, so the frame that
-  shows the planet only makes GPU objects and the first seconds of play build nothing. For the page checks a
-  change of world can be made to wait at the moment no round is alive (`Game.holdBetween`, null for a player):
-  there the heap is read after a collection, and it must be flat from round to round. The title shows its planet's
+  shows the planet only makes GPU objects and the first seconds of play build nothing. Behind the same line, each in
+  a frame of its own, it runs one physics step (Rapier sorts the city's colliders into its broad phase on the first
+  step, 30 to 70 ms) and starts the shader programs of the gameplay layer (`renderer.compile` on its group only,
+  with the scene's lights: enemies are hidden until the first wave, whose first frame otherwise compiled them). For
+  the page checks a change of world can be made to wait at the moment no round is alive (`Game.holdBetween`, null
+  for a player): there the heap is read after a collection, and it must be flat from round to round. The title
+  shows its planet's
   city without physics: its ground is `buildTitleGround` (the city coarse, drawn only), built whole in one go
   before the title shows, so the title's first frame has the whole city and the title builds nothing after. In a
   street the camera is pulled in short of the first building between it and the rider (`world.lotAt` and the

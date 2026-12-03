@@ -172,7 +172,7 @@ export class Match {
   /** The last world change: the world (built here or taken from the solo room's), then the view (`RoundView.ms`). */
   /** The world the App shows for this match (from its first showWorld on): the title's city is hidden from then. */
   shownWorld: GameWorld | null = null;
-  readonly buildMs = { world: 0, physics: 0, planet: 0, bake: 0, bakeLongest: 0, city: 0, cityLongest: 0, dressing: 0, buildings: 0, skater: 0, ahead: 0 };
+  readonly buildMs = { world: 0, physics: 0, planet: 0, bake: 0, bakeLongest: 0, city: 0, cityLongest: 0, firstStep: 0, programs: 0, dressing: 0, buildings: 0, skater: 0, ahead: 0 };
   /** Online: the next round's world, built during the results (`buildAhead`), and which one it is. */
   private ahead: GameWorld | null = null;
   private aheadKey = '';
@@ -495,9 +495,19 @@ export class Match {
         this.buildMs.city = performance.now() - c0;
         this.buildMs.cityLongest = longest;
       }
-      this.view = view;
-      view.skater.onBail(this.onSkaterBail);
-      this.counts.worlds++;
+      // One physics step here, behind the loading line: Rapier sorts every new collider into its broad phase on the
+      // first step after it was added, and with the whole city's colliders in that is 40 to 60 ms (a Chrome profile of
+      // the round's start: the first frame in control was the first `world.step`). The board this step moves is
+      // replaced by the spawn's fresh one, so nothing of it is ridden.
+      const s0 = performance.now();
+      view.pw.step();
+      this.buildMs.firstStep = performance.now() - s0;
+      // A frame of its own (the loading line drawn between), so the frame that ends the load is short too.
+      await nextFrame();
+      if (token !== this.buildToken || this.disposed) {
+        view.dispose();
+        return;
+      }
       const R = world.radius;
       if (!this.layer) {
         this.layer = new GameplayLayer({ world, colourOf });
@@ -508,6 +518,21 @@ export class Match {
         this.layer.setWorld(world);
         this.host.sfx.setRadius(R);
       }
+      // The shader programs of what the round will show (enemies, orbs, shots, effects: hidden until the first wave)
+      // are started here, with the scene's lights, so the first wave does not stall a frame on compiling them (a 40 to
+      // 50 ms frame in a profile of the round's start, in getProgramInfoLog). Only the layer: the whole scene at once
+      // was a 4 s frame. The loading line is drawn between, so the driver finishes them before play.
+      const p0 = performance.now();
+      app.renderer.compile(this.layer.group, app.camera, app.scene);
+      this.buildMs.programs = performance.now() - p0;
+      await nextFrame();
+      if (token !== this.buildToken || this.disposed) {
+        view.dispose();
+        return;
+      }
+      this.view = view;
+      view.skater.onBail(this.onSkaterBail);
+      this.counts.worlds++;
       this.releaseAudio = this.host.sfx.muteWith(view.skater.rig.audio);
       this.layer.group.scale.setScalar(1 / R);
       this.remotes.setRadius(R);

@@ -21,8 +21,10 @@ export class TitleCity {
   /** Milliseconds: the ground (its city, other landforms, paint), the buildings. */
   readonly ms: { ground: number; city: number; landforms: number; paint: number; buildings: number };
   private readonly ground: TitleGround;
-  /** The renderer's frame number at which each of the ground's meshes was first drawn (-1: not yet). */
+  /** The title frame (`update` calls) in which each of the ground's meshes was first drawn (-1: not yet). */
   private readonly firstDrawn: number[];
+  /** Title frames so far: one per `update`, which the game calls before each frame is drawn. */
+  private frame = 0;
 
   private constructor(world: GameWorld, buildings: Buildings, buildingsMs: number) {
     const t0 = performance.now();
@@ -38,8 +40,10 @@ export class TitleCity {
     const meshes = this.ground.group.children.filter((o): o is THREE.Mesh => (o as THREE.Mesh).isMesh);
     this.firstDrawn = meshes.map(() => -1);
     meshes.forEach((m, i) => {
-      m.onBeforeRender = (renderer) => {
-        if (this.firstDrawn[i] < 0) this.firstDrawn[i] = renderer.info.render.frame;
+      // (A frame draws in several passes, the shadows' and the post-processing's: the renderer's own frame counter
+      // counts passes, so the title's frames are counted here.)
+      m.onBeforeRender = () => {
+        if (this.firstDrawn[i] < 0) this.firstDrawn[i] = this.frame;
       };
     });
   }
@@ -76,6 +80,7 @@ export class TitleCity {
 
   /** Per frame while shown: the buildings stand in the planet's light. */
   update(app: App, time: number): void {
+    this.frame++;
     this.buildings.update(time, app.planet.uniforms.uSunDir.value);
   }
 

@@ -21,7 +21,7 @@
 //
 // GAME_TERRAFORM=1 runs every part on a poured planet (as with TERRAFORM on).
 // Every context fails on console errors. Screenshots: tmp/smoke/game-*.png.
-import { checks, open as openPage, pixelStats, shoot, state, waitFor } from './lib.mjs';
+import { checks, OUT, open as openPage, pixelStats, shoot, state, waitFor } from './lib.mjs';
 
 /**
  * GAME_TERRAFORM=1 (or 0) puts `terraform=` on every page that does not set it: the whole file on poured (city)
@@ -1339,11 +1339,42 @@ async function roundStart(browser, base, seed) {
     await page.evaluate(() => {
       const out = (window.__frames = []);
       let last = performance.now();
+      // Each frame's JavaScript in parts: the game (Game.update: the match, its ticks, the room), the shadow pass, the
+      // render; and the heap (a drop is a collection), the enemies, the names of new shader programs.
+      const D0 = window.__game.debug;
+      const ms = (window.__partMs = { game: 0, shadows: 0, render: 0 });
+      const timed = (obj, key, part) => {
+        const f = obj[key].bind(obj);
+        obj[key] = (...a) => {
+          const t0 = performance.now();
+          try {
+            return f(...a);
+          } finally {
+            ms[part] += performance.now() - t0;
+          }
+        };
+      };
+      timed(D0.game, 'update', 'game');
+      timed(D0.app.planet, 'renderShadows', 'shadows');
+      timed(D0.app.post, 'render', 'render');
+      const seen = new Set((D0.app.renderer.info.programs ?? []).map((p) => p.name + '|' + p.cacheKey));
       const loop = (t) => {
         const D = window.__game.debug;
         const info = D.app.renderer.info;
         const city = D.game.match?.view?.pw?.landforms?.city;
-        const st = window.__game.state();
+        const m = D.game.match;
+        const st = { phase: m ? (m.isBuilding ? 'building' : !m.session.ready ? 'joining' : m.session.round?.phase ?? 'joining') : D.game.phase, spawned: !!m?.spawned };
+        const fresh = [];
+        for (const p of info.programs ?? []) {
+          const k = p.name + '|' + p.cacheKey;
+          if (!seen.has(k)) {
+            seen.add(k);
+            fresh.push(p.name);
+          }
+        }
+        const heap = performance.memory?.usedJSHeapSize ?? 0;
+        const parts = `game ${ms.game.toFixed(0)}, shadows ${ms.shadows.toFixed(0)}, render ${ms.render.toFixed(0)} ms; heap ${(heap / 1048576).toFixed(0)} MB; ${D.game.match?.session?.sample?.()?.enemies.length ?? 0} enemies${fresh.length ? '; new: ' + fresh.join(', ') : ''}`;
+        ms.game = ms.shadows = ms.render = 0;
         // The in-page room's ticks, timed (wrapped once it exists): milliseconds of them in this frame.
         const room = D.room()?.authority;
         if (room && !room.__timed) {
@@ -1357,16 +1388,24 @@ async function roundStart(browser, base, seed) {
         }
         const roomMs = window.__roomMs ?? 0;
         window.__roomMs = 0;
-        out.push([t, t - last, st.phase + (st.spawned ? '' : ', loading') + `, room ${roomMs.toFixed(0)} ms`, info.programs?.length ?? 0, info.memory.geometries, info.memory.textures, city ? city.built : -1]);
+        out.push([t, t - last, st.phase + (st.spawned ? '' : ', loading') + `, room ${roomMs.toFixed(0)} ms; ${parts}`, info.programs?.length ?? 0, info.memory.geometries, info.memory.textures, city ? city.built : -1]);
         last = t;
         requestAnimationFrame(loop);
       };
       requestAnimationFrame(loop);
     });
+    // GAME_START_TRACE=1: a Chrome trace of the round's start, tmp/smoke/game-start-<seed>-<n>.json (what a long frame
+    // was, when the page's own parts do not add up to it: the GPU, a collection, painting).
+    const trace = process.env.GAME_START_TRACE ? `${OUT}/game-start-${seed}-${Date.now()}.json` : null;
+    if (trace) await browser.startTracing(page, { path: trace, categories: ['devtools.timeline', 'disabled-by-default-devtools.timeline', 'disabled-by-default-devtools.timeline.frame', 'v8', 'v8.execute', 'blink', 'cc', 'gpu', 'viz', 'toplevel', 'disabled-by-default-v8.gc', 'disabled-by-default-v8.cpu_profiler'] });
     await page.click('.sp-play');
     const s = await waitPlaying(page, 90000);
     if (!s) return c.fail('never played');
     await page.waitForTimeout(5000);
+    if (trace) {
+      await browser.stopTracing();
+      console.log(`  info trace: ${trace}`);
+    }
     const fr = await page.evaluate(() => window.__frames);
     const t0 = fr[0][0];
     // Each long frame with what changed in it: shader programs, geometries and textures uploaded, city tiles built.
@@ -1377,10 +1416,18 @@ async function roundStart(browser, base, seed) {
     });
     // In control: the round playing and the board placed (before that the loading line shows: the world, the view and
     // the city's tiles are built behind it). No frame there over 120 ms (50 is the aim on an idle machine; 120 leaves
-    // room for a busy one), and the real numbers printed.
-    const playing = fr.filter((x) => x[2].startsWith('playing') && !x[2].includes('loading'));
+    // room for a busy one), and the real numbers printed. A frame's milliseconds are the time since the frame before it:
+    // the first frame in control ends the time the last of the load took (the loading line was still on screen), so a
+    // frame counts once the frame before it was in control too.
+    const inControl = (x) => x && x[2].startsWith('playing') && !x[2].includes('loading');
+    const playing = fr.filter((x, i) => inControl(x) && inControl(fr[i - 1]));
     const worstPlaying = Math.max(0, ...playing.map((x) => x[1]));
     const over50 = playing.filter((x) => x[1] > 50).length;
+    const firstPlaying = playing[0]?.[0] ?? t0;
+    for (const x of playing.filter((y) => y[1] > 40)) {
+      const p = fr[idx.get(x) - 1] ?? x;
+      console.log(`  info ${label}: ${x[1].toFixed(0)} ms ${((x[0] - firstPlaying) / 1000).toFixed(2)} s into control (${x[2]}; +${x[3] - p[3]} programs, +${x[4] - p[4]} geometries, +${x[5] - p[5]} textures)`);
+    }
     (worstPlaying < 120 ? c.pass.bind(c) : c.fail.bind(c))(`in control: the longest frame ${worstPlaying.toFixed(0)} ms over ${playing.length} frames, ${over50} over 50 ms`);
     c.pass(`round start on ${s.world.label} (R ${s.world.radiusMetres} m, ${s.city?.lots} lots) at medium: longest frames ${worst.join(', ')}; the load ${JSON.stringify(s.buildMs)}`);
   } finally {
