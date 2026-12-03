@@ -98,6 +98,19 @@ describe('soak', () => {
     }, 2);
     // The bots live in room time: they ride, report (15 Hz), ping, bank and pick on the scaled clock.
     const roomClock = () => (performance.now() / 1000) * TIME_SCALE;
+    // The round's world, built here before the bots start: built when the first bot is welcomed, it froze this whole
+    // process (the bots, the server's sockets) for 5 to 7 s on a loaded machine, and the bots came out of that freeze
+    // into reports the room refused. A player's device builds it behind its loading line, not mid-ride, so the run
+    // starts once it is built: a probe joins for the room's seed and leaves (the room lingers 30 s).
+    const probe = new Session({ name: 'Probe', connect: () => new WebSocketConnection(url), reconnect: false, now: roomClock });
+    while (!probe.ready) {
+      probe.update();
+      await new Promise((r) => setTimeout(r, 20));
+    }
+    worlds(probe.round!.seed);
+    probe.close();
+    // Gone from the room before the bots come (the room holds 16).
+    while (server.connections().length > 0) await new Promise((r) => setTimeout(r, 20));
     const bots: Bot[] = [];
     for (let i = 0; i < PLAYERS; i++) {
       const deflate = i % 2 === 0;
