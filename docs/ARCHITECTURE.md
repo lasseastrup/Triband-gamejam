@@ -29,7 +29,8 @@ Everything else is new and written in TypeScript.
 
 ```
 index.html            the game
-dev/                  development pages (dev/yard.html: the skateboard on flat ground, for regression)
+dev/                  development pages (yard.html: the skateboard on flat ground, for regression; hud.html: every
+                      state of the interface)
 src/
   core/ planet/ render/ app/    Tinyplanet (generator, renderer, render loop)
   skate/                        the vendored skateboard (JS) and its UPSTREAM.md
@@ -212,6 +213,24 @@ Our own, small, and the same code online and offline.
 Every number that affects play (trick points, XP per level, upgrade effects, damage, enemy stats, wave timing, round
 length) is in `src/shared/rules/`, as data plus pure functions. The server applies them; the client reads the same
 files to draw the HUD and predict. No gameplay number is written anywhere else.
+
+## The interface (`src/hud`)
+
+Everything drawn over the canvas is one object, `Hud` (DOM and CSS, no canvas, no fonts to download): the combo in
+the middle, the XP bar, health, the clock and scoreboard, the level-up cards, the death and results screens, the title
+and pause screens, and the labels that follow things in the world (name tags, damage numbers). `src/hud/index.ts`
+has the calls in the order a game makes them.
+
+- **The game feeds it, it never reads the game.** It takes the room's messages as they are (`setMe`, `setRound`,
+  `setScores`, `offer`, `picked`, `death`, `banked`, `hits`), the running combo every frame (`setCombo`, scored with
+  `scoreCombo` like the room does), and screen positions for the labels. It imports `src/shared` and nothing else of
+  the game. What it wants back comes through four callbacks: `play`, `pick`, `leave`, `pause`.
+- **Its timers run on the room's clock** (`update(roomTime)`, called last in a frame, after that frame's `tag` and
+  `damageNumber` calls); its animations run on the page's, so a jump of the room's clock never freezes them.
+- **Input goes through the game's input**: `wantsMenu()` says the interface takes menu presses now (pass them to
+  `menu(action)`), `wantsKeyboard()` that a text field has the keys.
+- `dev/hud.html` shows every state without a game (`?scene=<name>`, `?autoplay=1`); its smoke module lays each one
+  out on a desktop, a phone and a phone held upright, and fails on overlaps or anything off screen.
 
 ## Testing and debugging
 

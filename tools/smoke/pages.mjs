@@ -4,5 +4,6 @@ import title from './title.mjs';
 import yard from './yard.mjs';
 import yardGhosts from './yardGhosts.mjs';
 import yardPhone from './yardPhone.mjs';
+import hud from './hud.mjs';
 
-export const PAGES = [title, yard, yardPhone, yardGhosts];
+export const PAGES = [title, yard, yardPhone, yardGhosts, hud];
