@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { loadBoardModel, makeBoard } from '../skate/look.js';
+import { loadBoardModel, makeBoard, spinBoardWheels } from '../skate/look.js';
 import { GhostBoard, packEvents } from '../skate/mirror.js';
 import { Rider } from '../skate/rider.js';
 import { BearAvatar, loadBear } from './bear';
@@ -122,6 +122,9 @@ export class RemoteSkater {
     if (G.riding || G.mounting) this.rider.attach();
     else this.rider.detach();
     this.rider.render(1, frameDt);
+    // The wheels roll as on the local board (SkaterRig.render), from the state the packs carry.
+    const st = G.state;
+    spinBoardWheels(this.boardModel, st.forwardSpeed, frameDt, st.anyProbeGrounded && !st.isGrinding);
     this.boardModel.visible = G.shown;
     this.avatar.root.visible = G.shown;
     if (!this.shownOnce) {

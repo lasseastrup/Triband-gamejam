@@ -12,6 +12,7 @@ Hawk's Pro Skater"). The design is in [GAME-DESIGN.md](GAME-DESIGN.md).
 |---|---|---|
 | Planet generation and rendering | `github.com/lasseastrup/Tinyplanet` (`src/core`, `src/planet`, `src/render`, `src/app`, parts of `src/game`) | Copied in, TypeScript, changed as little as possible. |
 | The skateboard | Triband's `flamingo-jobs-web`, `skateshop/src/skate` at commit `fa6d1a2` (itself a function-by-function port of Featherless's skateboard), plus `skatepark/src/tricks.js` and `skatepark/src/together/mirror.js` | Vendored as JavaScript in `src/skate/`. Every local change carries a `// PLANET:` comment, and `src/skate/UPSTREAM.md` lists them, so an upstream fix can be merged later. |
+| What Featherless had that the port lacked | Featherless itself (Unity, `develop` at `1f7412b58`), compared point by point in [SKATE-CROSSCHECK.md](SKATE-CROSSCHECK.md): the 50 Hz physics step, the grind jump assist, audio culling, rider, camera and wall details, and its current board model | Ported into the vendored files, each spot marked `// FEATHERLESS <date>:` and listed in `src/skate/UPSTREAM.md`. |
 | Engine pieces the skateboard imports | Triband's `flamingo-web-engine` at `0aed330` | Only what the skate code needs, under `src/engine/`, reached through the `@engine` alias. |
 | The bear | `BearGeneric.fbx` (Triband, "versus" project), re-rigged and given the skate takes in Blender | `art/bear/` holds the script and sources, `public/models/bear.glb` the result. |
 
@@ -133,18 +134,31 @@ last bit between engines, which could in rare cases flip where a prop lands. Not
 
 ## The skateboard (`src/skate`)
 
-Kept as upstream wrote it. The game talks to it through a few objects:
+Kept as upstream wrote it, plus what Featherless had and the port lacked (see the table at the top). The game talks
+to it through a few objects:
 
 - `Skateboard` (`board.js`): `step(dt)`, then `world.step()`, then `afterWorldStep()`, `takeEvents()`. Its `state`
   is the port of Featherless's `ActorVehicleData`. Events: `ollie`, `flipLanded`, `grindStart`, `grindEnd`, `land`,
-  `ollieLanded`, `vertPop`, `vertLanded`, `push`.
+  `ollieLanded`, `vertPop`, `vertLanded`, `push`, and `impact` (a wall or anything else newly hit, with its speed
+  and normal).
+- **Physics steps at the board's tick, 0.02 s**, as Featherless's does: every tuning number is a 50 Hz value.
+  `Skateboard.step` sets `world.timestep` itself; whoever makes a Rapier world for a board sets it too
+  (`TUNING.dt`). The board is the only dynamic body on a client.
+- The grind jump assist (`grind.js`) bends an ollie onto a rail the rider is going for. It finds rails with a shape
+  query in the rail collision groups, asks `park.railOf`, and plans again every tick from the rail's own answers
+  (`closestT`, `sample`, `grindRange`, `surfaceOffset`), so it holds on the planet, where rails move in the frame.
+- The board on screen (`look.js`): `makeBoard(await loadBoardModel())` builds Featherless's board model,
+  `setBoardColors(board, { wheels, deckAccent, … })` gives it a player's colours (`BOARD_PARTS` names the parts),
+  and `spinBoardWheels(board, signedSpeed, dt, grounded)` rolls the wheels: called each frame for the local board
+  and for every remote one.
 - `SkatePark` (`park.js`): tells the board what a collider is (`surfaceOf`, `railOf`). On the planet its colliders
   hang on the planet body and its rails answer in the current frame.
 - `Rider` (`rider.js`): Featherless's Skateboard animator layer as a state machine over the skate clips. It needs an
   avatar with `mixer` and bones named `Root`, `Skateboard`, `Spine_02`, `Spine_03`, `Head`. **It is not only
   drawing**: the push clip's foot-down frame is what makes the board push, so a board never runs without a `Rider`.
   Where no character is drawn, `src/rider/headlessAvatar.ts` stands in with clips that carry only the takes' lengths.
-- `SkateCamera`, `SkateAudio`, `TrickScorer` (`tricks.js`), `packBoard` / `GhostBoard` (`mirror.js`).
+- `SkateCamera` (call `warp()` after any teleport or respawn, for a fresh framing), `SkateAudio` (a board out of
+  the listener's earshot plays nothing), `TrickScorer` (`tricks.js`), `packBoard` / `GhostBoard` (`mirror.js`).
 
 `src/rider/SkaterRig.ts` wires these into one skater's kit, in the kit's own flat space. Its owner runs the fixed
 tick (0.02 s, as upstream) so it can step the physics world between the board's two halves: `rig.step(dt)`,

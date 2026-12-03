@@ -30,7 +30,8 @@ npm run smoke        # opens the pages in Chrome and rides the board; --dist che
 ## Rules
 
 - `src/skate/` is vendored JavaScript from Triband's web skateboard. Change it as little as possible, mark every
-  change with `// PLANET:`, and list it in `src/skate/UPSTREAM.md`.
+  change with `// PLANET:` (ours) or `// FEATHERLESS <date>:` (brought over from Featherless's Unity skateboard, see
+  `docs/SKATE-CROSSCHECK.md`), and list it in `src/skate/UPSTREAM.md`.
 - `src/shared/` runs in the browser and in Node: no DOM, no three.js.
 - Every gameplay number lives in `src/shared/rules/`.
 - The server (the `Room`) decides everything players share. A client reports what it did, never what happened to

@@ -25,6 +25,10 @@ export default {
       await touch('touchEnd', []);
       if (top > 2) c.pass(`the touch stick pushes: ${top.toFixed(2)} m/s at best`);
       else c.fail(`the touch stick only reached ${top.toFixed(2)} m/s`);
+      // The ollie is tried from rest with room around it, wherever the push ended (at Featherless's real speeds two
+      // seconds of pushing reach the far fence).
+      await page.evaluate(() => window.__game.place(-1.2, 8.6, 0));
+      await runGameTime(page, 0.6);
       const box = await page.evaluate(() => {
         const r = document.querySelector('.touch-action').getBoundingClientRect();
         return { x: r.x + r.width / 2, y: r.y + r.height / 2 };

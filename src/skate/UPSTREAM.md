@@ -55,10 +55,11 @@ That is all. Everything else the game needs is done from outside the vendored fi
   (`board.riding = true`, `board.input.hasDriver = true`, the rider's body collider on) and fills `board.input` each
   tick itself, as upstream's `SkateMode.step` does (`src/game/input/Input.ts`, `toBoardInput`). `riding.js` (which
   wires the walking player, the pin and the leave button) is vendored unchanged for completeness but nothing imports it.
-- **No rider model yet.** Upstream's `Rider` (rider.js) is more than looks: its animator state machine decides when the
+- **The rider is a bear.** Upstream's `Rider` (rider.js) is more than looks: its animator state machine decides when the
   skater pushes (the push clips' foot-down frame calls `board.pump.handlePump()`), poses the board model (deck roll,
-  flip turns) and emits the `push` events. Until the bear rides, `src/rider/headlessAvatar.ts` gives the unchanged
-  `Rider` an avatar with no mesh: the five bones it looks for and empty clips carrying the upstream clips' lengths.
+  flip turns) and emits the `push` events. It runs unchanged on `src/rider/bear.ts`: a bear with the five bones it
+  looks for and the skate takes under upstream's clip names. Where no character is drawn (tests, `?rider=headless`),
+  `src/rider/headlessAvatar.ts` gives it an avatar with no mesh and empty clips carrying the upstream clips' lengths.
 - **The camera.** `SkateCamera` is given a camera of the rig's own (a stand-in for the engine's `DioramaCamera`) and
   starts fully blended in (`w = 1`); the rig copies its pose out instead of letting it drive the scene camera.
 

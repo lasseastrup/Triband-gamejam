@@ -66,8 +66,8 @@ async function main(): Promise<void> {
   scene.add(sun, sun.target);
   const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 500);
 
-  // Upstream's world: Rapier's default timestep (1/60 s) stepped once per 0.02 s tick, the board's gravity 9.81
-  // (upstream sets the walker's 19.62 and scales the board down to 9.81: the same for the board).
+  // Upstream's world, the board's gravity 9.81 (upstream sets the walker's 19.62 and scales the board down to 9.81: the
+  // same for the board). Rapier steps the board's 0.02 s tick: Skateboard.step sets world.timestep (FEATHERLESS).
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   const park = new SkatePark(RAPIER, world);
   await buildYard(scene, park);

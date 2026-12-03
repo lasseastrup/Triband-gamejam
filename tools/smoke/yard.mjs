@@ -210,7 +210,7 @@ export default {
       // The assets came from public/ through the engine's assetUrl.
       const ok = (part) => responses.filter((r) => r.url().includes(part) && r.status() === 200).length;
       const sounds = ok('/models/sfx/');
-      if (ok('/models/Skateboard.fbx') && ok('/models/Skatepark.fbx') && ok('/models/bear.glb')) c.pass('models loaded (board, park, bear)');
+      if (ok('/models/SneakySasquatch_Skateboard.fbx') && ok('/models/Skatepark.fbx') && ok('/models/bear.glb')) c.pass('models loaded (board, park, bear)');
       else c.fail('the board, park or bear model was not loaded');
       if (sounds >= 20) c.pass(`${sounds} sounds loaded`);
       else c.fail(`only ${sounds} of 20 sounds loaded`);
