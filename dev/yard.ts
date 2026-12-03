@@ -2,7 +2,6 @@ import './yard.css';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { SkatePark } from '../src/skate/park.js';
-import { TrickHud } from '../src/skate/tricks.js';
 import { GameInput } from '../src/game/input/Input';
 import { collectErrors, scriptedInput } from '../src/game/testing';
 import { packBoard } from '../src/skate/mirror.js';
@@ -10,6 +9,10 @@ import { playerColor } from '../src/rider/playerColors';
 import { RemoteSkater } from '../src/rider/RemoteSkater';
 import { SkaterRig, type BoardEvent } from '../src/rider/SkaterRig';
 import { buildYard, YARD_SPAWN } from './yardScene';
+import { scoreCombo, STARTING_TRICKS, trickLabel, type ComboTrick } from '../src/shared/rules';
+import { applyBoardStats, NEUTRAL_BOARD_STATS, RocketTail, type BoardStats, type RocketBoard } from '../src/game/skater/boardStats';
+import { ComboTracker, type TrackerBoard } from '../src/game/skater/ComboTracker';
+import { cancelOllieCharge, GatedInput, type ChargingBoard } from '../src/game/skater/GatedInput';
 
 /**
  * The yard: the skateboard on flat ground with upstream's park pieces, ridden the way upstream's skate shop yard rides
@@ -20,7 +23,12 @@ import { buildYard, YARD_SPAWN } from './yardScene';
  * Query options: `?rider=headless` rides without the bear (the stand-in that only keeps the push timing);
  * `?ghosts=<n>` (up to 8) adds n other players' bears that replay this skater's own board packs, sent at 15 Hz as
  * the game will send them, each a little later than the last and beside it: a stand-in for the network, to see
- * remote skaters (src/rider/RemoteSkater.ts) move and animate.
+ * remote skaters (src/rider/RemoteSkater.ts) move and animate. `?unlock=start` rides with the starting tricks only
+ * (`all`, the default: every trick).
+ *
+ * The combo on screen is the game's: src/game/skater/ComboTracker scored with the shared rules' scoreCombo (a bail
+ * stuns the board through GatedInput). Upstream's TrickScorer still runs inside the rig, only so a test can compare
+ * the tricks it names with the tracker's (`state().trickLog`).
  */
 
 /** Upstream's fixed step (the engine's TUNING.dt) and the most steps one frame may take (TUNING.maxSteps). */
@@ -73,10 +81,36 @@ async function main(): Promise<void> {
   await buildYard(scene, park);
 
   const input = new GameInput();
+  const tracker = new ComboTracker();
+  const gated = new GatedInput(input, () => tracker.stunned);
   const headless = params.get('rider') === 'headless';
-  const rig = await SkaterRig.create({ RAPIER, world, park, parent: scene, input, at: YARD_SPAWN, yaw: YARD_SPAWN.yaw, rider: headless ? 'headless' : 'bear', helmet: playerColor(0) });
+  const rig = await SkaterRig.create({ RAPIER, world, park, parent: scene, input: gated, at: YARD_SPAWN, yaw: YARD_SPAWN.yaw, rider: headless ? 'headless' : 'bear', helmet: playerColor(0) });
   const ghosts = await makeGhosts(scene, Math.min(8, Math.max(0, Number(params.get('ghosts')) || 0)));
-  const hud = new TrickHud(rig.scorer);
+  if (params.get('unlock') === 'start') rig.board.unlocked = new Set(STARTING_TRICKS);
+  const hud = new ComboOverlay();
+  const rocket = new RocketTail();
+  let boardStats: BoardStats = { ...NEUTRAL_BOARD_STATS };
+  applyBoardStats(boardStats);
+  /** Banked combo totals this session, and every trick each side named, in order (the comparison with upstream). */
+  let session = 0;
+  const trickLog: { tracker: string[]; upstream: string[] } = { tracker: [], upstream: [] };
+  rig.scorer.on((type: string, d: { name?: string }) => {
+    if (type === 'trick' && trickLog.upstream.length < 200) trickLog.upstream.push(d.name ?? '');
+  });
+  let seen = 0;
+  tracker.onBank = (tricks) => {
+    const total = scoreCombo(tricks, 1).total;
+    session += total;
+    hud.banked(total);
+    seen = 0;
+  };
+  tracker.onBail = (reason) => {
+    hud.bailed(reason);
+    // Upstream has no slams: it is told of every bail, so both name the tricks of the same run.
+    rig.scorer.bail();
+    cancelOllieCharge(rig.board as unknown as ChargingBoard);
+    seen = 0;
+  };
 
   // ---- What the page shows and tells tests ----------------------------------------------------------------------
   let time = 0;
@@ -109,9 +143,14 @@ async function main(): Promise<void> {
   const debugEl = document.getElementById('debug') as HTMLPreElement;
 
   function step(dt: number): void {
+    rocket.step(dt, rig.board as unknown as RocketBoard);
     rig.step(dt);
     world.step();
-    rig.afterWorldStep();
+    const events = rig.afterWorldStep();
+    tracker.step(dt, rig.board as unknown as TrackerBoard, events);
+    // The tricks as the tracker named them, as they were added (a bank or a bail starts the list again).
+    const list = tracker.tricks;
+    for (; seen < list.length; seen++) if (trickLog.tracker.length < 200) trickLog.tracker.push(trickLabel(list[seen]));
     time += dt;
     if (rig.board.state.airborne) {
       lastAirborneAt = time;
@@ -177,7 +216,7 @@ async function main(): Promise<void> {
     sun.target.position.set(p.x, 0, p.z);
     sun.position.copy(sun.target.position).add(SUN_OFFSET);
     input.render();
-    hud.render(true);
+    hud.render(tracker.tricks, tracker.linkLeft, tracker.linkWindow);
     resize();
     renderer.render(scene, camera);
   }
@@ -186,7 +225,8 @@ async function main(): Promise<void> {
     const B = rig.board;
     const S = B.state;
     const p = B.chassis.position;
-    const combo = rig.scorer.combo;
+    const tricks = tracker.tricks;
+    const score = tricks.length ? scoreCombo(tricks, 1) : null;
     return {
       phase: 'yard',
       fps: round(fps),
@@ -221,8 +261,12 @@ async function main(): Promise<void> {
       }),
       lastAirborneAt: round(lastAirborneAt),
       airborneTicks,
-      combo: combo ? { tricks: combo.tricks.map((t: { name: string }) => t.name), base: Math.round(combo.base), mult: combo.mult } : null,
-      score: rig.scorer.session,
+      combo: score ? { tricks: score.tricks.map((t) => t.label), base: Math.round(score.base), mult: score.multiplier, total: score.total, linkLeft: tracker.linkLeft } : null,
+      score: session,
+      stunned: tracker.stunned,
+      trickLog,
+      boardStats,
+      unlocked: rig.board.unlocked ? [...(rig.board.unlocked as Set<string>)] : null,
       events: log.slice(-20),
       paused,
       errors: errors.slice(-10),
@@ -339,7 +383,23 @@ async function main(): Promise<void> {
       return on ? null : out;
     },
     /** For the console: the rig, the park, the physics world and the ghosts. */
-    debug: { rig, park, world, scene, ghosts: ghosts.map((g) => g.remote) },
+    debug: {
+      rig,
+      park,
+      world,
+      scene,
+      ghosts: ghosts.map((g) => g.remote),
+      /** The combo tracker (src/game/skater/ComboTracker.ts). */
+      tracker,
+      /** Upgrade factors on the board (src/game/skater/boardStats.ts): the given ones change, the rest stay. */
+      applyStats: (partial: Partial<BoardStats>) => {
+        boardStats = { ...boardStats, ...partial };
+        applyBoardStats(boardStats);
+        return boardStats;
+      },
+      /** A Rocket tail burst: `dv` m/s over `seconds`. */
+      rocket: (dv: number, seconds = 0.6) => rocket.start(dv, seconds),
+    },
   };
   document.getElementById('loading')?.remove();
 }
@@ -399,6 +459,77 @@ function describe(e: BoardEvent): string | undefined {
   if (e.type === 'flipLanded') return `${e.id} ${Number(e.completion).toFixed(2)}`;
   if (e.type === 'land') return `${Number(e.airTime ?? 0).toFixed(2)} s`;
   return undefined;
+}
+
+/**
+ * The combo on screen, drawn from the tracker's list and the shared rules' scoreCombo (upstream's TrickHud look: the
+ * names, points × multiplier, the link bar, the banked total or the bail popping).
+ */
+class ComboOverlay {
+  private readonly el: HTMLDivElement;
+  private readonly names: HTMLDivElement;
+  private readonly base: HTMLSpanElement;
+  private readonly mult: HTMLSpanElement;
+  private readonly bar: HTMLElement;
+  private readonly pop: HTMLDivElement;
+  private key = '';
+  private hideAt = 0;
+
+  constructor() {
+    const el = document.createElement('div');
+    el.id = 'tricks';
+    el.innerHTML = '<div class="combo-names"></div><div class="combo-score"><span class="base"></span><span class="x"></span></div><div class="combo-bar"><i></i></div><div class="combo-pop"></div>';
+    document.body.appendChild(el);
+    this.el = el;
+    this.names = el.querySelector('.combo-names') as HTMLDivElement;
+    this.base = el.querySelector('.base') as HTMLSpanElement;
+    this.mult = el.querySelector('.x') as HTMLSpanElement;
+    this.bar = el.querySelector('.combo-bar i') as HTMLElement;
+    this.pop = el.querySelector('.combo-pop') as HTMLDivElement;
+  }
+
+  render(tricks: readonly ComboTrick[], linkLeft: number | null, linkFull: number): void {
+    if (tricks.length) {
+      const s = scoreCombo(tricks, 1);
+      const key = s.tricks.map((t) => `${t.label}:${Math.round(t.points)}`).join('|');
+      if (key !== this.key) {
+        this.key = key;
+        this.el.classList.add('on');
+        this.names.classList.remove('done', 'bailed');
+        this.names.textContent = s.tricks.map((t) => t.label).filter(Boolean).join(' + ');
+        this.base.textContent = Math.round(s.base).toLocaleString('en-US');
+        this.mult.textContent = s.multiplier > 1 ? ` × ${s.multiplier}` : '';
+        this.hideAt = 0;
+      }
+      this.bar.style.transform = `scaleX(${linkLeft === null ? 1 : Math.max(0, linkLeft / Math.max(1e-6, linkFull))})`;
+    } else {
+      this.key = '';
+      this.bar.style.transform = 'scaleX(0)';
+    }
+    if (this.hideAt && performance.now() > this.hideAt) {
+      this.el.classList.remove('on');
+      this.hideAt = 0;
+    }
+  }
+
+  banked(total: number): void {
+    this.popText(`+${total.toLocaleString('en-US')}`, total >= 5000 ? 'big' : '');
+    this.names.classList.add('done');
+    this.hideAt = performance.now() + 1300;
+  }
+
+  bailed(reason: string): void {
+    this.popText(reason === 'slam' ? 'Slam!' : 'Bail!', 'bail');
+    this.names.classList.add('bailed');
+    this.hideAt = performance.now() + 1100;
+  }
+
+  private popText(text: string, cls: string): void {
+    this.pop.className = `combo-pop ${cls}`;
+    this.pop.textContent = text;
+    void this.pop.offsetWidth;
+    this.pop.classList.add('go');
+  }
 }
 
 function round(v: number): number {

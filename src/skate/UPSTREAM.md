@@ -54,12 +54,23 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
    dropped if nothing is there). None comes from a floor or a ceiling (`|normal.y|` over 0.5, the impact sound's own
    rule), the board's own parts, a sensor, the rail it grinds or is about to (or for 0.25 s after), or a speculative
    contact (a solver contact further off than this tick's closing travel + 1 cm); one per collider per tick (the
-   backstop's and the contact's events for the same wall were both sent).
+   backstop's and the contact's events for the same wall were both sent). A rail's round top is the one exception to
+   the floor rule: ramming it side-on (the travel across the normal outweighing the travel down it) counts, landing on
+   it does not. Each impact also carries `closing`, the speed along the normal into what it hit (m/s): the game's slam
+   rule (`COMBO.slamSpeed`, src/game/skater/ComboTracker.ts) reads it.
 5. `tuning.js` (`RIDER.riderDrop`): -0.025, not -0.02, for the new deck (0.27 m wide, 1.2 cm lower in the middle): the
    soles stood 4 to 9 mm over it in Cruise, Charge, Push and fakie; now within 4 mm (measured with the bear's
    `Foot_L` / `Foot_R` vertices raycast onto the deck).
 6. `tuning.js` (`RIDER.maxLeanAngle`): 28°, not Featherless's 40°. The lean bends the spine at its base, which sits a
    third of the way up the bear and over half way up the Sasquatch, so the same angle tips much more of the bear.
+7. `drive.js` (`applyBodySweepBackstop`): the backstop's `impact` event carries `velocity`, the chassis velocity before
+   the backstop cut it, so board.js can work out its `closing` speed (the event's `speed` is already that part).
+8. `board.js` (constructor): `board.unlocked`, a `Set` of trick ids and grind style names the rider may do, or `null`
+   (the default, upstream's: everything). The game sets it from the player's unlocked tricks.
+9. `flips.js` (`release`): a flip gesture whose trick is not in `board.unlocked` pops a plain ollie.
+10. `grind.js` (`selectStyle`): the grind picker chooses only among unlocked styles, with upstream's tolerance and random
+    pick among the near-best; a locked style is never picked (with the starting set, every rail is a 50-50 or a
+    Boardslide).
 
 That is all. Everything else the game needs is done from outside the vendored files:
 
@@ -73,6 +84,9 @@ That is all. Everything else the game needs is done from outside the vendored fi
   flip turns) and emits the `push` events. It runs unchanged on `src/rider/bear.ts`: a bear with the five bones it
   looks for and the skate takes under upstream's clip names. Where no character is drawn (tests, `?rider=headless`),
   `src/rider/headlessAvatar.ts` gives it an avatar with no mesh and empty clips carrying the upstream clips' lengths.
+- **Upgrades.** `src/game/skater/boardStats.ts` scales the tuning singletons (DRIVE, PUMP, OLLIE, TRICKS) from their
+  pristine values for the board upgrades, and pushes the Rocket tail burst through `chassis.addForce`; the files stay
+  as they are.
 - **The camera.** `SkateCamera` is given a camera of the rig's own (a stand-in for the engine's `DioramaCamera`) and
   starts fully blended in (`w = 1`); the rig copies its pose out instead of letting it drive the scene camera.
 

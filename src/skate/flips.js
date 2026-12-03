@@ -119,8 +119,10 @@ export class SkateFlips {
 		this.charging = false;
 		if (!TRICKS.flipTricks) return null;
 		const motion = motionOf(this.samples, this.board.time, undefined, undefined, this.held);
-		const id = trickFor(motion);
+		let id = trickFor(motion);
 		this.samples.length = 0;
+		// PLANET: "A gesture for a trick you have not unlocked is a plain ollie" (docs/GAME-DESIGN.md, Controls).
+		if (id && this.board.unlocked && !this.board.unlocked.has(id)) id = null;
 		if (!id) return null;
 		const def = FLIPS[id];
 		this.flip = { id, def, t: 0, seconds: TRICKS.flipSeconds * (def.seconds ?? 1), landed: false, done: false };

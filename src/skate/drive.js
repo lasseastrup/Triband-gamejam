@@ -491,10 +491,12 @@ export class SkateDrive {
 		this.noteWallContact(hit.normal, hit.point, hit.collider);
 		const into = velocity.dot(hit.normal);
 		if (into < 0) {
+			const going = velocity.clone(); // PLANET: the velocity going in, for the impact event below
 			ch.setLinearVelocity(velocity.clone().addScaledVector(hit.normal, -into));
 			// FEATHERLESS 2026-11-06: "_carData.NotifyBodyBlocked(-into, hit.point, hit.normal)" (ApplyBodySweepBackstop):
 			// the backstop stops the board short of the wall, so the impact sound needs the speed it took away.
-			B.events.push({ type: 'impact', speed: -into, point: hit.point.clone(), normal: hit.normal.clone() });
+			// PLANET: and the velocity going in (board.js decides from it whether a rail's top was a hit or a landing).
+			B.events.push({ type: 'impact', speed: -into, point: hit.point.clone(), normal: hit.normal.clone(), velocity: going });
 		}
 	}
 

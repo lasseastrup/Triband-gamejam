@@ -14,6 +14,11 @@ export const COMBO = {
   catchToLand: 0.82,
   /** Seconds the board is stunned after a bail. */
   bailStun: 0.8,
+  /**
+   * A hard slam: an impact closing at this speed or more along the wall's normal is a bail. Measured in the yard: a long
+   * push settles at 8 m/s, so a wall head-on or steeper than about 45° at full speed slams; glances under 35° do not.
+   */
+  slamSpeed: 5.5,
 };
 
 /** What a combo may hold before the room calls it implausible. */

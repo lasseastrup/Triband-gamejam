@@ -478,11 +478,15 @@ export class SkateGrind {
 		const boardForward = new THREE.Vector3(ch.forward.x, 0, ch.forward.z);
 		if (planarTravel.lengthSq() > 1e-6 && boardForward.lengthSq() > 1e-6) boardYaw = signedAngle(planarTravel, boardForward, UP);
 		const contact = this.deckContact(hit);
-		const scores = GRIND_STYLES.map((s) => this.poseDistance(s, boardYaw, contact).score);
+		// PLANET: only the styles this rider has unlocked (board.unlocked; null = all): a locked nearest gives way to the
+		// nearest unlocked one, and the tolerance and the random pick work among those (50-50 and Boardslide are always
+		// unlocked in the game, so there is one).
+		const open = (s) => !this.board.unlocked || this.board.unlocked.has(s.name);
+		const scores = GRIND_STYLES.map((s) => (open(s) ? this.poseDistance(s, boardYaw, contact).score : Infinity));
 		const nearest = Math.min(...scores);
 		let picked = null, candidates = 0;
 		GRIND_STYLES.forEach((s, i) => {
-			if (scores[i] > nearest + GRIND.pickTolerance) return;
+			if (!open(s) || scores[i] > nearest + GRIND.pickTolerance) return;
 			candidates++;
 			if (Math.floor(Math.random() * candidates) === 0) picked = s;
 		});

@@ -139,7 +139,13 @@ export default {
       await still(page, 'yard-push.png');
 
       // ---- Ollie: crouch for 0.5 s, let go, and watch the board leave the ground and come back ----------------------
-      t0 = s.time;
+      // From the start of the lane again with a short push, so the board is not at the north fence (a slam there is a
+      // bail, and the stun would swallow the ollie).
+      await page.evaluate(() => window.__game.place(-1.2, 8.6, 0));
+      await runGameTime(page, 0.5);
+      await page.evaluate(() => window.__game.input.stick(0, 1, 0.8));
+      await runGameTime(page, 1.0);
+      t0 = (await state(page)).time;
       // Held longer than a full charge needs (the charge time depends on the physics step).
       await page.evaluate(() => window.__game.input.hold('action', 0.6));
       await runGameTime(page, 0.45);
@@ -181,7 +187,7 @@ export default {
       else c.fail(`the rider's states through the ollie are off: ${ollieStates.join(' > ')}`);
 
       // ---- Kickflip: pushing off again, the stick left just before letting go (in slow motion, so the gesture's timing
-      // is exact) ------------------------------------------------------------------------------------------------------
+      // is exact), then the stick right in the air for a 180 ----------------------------------------------------------
       await page.evaluate(() => window.__game.place(-1.2, 8.6, 0));
       await runGameTime(page, 0.5);
       await page.evaluate(() => window.__game.input.stick(0, 1, 1.6));
@@ -191,7 +197,10 @@ export default {
       await page.evaluate(() => window.__game.input.hold('action', 0.6));
       await runGameTime(page, 0.5);
       await page.evaluate(() => window.__game.input.stick(-1, 0, 0.06));
-      await runGameTime(page, 0.28);
+      // The spin starts after the release (a stick right before it would draw a heelflip).
+      await runGameTime(page, 0.12);
+      await page.evaluate(() => window.__game.input.stick(1, 0, 0.6));
+      await runGameTime(page, 0.16);
       await still(page, 'yard-kickflip.png', FRONT);
       await page.evaluate(() => window.__game.timeScale(1));
       s = await runGameTime(page, 1.4);
@@ -271,6 +280,35 @@ export default {
       const stray = impacts.filter((e) => e.collider == null || e.near == null || e.near > IMPACT_NEAR);
       if (!stray.length) c.pass(`every impact names what it hit (${impacts.length}: ${impacts.map((e) => `${e.t}:${e.source}#${e.collider}`).join(' ') || 'none'})`);
       else c.fail(`impacts with nothing hit: ${JSON.stringify(stray)}`);
+
+      // ---- The game's combo tracker names the same tricks as upstream's TrickScorer (the whole run: the ollies, the
+      // kickflip with its 180, the grind) ------------------------------------------------------------------------------
+      s = await state(page);
+      const log = s.trickLog;
+      const same = log.tracker.length === log.upstream.length && log.tracker.every((x, i) => x === log.upstream[i]);
+      const hasAll = log.tracker.includes('Ollie') && log.tracker.some((x) => /Kickflip/.test(x)) && log.tracker.some((x) => /grind|slide|50/i.test(x));
+      if (same && hasAll) c.pass(`the combo tracker names what upstream's TrickScorer names: ${log.tracker.join(', ')}`);
+      else c.fail(`the combo tracker and upstream differ: tracker [${log.tracker.join(', ')}], upstream [${log.upstream.join(', ')}]`);
+
+      // ---- A locked flip pops as a plain ollie: the heelflip with the starting tricks only ----------------------------
+      await page.evaluate(() => {
+        const D = window.__game.debug;
+        D.rig.board.unlocked = new Set(['Ollie', 'kickflip', 'shoveit', '50-50', 'Boardslide']);
+        window.__game.place(-1.2, 8.6, 0);
+      });
+      await runGameTime(page, 0.5);
+      await page.evaluate(() => window.__game.timeScale(0.25));
+      t0 = (await state(page)).time;
+      await page.evaluate(() => window.__game.input.hold('action', 0.6));
+      await runGameTime(page, 0.5);
+      await page.evaluate(() => window.__game.input.stick(1, 0, 0.06));
+      await runGameTime(page, 0.3);
+      await page.evaluate(() => window.__game.timeScale(1));
+      s = await runGameTime(page, 1.2);
+      await page.evaluate(() => (window.__game.debug.rig.board.unlocked = null));
+      const locked = s.events.find((e) => e.t > t0 && e.type === 'ollie');
+      if (locked && !locked.detail) c.pass('a locked heelflip pops as a plain ollie');
+      else c.fail(`the locked heelflip: ${locked ? `ollie (${locked.detail})` : 'no ollie'}`);
 
       s = await state(page);
       if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);

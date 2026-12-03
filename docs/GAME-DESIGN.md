@@ -75,8 +75,8 @@ The numbers themselves are in `src/shared/rules/`; where this page and the code 
 - **Grinding** throws sparks: 20 damage a second to enemies within 2.5 m.
 - **Ramming** an enemy at over 6 m/s: 15 damage and it is knocked back; you take nothing.
 - **Enemies** hurt by touch (and the spitter by its shots).
-- **Bailing** (a flip landed before the board came round, water, a hard slam into a wall) loses the combo and stuns
-  you for 0.8 s. Water puts you back on the nearest shore.
+- **Bailing** (a flip landed before the board came round, water, a hard slam: a wall, a rock or a trunk met at
+  5.5 m/s or more) loses the combo and stuns you for 0.8 s. Water puts you back on the nearest shore.
 - **Dying** drops 25 % of your score as orbs where you fell (you lose them), keeps your level and upgrades for the
   round, and you respawn after 3 s somewhere away from the fight with 2 s of shield. The last player who hit you
   within 5 s gets a 300-point kill bonus as orbs on top, kept for them alone for 8 s.
@@ -131,9 +131,12 @@ environments), sized tiny to small: a radius of 78 to 112 m, a lap in about a mi
 of land is too small or too broken up is rolled again, because the sea is out of bounds.
 
 - **The ground** is the terrain itself: hills to pump and jump.
-- **Skate spots** are scattered over the land and gathered at villages, deterministic from the world seed: rails,
-  ledges, kickers, quarter pipes, a funbox on each village square, and fences round the fields to grind.
-- **Trees, rocks and houses** are solid. Forests are thinned so there is room to ride.
+- **Skate spots** are scattered over the land and gathered at villages, deterministic from the world seed: rails
+  (flat, rainbow), ledges (long, curved), manual pads, kickers, rollers, quarter pipes, spines and pyramids, alone or
+  in lines of up to three, and a funbox with one big piece (a mini ramp, a big quarter) on each village square. Each
+  stands on a pad of its own.
+- **Rocks, houses and tree trunks** are solid, and so is the middle of a fir. Leaves and bushes are not: a wood is a
+  slalom, and forests are thinned so there is room to ride. Hit something solid hard and you bail.
 - **The sea** is out of bounds: ride in and you bail back to the shore.
 
 ## What is on screen
