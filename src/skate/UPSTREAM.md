@@ -68,6 +68,8 @@ merging upstream, keep them unless upstream has made the same change.
 | `board.js` (`afterWorldStep`) | Wall contacts at any speed, one per solver contact point; manifolds with no solver contact skipped | `OnChassisCollision` (present before the port) |
 | `drive.js` (`applyBodySweepBackstop`) | The backstop reports the speed it took away as an `impact` event (for the impact sound) | `NotifyBodyBlocked` / `BodyBlocked`, 2026-11-06 |
 | `drive.js` (`isWall`) | A dynamic body is pushed, not glanced off | `IsWall` (present before the port) |
+| `grind.js` (`chargePosed`) | The crouch on a rail waits for the ollie's tap threshold, so a tap goes straight to the jump | `ChargePosed` (present before the port) |
+| `grind.js` (`deckContact`) | The rail under the deck is clipped to the grindable range | `TryRailUnderDeck` (present before the port) |
 
 ## Updating from upstream
 

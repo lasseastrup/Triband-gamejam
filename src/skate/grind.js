@@ -6,7 +6,7 @@
 // The jump assist (ActorVehicleGrindModule.JumpAssist.cs) can bend an ollie onto a rail.
 import * as THREE from 'three';
 import { RAIL_QUERY_GROUPS, shapeCast } from './chassis.js';
-import { GRIND } from './tuning.js';
+import { GRIND, OLLIE } from './tuning.js';
 import { angle, signedAngle, GRAVITY, UP } from './drive.js';
 
 const JUMP_STICK_GRACE = 0.15;
@@ -113,8 +113,10 @@ export class SkateGrind {
 		this.assistMissDistance = 0;
 	}
 
+	// FEATHERLESS 2026-11-09: port gap, ChargePosed: "The charge pose waits for the ollie's tap threshold, so a tap
+	// goes straight from Grind to Jump."
 	get chargePosed() {
-		return this.jumpCharging || this.chargeReleased;
+		return (this.jumpCharging || this.chargeReleased) && this.jumpChargeTime >= OLLIE.chargePoseDelay;
 	}
 
 	/** Per frame: the cooldowns and the jump-off input (Unity's OnUpdate). */
@@ -519,7 +521,11 @@ export class SkateGrind {
 				const right = new THREE.Vector3().crossVectors(UP, forward);
 				const off = p.sub(ch.position);
 				const u = off.dot(right), s = off.dot(forward), du = tan.dot(right), ds = tan.dot(forward);
-				let min = -Infinity, max = Infinity;
+				// FEATHERLESS 2026-11-09: port gap, TryRailUnderDeck: "Metres of rail either side of railPoint: up to the
+				// grindable ends, then only what lies within the deck." Unclipped, a landing near an end picked from rail
+				// past the end.
+				let min = rail.closed ? -Infinity : (this.startT - t) * rail.length;
+				let max = rail.closed ? Infinity : (this.endT - t) * rail.length;
 				const clip = (value, rate, limit) => {
 					if (Math.abs(rate) < 1e-4) return Math.abs(value) <= limit;
 					let a = (-limit - value) / rate, b = (limit - value) / rate;
