@@ -146,6 +146,14 @@ interface Player {
   teleportOk: boolean;
   /** Room time of the first of the reports refused in a row (too far from the last place), or null. */
   refusedSince: number | null;
+  /**
+   * Where the room moved this player FROM at its last placing (a respawn), and until when (room time) a report from
+   * there is taken for one the client sent before it read its 'spawn' (a stalled tab, a backed-up socket): ignored
+   * whole, not refused, so it neither starts the resync clock nor sets the player's speed or pose. Cleared by the
+   * first report the room takes; null when there is none.
+   */
+  movedFrom: Vec3 | null;
+  movedUntil: number;
   vertex: number;
   // Health.
   alive: boolean;
@@ -265,6 +273,13 @@ const TELEPORT_SLACK = 8;
  * place they left, unable to take orbs where they are) is worse than a rare unchecked jump among friends.
  */
 const RESYNC_AFTER = 1;
+/**
+ * Room seconds, from the first report after a placing, that reports nearer the old place than the new are ignored as
+ * not yet knowing of it. Bounded: a client that keeps reporting from the old place (a frozen tab) is back on the
+ * ordinary rule after this (refused, then taken by the travel allowance or a resync), so the old place cannot be kept
+ * alive; and never two places at once: an ignored report changes nothing, not even the speed or the pose.
+ */
+const STALE_AFTER_PLACING = 6;
 
 export class Room {
   /** Seconds since the room was made: the clock every message uses. */
@@ -274,6 +289,8 @@ export class Room {
   rejectedMessages = 0;
   /** Players taken back where their reports say after a second of refused reports (`RESYNC_AFTER`). */
   resyncs = 0;
+  /** Reports ignored as sent before the client read its placing (see `Player.movedFrom`). */
+  staleReports = 0;
 
   private readonly seed: number;
   private readonly build: (seed: number) => GameWorld;
@@ -434,6 +451,7 @@ export class Room {
       orbs: this.orbs.length,
       fires: this.fires.length,
       resyncs: this.resyncs,
+      staleReports: this.staleReports,
     };
   }
 
@@ -611,6 +629,8 @@ export class Room {
       reportAt: 0,
       teleportOk: true,
       refusedSince: null,
+      movedFrom: null,
+      movedUntil: 0,
       vertex: -1,
       alive: false,
       hp: stats.maxHp,
@@ -678,6 +698,8 @@ export class Room {
 
   /** Puts a skater on a spawn point away from the fight, alive and shielded. */
   private spawnPlace(p: Player): void {
+    p.movedFrom = p.pos ? [p.pos[0], p.pos[1], p.pos[2]] : null;
+    p.movedUntil = Infinity;
     const avoid: Vec3[] = this.enemies.map((e) => e.dir);
     for (const o of this.players.values()) if (o !== p && o.admitted && o.alive && o.pos) avoid.push(o.dir);
     const dir = this._world.farthestSpawn(this.rng, avoid, HEALTH.respawnClear);
@@ -713,6 +735,18 @@ export class Room {
   }
 
   private onReport(p: Player, d: Report, pack: unknown[]): void {
+    // Sent before the client read its last placing: nearer where the room moved it from than where it put it. Ignored
+    // whole. The window opens at the first report after the placing (a tab silent for 30 s and then catching up has its
+    // 'spawn' a moment behind its first reports) and lasts STALE_AFTER_PLACING; a client that reads its placing reports
+    // from the new place, which is taken and closes it at once.
+    if (p.movedFrom && p.pos) {
+      if (p.movedUntil === Infinity) p.movedUntil = this.time + STALE_AFTER_PLACING;
+      const at: Vec3 = [d[0], d[1], d[2]];
+      if (this.time < p.movedUntil && distance(at, p.movedFrom) < distance(at, p.pos)) {
+        this.staleReports++;
+        return;
+      }
+    }
     p.report = d;
     p.pack = pack;
     p.q = quatNormalize([d[4], d[5], d[6], d[7]]);
@@ -732,6 +766,7 @@ export class Room {
     }
     p.refusedSince = null;
     p.teleportOk = false;
+    p.movedFrom = null;
     p.reportAt = this.time;
     p.pos = pos;
     p.dir = normalize(pos);

@@ -74,6 +74,11 @@ export class Game implements CameraRig, MatchHost {
   }
   assets!: GameAssets;
   match: Match | null = null;
+  /**
+   * Tests only: set from the page (`__game.debug.game.holdBetween`) to make each change of world wait at the moment no
+   * round is alive (`MatchHost.holdBetween`). Null for a player.
+   */
+  holdBetween: (() => Promise<void>) | null = null;
   target: Target | null = null;
   ghosts: Ghosts | null = null;
   titleWorld: GameWorld | null = null;

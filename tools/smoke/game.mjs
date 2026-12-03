@@ -1310,7 +1310,24 @@ async function roundStart(browser, base, seed) {
       const out = (window.__frames = []);
       let last = performance.now();
       const loop = (t) => {
-        out.push([t, t - last, window.__game.state().phase]);
+        const D = window.__game.debug;
+        const info = D.app.renderer.info;
+        const city = D.game.match?.view?.pw?.landforms?.city;
+        const st = window.__game.state();
+        // The in-page room's ticks, timed (wrapped once it exists): milliseconds of them in this frame.
+        const room = D.room()?.authority;
+        if (room && !room.__timed) {
+          room.__timed = true;
+          const tick = room.tick.bind(room);
+          room.tick = (dt) => {
+            const a = performance.now();
+            tick(dt);
+            window.__roomMs = (window.__roomMs ?? 0) + performance.now() - a;
+          };
+        }
+        const roomMs = window.__roomMs ?? 0;
+        window.__roomMs = 0;
+        out.push([t, t - last, st.phase + (st.spawned ? '' : ', loading') + `, room ${roomMs.toFixed(0)} ms`, info.programs?.length ?? 0, info.memory.geometries, info.memory.textures, city ? city.built : -1]);
         last = t;
         requestAnimationFrame(loop);
       };
@@ -1322,10 +1339,20 @@ async function roundStart(browser, base, seed) {
     await page.waitForTimeout(5000);
     const fr = await page.evaluate(() => window.__frames);
     const t0 = fr[0][0];
-    const worst = [...fr].sort((a, b) => b[1] - a[1]).slice(0, 6).map((x) => `${x[1].toFixed(0)} ms at ${((x[0] - t0) / 1000).toFixed(2)} s (${x[2]})`);
-    const playing = fr.filter((x) => x[2] === 'playing');
-    const worstPlaying = Math.max(...playing.map((x) => x[1]));
-    c.pass(`round start on ${s.world.label} (R ${s.world.radiusMetres} m, ${s.city?.lots} lots) at medium: longest frames ${worst.join(', ')}; the longest once playing ${worstPlaying.toFixed(0)} ms; the load ${JSON.stringify(s.buildMs)}`);
+    // Each long frame with what changed in it: shader programs, geometries and textures uploaded, city tiles built.
+    const idx = new Map(fr.map((x, i) => [x, i]));
+    const worst = [...fr].sort((a, b) => b[1] - a[1]).slice(0, 8).map((x) => {
+      const p = fr[idx.get(x) - 1] ?? x;
+      return `${x[1].toFixed(0)} ms at ${((x[0] - t0) / 1000).toFixed(2)} s (${x[2]}; +${x[3] - p[3]} programs, +${x[4] - p[4]} geometries, +${x[5] - p[5]} textures, +${x[6] - p[6]} tiles)`;
+    });
+    // In control: the round playing and the board placed (before that the loading line shows: the world, the view and
+    // the city's tiles are built behind it). No frame there over 120 ms (50 is the aim on an idle machine; 120 leaves
+    // room for a busy one), and the real numbers printed.
+    const playing = fr.filter((x) => x[2].startsWith('playing') && !x[2].includes('loading'));
+    const worstPlaying = Math.max(0, ...playing.map((x) => x[1]));
+    const over50 = playing.filter((x) => x[1] > 50).length;
+    (worstPlaying < 120 ? c.pass.bind(c) : c.fail.bind(c))(`in control: the longest frame ${worstPlaying.toFixed(0)} ms over ${playing.length} frames, ${over50} over 50 ms`);
+    c.pass(`round start on ${s.world.label} (R ${s.world.radiusMetres} m, ${s.city?.lots} lots) at medium: longest frames ${worst.join(', ')}; the load ${JSON.stringify(s.buildMs)}`);
   } finally {
     c.report(problems);
     await context.close();
@@ -1499,6 +1526,14 @@ async function load(browser, base) {
   }
 }
 
+/**
+ * Growth allowed in the heap with no round alive (objects + array buffers, after a collection) from after round 2 to
+ * after round 4, in MB. Measured 2026-12-03 on seed 555: 0.6 to 3.4 MB (the solo room keeps the last two worlds, which
+ * differ in size). One round kept on the JS side (its view, layer and world held by a reference) added 46 MB at the
+ * next change and 69 MB by round 4: a leak of one round is far over this, the planets' spread well under it.
+ */
+const HELD_GROWTH_MB = 8;
+
 async function rounds(browser, base) {
   const label = 'game-rounds';
   const c = checks(label);
@@ -1533,13 +1568,44 @@ async function rounds(browser, base) {
         return remove.call(this, type, fn);
       };
     });
-    for (let r = 1; r <= 4 && s; r++) {
+    // The heap where no round is alive: each change of world waits (`holdBetween`, tests only) at the moment the old
+    // view is dropped and the new one not built; there the check collects garbage and reads the heap, then lets it go on.
+    const held = [];
+    // The JS heap (V8's objects) plus the array buffers' backing stores (typed arrays: terrain, meshes, physics' wasm
+    // memory), after a collection, in MB. performance.memory is coarse and cached in Chrome: not used.
+    const mb = (n) => Math.round(n / 104857.6) / 10;
+    const heapNow = async () => {
+      const u = await cdp.send('Runtime.getHeapUsage');
+      return { heapMb: mb(u.usedSize + (u.backingStorageSize ?? 0)), objectsMb: mb(u.usedSize), buffersMb: mb(u.backingStorageSize ?? 0) };
+    };
+    await page.evaluate(() => {
+      window.__game.debug.game.holdBetween = () => new Promise((go) => (window.__betweenGo = go));
+    });
+    const holdAt = async (after) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < 40000) {
+        if (await page.evaluate(() => !!window.__betweenGo)) break;
+        await new Promise((go) => setTimeout(go, 100));
+      }
+      if (!(await page.evaluate(() => !!window.__betweenGo))) return false;
+      const h0 = Date.now();
+      await cdp.send('HeapProfiler.collectGarbage');
+      await cdp.send('HeapProfiler.collectGarbage');
+      held.push({ after, ...(await heapNow()), ms: Date.now() - h0 });
+      await page.evaluate(() => {
+        const go = window.__betweenGo;
+        window.__betweenGo = null;
+        go();
+      });
+      return true;
+    };
+    for (let r = 1; r <= 5 && s; r++) {
       await tick(page, 1500);
       await cdp.send('HeapProfiler.collectGarbage');
       const m = (await state(page)).memory;
-      mem.push({ round: s.round.index, seed: s.round.seed, ...m });
+      mem.push({ round: s.round.index, seed: s.round.seed, ...m, ...(await heapNow()) });
       seen = s.round.index;
-      if (r === 4) break;
+      if (r === 5) break;
       const res = await until(page, (x) => x.phase === 'results', 40000, 200);
       if (!res) return c.fail(`round ${seen} never ended`);
       if (r === 1) {
@@ -1548,11 +1614,15 @@ async function rounds(browser, base) {
         else c.fail('no results screen');
         await shoot(page, 'game-results.png');
       }
+      if (!(await holdAt(seen))) return c.fail(`no change of world held after round ${seen}`);
       s = await until(page, (x) => x.phase === 'playing' && x.round.index > seen && x.spawned, 40000, 200);
     }
-    if (mem.length < 4) return c.fail(`only ${mem.length} rounds: ${JSON.stringify(mem)}`);
+    await page.evaluate(() => {
+      window.__game.debug.game.holdBetween = null;
+    });
+    if (mem.length < 5) return c.fail(`only ${mem.length} rounds: ${JSON.stringify(mem)}`);
     const seeds = new Set(mem.map((m) => m.seed));
-    if (seeds.size === 4) c.pass(`four rounds on four worlds: ${mem.map((m) => m.round).join(', ')}`);
+    if (seeds.size === mem.length) c.pass(`${mem.length} rounds on ${seeds.size} worlds: ${mem.map((m) => m.round).join(', ')}`);
     else c.fail(`worlds repeat: ${JSON.stringify(mem)}`);
     // What a round leaves behind, counted where no round's view is alive: at each change of world, the old view dropped
     // and the new one not yet built (`state().between`; the first is the title's, before any round). Every change after
@@ -1581,10 +1651,16 @@ async function rounds(browser, base) {
     const sameLandforms = between.every((m) => m.landforms === between[0].landforms);
     if (between.length >= 3 && sameLandforms && leaks.length === 0) c.pass(`nothing of a round outlives it (kept once, as caches: ${keptLine}): ${bline}`);
     else c.fail(`something of a round outlives it: ${leaks.map((k) => `${k.what} from rounds ${k.rounds.join(', ')}`).join('; ') || 'landform resources change'}; all kept: ${keptLine}; ${bline}`);
-    // The heap inside each round, after a collection (a world kept by mistake is ~15 MB): reported, and held loosely.
-    const line = mem.map((m) => `r${m.round}: ${m.geometries} geometries, ${m.textures} textures, ${m.programs} programs, ${m.sceneObjects} objects, ${m.heapMb} MB`).join(' | ');
-    if (mem[3].heapMb - mem[1].heapMb < 12) c.pass(`the heap holds over the rounds: ${line}`);
-    else c.fail(`the heap grows over the rounds: ${line}`);
+    // The heap inside each round follows the planet's size (every city tile of it is built): reported, not held.
+    const line = mem.map((m) => `r${m.round}: ${m.geometries} geometries, ${m.textures} textures, ${m.programs} programs, ${m.sceneObjects} objects, ${m.heapMb} MB (${m.objectsMb} objects + ${m.buffersMb} buffers)`).join(' | ');
+    console.log(`  info the heap in each round (not held): ${line}`);
+    // The heap with no round alive, after a collection: flat from after round 2 to after round 4 (after round 1 still
+    // fills caches: shader variants, models first drawn). HELD_GROWTH_MB: see the note at the constant.
+    const hline = held.map((h) => `after r${h.after}: ${h.heapMb} MB (${h.objectsMb} + ${h.buffersMb}, held ${h.ms} ms)`).join(' | ');
+    const at = (n) => held.find((h) => h.after === n)?.heapMb;
+    const grow = at(4) - at(2);
+    if (Number.isFinite(grow) && grow < HELD_GROWTH_MB) c.pass(`the heap with no round alive holds (${grow.toFixed(1)} MB from after r2 to after r4, under ${HELD_GROWTH_MB}): ${hline}`);
+    else c.fail(`the heap with no round alive grows (${Number.isFinite(grow) ? grow.toFixed(1) : '?'} MB from after r2 to after r4, limit ${HELD_GROWTH_MB}): ${hline}`);
     s = await state(page);
     c.pass(`an idle player over ${mem.length} short rounds: ${s.counts.deaths} deaths`);
     if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);

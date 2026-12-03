@@ -153,8 +153,11 @@ describe('soak', () => {
 
     // Every resync is a problem (a player's reports refused for a second, then believed at once): the room measures a
     // report's travel from the last place it took, so a stall of this process or of the room's clock (reports late and
-    // in a heap, the clock capped) costs at most a few refused reports, never a resync. The stalls are measured and
-    // reported beside it, so a failure under a loaded run says what was starved.
+    // in a heap, the clock capped) costs at most a few refused reports, never a resync; and a report a client sent
+    // before it read its respawn (a stalled tab across a death) is ignored, not refused. A 5 s stall of this process in
+    // the middle of the run (30 s of room time: deaths and respawns included) gives no resync (measured). So a resync
+    // here is the room's; the stalls are measured and reported beside it, so a failure under a loaded run says what
+    // was starved.
     const roomSlowest = Math.max(0, ...events.filter((e) => e.event === 'slow-tick').map((e) => Number(e.fields.ms)));
     const roomStalls = events.filter((e) => e.event === 'clock-stall');
     const worst = stalls.reduce((a, b) => (b.ms > a.ms ? b : a), { t: 0, ms: 0 });

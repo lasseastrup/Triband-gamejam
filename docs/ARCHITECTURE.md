@@ -192,7 +192,10 @@ and the room build the same one, because a rail has to be in the same place on e
   `world.loop`, the roads and the kerb field.
 - **The city in a round and on the title** (`game/Match.ts`, `game/TitleCity.ts`, `game/StreetCamera.ts`): a round
   bakes its buildings and dressing behind the loading screen (`Buildings.prewarmAsync` in slices of 12 ms,
-  `Dressing.prewarm`), so the frame that shows the planet only makes GPU objects. The title shows its planet's
+  `Dressing.prewarm`) and builds every tile of the city's ground there too, in the same slices, so the frame that
+  shows the planet only makes GPU objects and the first seconds of play build nothing. For the page checks a
+  change of world can be made to wait at the moment no round is alive (`Game.holdBetween`, null for a player):
+  there the heap is read after a collection, and it must be flat from round to round. The title shows its planet's
   city without physics that matters: its ground tiles come in on a clock budget of a few milliseconds a frame,
   nearest the camera first. In a street the camera is pulled in short of the first building between it and the
   rider (`world.lotAt` and the buildings' heights), at once, and eased back out.
@@ -317,6 +320,9 @@ Our own, small, and the same code online and offline.
   `MAX_TRAVEL` times the seconds since the last report the room took, plus a slack, from that place; further off it
   is refused and the player is sent a resync. Counting from the last report taken, not the last one received, is
   what lets a hitch (a phone, the network, a starved room thread) pass: the reports after it are taken at once.
+  After the room has placed a player (a respawn), reports nearer the old place than the new one are from before
+  the client read its placing: for six seconds from the first of them they are ignored whole (no resync clock, no
+  speed, no pose), then the ordinary rule is back, so a frozen tab cannot keep the old place alive.
 - **Enemies walk the streets** (`shared/room/walkField.ts`). The room's one rule for ground is `world.walkable`;
   an enemy may stand where that holds and no lot is within its radius. From it the room builds a `WalkGrid` per
   world and walker size (cells of about 1.5 m on a cube-sphere), in slices counted in cells so no tick pays for a

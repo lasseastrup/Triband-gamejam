@@ -538,6 +538,46 @@ describe('Room', () => {
     expect(lines.filter((l) => l[0] === 'resync')).toEqual([]);
   });
 
+  it('ignores reports from before a respawn the client has not read yet, for a while only', () => {
+    // A tab stalled across its death and respawn: its socket holds the 'spawn', and it reports where it died for a
+    // while. The room ignores those (no refusal clock, no resync, the player never back at the old place); the first
+    // report from the new place is taken at once. A tab that never catches up is back on the ordinary rule after
+    // STALE_AFTER_PLACING (6 s): refused, then resynced once.
+    const h = new Harness(7, true);
+    h.join('a');
+    h.step(1, () => h.hold('a'));
+    type P = { dir: Vec3; pos: Vec3 };
+    const internals = h.room as unknown as { players: Map<string, P>; spawn(p: P): void };
+    const old = h.dirs.get('a')!;
+    internals.spawn(internals.players.get('a')!);
+    const placed = internals.players.get('a')!.dir;
+    expect(arcMetres(placed, old, h.world.radius)).toBeGreaterThan(30);
+    // 2 s of reports from where it was: ignored.
+    h.step(2, () => h.report('a', old));
+    expect(arcMetres(internals.players.get('a')!.dir, placed, h.world.radius)).toBeLessThan(0.5);
+    expect(h.room.counts().resyncs).toBe(0);
+    expect(h.room.counts().staleReports).toBeGreaterThan(20);
+    // It reads its spawn: the new place is taken at once.
+    h.dirs.set('a', placed);
+    h.step(0.2, () => h.hold('a'));
+    expect(arcMetres(internals.players.get('a')!.dir, placed, h.world.radius)).toBeLessThan(0.5);
+    expect(h.room.counts().resyncs).toBe(0);
+    // A frozen tab: placed again, then it only ever reports from the old place. Those are ignored for 6 s from the first
+    // of them, then taken like any other report (here the travel allowance since the placing covers them): one place
+    // at a time, never two, and the old place is not kept alive.
+    internals.spawn(internals.players.get('a')!);
+    const second = internals.players.get('a')!.dir;
+    const stale0 = h.room.counts().staleReports;
+    h.step(5.5, () => h.report('a', placed));
+    expect(arcMetres(internals.players.get('a')!.dir, second, h.world.radius)).toBeLessThan(0.5);
+    expect(h.room.counts().staleReports).toBeGreaterThan(stale0);
+    h.step(1, () => h.report('a', placed));
+    expect(arcMetres(internals.players.get('a')!.dir, placed, h.world.radius)).toBeLessThan(0.5);
+    const stale1 = h.room.counts().staleReports;
+    h.step(1, () => h.report('a', placed));
+    expect(h.room.counts().staleReports).toBe(stale1);
+  });
+
   it('gives a late joiner everything in its welcome', () => {
     const h = new Harness(11);
     h.join('a');
@@ -642,6 +682,9 @@ describe('Room', () => {
   });
 
   it('survives 16 bots for five minutes, fast, finite and bounded', () => {
+    // Fast is this process's CPU time (process.cpuUsage), not the wall clock: a busy machine stretches the wall time
+    // of the same work (the run that failed at 20.2 s of wall time), not the CPU time it takes.
+    const cpu = (globalThis as unknown as { process: { cpuUsage(prev?: { user: number; system: number }): { user: number; system: number } } }).process;
     const h = new Harness(99);
     const rng = new Rng(1);
     const ids = Array.from({ length: 16 }, (_, i) => `bot${i}`);
@@ -655,6 +698,7 @@ describe('Room', () => {
     let messages = 0;
     let bytes = 0;
     const t0 = performance.now();
+    const cpu0 = cpu.cpuUsage();
     const ticks = Math.round(ROUND.playSeconds / DT) - 40;
     for (let tick = 0; tick < ticks; tick++) {
       for (const id of ids) {
@@ -694,8 +738,10 @@ describe('Room', () => {
       maxOrbs = Math.max(maxOrbs, c.orbs);
     }
     const ms = performance.now() - t0;
+    const used = cpu.cpuUsage(cpu0);
+    const cpuMs = (used.user + used.system) / 1000;
     const scores = ids.map((id) => h.room.privateState(id)!);
-    console.log(`soak: 16 bots, ${(ticks * DT).toFixed(0)} s simulated in ${ms.toFixed(0)} ms; `
+    console.log(`soak: 16 bots, ${(ticks * DT).toFixed(0)} s simulated in ${cpuMs.toFixed(0)} ms of CPU (${ms.toFixed(0)} ms of wall time); `
       + `max ${maxEnemies} enemies, ${maxOrbs} orbs; ${messages} deliveries; last 20 s: ${(bytes / 20 / 16 / 1024).toFixed(1)} KB/s to each player; `
       + `levels ${scores.map((s) => s.level).join(',')}; deaths ${scores.reduce((s, p) => s + p.deaths, 0)}`);
     expect(h.room.phase).toBe('playing');
@@ -704,7 +750,7 @@ describe('Room', () => {
     expect(maxEnemies).toBeGreaterThan(20);
     expect(maxOrbs).toBeLessThanOrEqual(ORBS.maxOnGround);
     expect(scores.reduce((s, p) => s + p.deaths, 0)).toBeGreaterThan(0);
-    expect(ms).toBeLessThan(20000);
+    expect(cpuMs).toBeLessThan(20000);
     for (const s of scores) {
       expect(allFinite(s)).toBe(true);
       expect(s.level).toBeGreaterThan(1);
