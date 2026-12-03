@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite",
     "build": "npm run typecheck && vite build",
+    "build:artifact": "node tools/artifact/build.mjs",
     "preview": "vite preview",
     "server": "tsx server/main.ts",
     "bots": "tsx server/bots.ts",

@@ -56,8 +56,10 @@ src/
   gameplay/                     drawing the shared state: enemies, orbs, shockwaves, fires, blobs, stand-ins (its
                                 README.md); Sfx.ts is the game's sounds, Juice.ts the dust and sparks of every board
   hud/                          combo, XP bar, level-up cards, health, timer, scoreboard
+  artifact/                     only in the artifact build (docs/ARTIFACT.md): hands the loaders the models it carries
 server/                         Node entry: HTTP + WebSocket, the rooms registry, the built client; bots.ts (scripted players)
 tools/                          tools/smoke.mjs and tools/smoke/: open the pages in a real browser and check them
+                                tools/artifact/: builds the game as a Claude artifact (docs/ARTIFACT.md)
 public/                         models, sounds, icons
 art/                            Blender sources and scripts
 docs/

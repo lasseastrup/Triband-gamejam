@@ -24,6 +24,8 @@ npm run smoke      # opens the pages in Chrome (or Edge) and checks they run; --
 
 On its own the page plays solo: the room runs inside the page.
 
+`npm run build:artifact` makes the solo game as a Claude artifact: [docs/ARTIFACT.md](docs/ARTIFACT.md).
+
 ## Play
 
 - **Skate.** WASD or the arrows push and steer, relative to the camera. Hold Space to crouch, let go to ollie. Draw

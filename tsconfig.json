@@ -20,5 +20,5 @@
       "@engine/*": ["./src/engine/*"]
     }
   },
-  "include": ["src", "server", "tools", "dev", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "server", "tools", "dev", "vite.config.ts", "vite.artifact.config.ts", "vitest.config.ts"]
 }

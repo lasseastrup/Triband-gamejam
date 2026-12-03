@@ -1,7 +1,8 @@
 /**
  * Where to play, decided once at start-up from the page's address:
  *
- * 1. `?solo` forces the room into the page (loopback).
+ * 1. `?solo` forces the room into the page (loopback). So does a build made with VITE_SOLO set, for a host that has
+ *    no server to ask and whose address cannot carry a query string (a Claude artifact: `npm run build:artifact`).
  * 2. `?server=<ws url>` names a server (ws://, wss://, or http(s):// which is turned into ws(s)://).
  * 3. Otherwise, if the page's own origin answers `/health` as this game's server, use its `/ws` (this is how
  *    `npm run build && npm run server` and the Vite dev proxy work).
@@ -37,6 +38,9 @@ export interface ChooseOptions {
   timeoutMs?: number;
 }
 
+/** Set at build time (vite.artifact.config.ts): this build always plays in the page. */
+const SOLO_BUILD = !!import.meta.env?.VITE_SOLO;
+
 /** Room codes are short and plain: the server keeps a-z, 0-9, '-' and '_' (lower-cased) and so does this. */
 export function cleanRoomCode(raw: string | null | undefined): string | null {
   const code = (raw ?? '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 24);
@@ -47,7 +51,7 @@ export async function chooseTarget(options: ChooseOptions = {}): Promise<Target>
   const loc = options.location ?? (globalThis as { location?: LocationLike }).location;
   const params = new URLSearchParams(loc?.search ?? '');
   const room = cleanRoomCode(params.get('room'));
-  if (params.has('solo')) return { kind: 'loopback', room, why: '?solo' };
+  if (params.has('solo') || SOLO_BUILD) return { kind: 'loopback', room, why: '?solo' };
   const named = params.get('server');
   if (named) {
     const url = socketUrl(named, room);
