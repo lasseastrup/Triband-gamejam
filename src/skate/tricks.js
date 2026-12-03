@@ -5,7 +5,7 @@
 // banked: points x multiplier. Land a flip before the board has come round and it's a bail: the combo is lost.
 // Featherless prices every trick at 0 and only counts first-timers; the points here are new (TRICKS knobs).
 import { GRIND_NAMES } from './grind.js'; // PLANET: vendored next to the board (upstream: ../../skateshop/src/skate/grind.js)
-import { TRICKS } from './tuning.js'; // PLANET: vendored next to the board (upstream: ../../skateshop/src/skate/tuning.js)
+import { GRIND, TRICKS } from './tuning.js'; // PLANET: vendored next to the board (upstream: ../../skateshop/src/skate/tuning.js)
 
 const fmt = (n) => Math.round(n).toLocaleString('en-US');
 
@@ -18,6 +18,10 @@ export class TrickScorer {
 		this.air = null; // { yaw, lastHeading, trick } while in the air
 		this.listeners = new Set();
 		this.seen = new Map(); // trick name -> times used in this combo (repeats are worth less)
+		// FEATHERLESS 2026-11-09: port gap, ActorSkateTrickScoringModule.StepGrind: "a grind only counts once it has lasted
+		// _minGrindSeconds" (0.15 s, GRIND.minGrindSeconds). A clip of a rail on the way past is not a trick. The grind waits
+		// here until it has lasted that long.
+		this.pendingGrind = null; // { name, seconds }
 	}
 
 	on(fn) {
@@ -70,12 +74,14 @@ export class TrickScorer {
 	bail(why = 'Bail!') {
 		const c = this.combo;
 		this.combo = null;
+		this.pendingGrind = null; // FEATHERLESS 2026-11-09
 		this.air = null;
 		this.emit('bail', { why, lost: c ? Math.round(c.base * Math.max(1, c.mult)) : 0 });
 	}
 
 	reset() {
 		this.combo = null;
+		this.pendingGrind = null; // FEATHERLESS 2026-11-09
 		this.session = 0;
 		this.best = 0;
 		this.air = null;
@@ -107,13 +113,17 @@ export class TrickScorer {
 				break;
 			case 'grindStart':
 				this._endAir(true);
-				this.add(GRIND_NAMES[e.style] ?? e.style, T.grind);
+				// FEATHERLESS 2026-11-09: port gap (StepGrind's minimum): named now, counted once it has lasted (step).
+				this.pendingGrind = { name: GRIND_NAMES[e.style] ?? e.style, seconds: 0 };
 				break;
-			case 'grindEnd':
-				if (e.seconds >= 0.15) this.bonus(T.grindPerSecond * e.seconds);
+			case 'grindEnd': {
+				// FEATHERLESS 2026-11-09: port gap: a grind that ends before GRIND.minGrindSeconds earns nothing, no bonus either.
+				const counted = this._countGrind(e.seconds);
+				if (counted && e.seconds >= GRIND.minGrindSeconds) this.bonus(T.grindPerSecond * e.seconds);
 				if (e.jumped || !B.state.anyProbeGrounded) this._beginAir();
 				else this._landed();
 				break;
+			}
 			case 'land':
 				this._endAir(false);
 				this._landed();
@@ -157,6 +167,20 @@ export class TrickScorer {
 		this.add(a.trick === 'Ollie' && spins ? `${spinName}` : name, base + spins * T.spin180);
 	}
 
+	// FEATHERLESS 2026-11-09: new method (minimum grind length).
+	/**
+	 * FEATHERLESS 2026-11-09: port gap, StepGrind. Adds the waiting grind if it has lasted GRIND.minGrindSeconds (by the
+	 * board's own count when it reports one, else by the scorer's). True when this grind is (or already was) a trick.
+	 */
+	_countGrind(seconds) {
+		const p = this.pendingGrind;
+		if (!p) return true; // already counted in step
+		this.pendingGrind = null;
+		if (Math.max(p.seconds, seconds ?? 0) < GRIND.minGrindSeconds) return false;
+		this.add(p.name, TRICKS.grind);
+		return true;
+	}
+
 	_landed() {
 		if (this.combo) this.combo.linkLeft = TRICKS.linkWindow;
 	}
@@ -170,6 +194,11 @@ export class TrickScorer {
 			d = Math.atan2(Math.sin(d), Math.cos(d));
 			this.air.yaw += d;
 			this.air.lastHeading = h;
+		}
+		// FEATHERLESS 2026-11-09: port gap, StepGrind: the grind is a trick once it has lasted long enough.
+		if (this.pendingGrind && B.state.isGrinding) {
+			this.pendingGrind.seconds += dt;
+			if (this.pendingGrind.seconds >= GRIND.minGrindSeconds) this._countGrind(this.pendingGrind.seconds);
 		}
 		const c = this.combo;
 		if (c && c.linkLeft !== Infinity && !this.air && !B.state.isGrinding) {

@@ -29,12 +29,12 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 | `riding.js` | `skateshop/src/skate/riding.js` | none (not used: see below) |
 | `stickers.js` | `skateshop/src/skate/stickers.js` | none |
 | `tuning.js` | `skateshop/src/skate/tuning.js` | Featherless changes, see below |
-| `tricks.js` | `skatepark/src/tricks.js` | 2 import paths |
+| `tricks.js` | `skatepark/src/tricks.js` | 2 import paths; Featherless changes, see below |
 | `mirror.js` | `skatepark/src/together/mirror.js` | 3 import paths |
 
 ## Local changes
 
-1. `tricks.js`, lines 7 and 8: `GRIND_NAMES` and `TRICKS` are imported from `./grind.js` and `./tuning.js` instead of
+1. `tricks.js`, lines 7 and 8: `GRIND_NAMES` and `GRIND`, `TRICKS` are imported from `./grind.js` and `./tuning.js` instead of
    `../../skateshop/src/skate/...`, because the file now sits next to the board instead of in the skatepark app.
 2. `mirror.js`, lines 13 to 15: `makeState`, `FLIPS` and `TRICKS` are imported from `./board.js`, `./flips.js` and
    `./tuning.js` instead of `../../../skateshop/src/skate/...`, for the same reason.
@@ -76,6 +76,7 @@ merging upstream, keep them unless upstream has made the same change.
 | `rider.js` (`TRANSITIONS`, `ANY`, `enter`, `_params`, `_poseLayers`, `render`, `setBoneWorldQuaternion`) | Animator details the port missed: 0.15 offset into the charge, 0.25 s blends into 5-0 / Nosegrind / 50-50, the fakie blend at rate 8 with its snap, deck roll from the applied steer and the board's own yaw rate (none in a launch), lean keeping the head, the rail frame held through fades and turned for the Tailslide switch. Checked headless only (no NaN, states and pushes run); the visual pass waits for the bear | Skateboard animator controller, `RiderPose`, `DeckRoll`, `RiderLean`, `BoardPose` (present before the port) |
 | `look.js` (`makeBoard`) | The trucks hang on a frame outside the deck's roll node, so the deck rolls over the trucks (measured: 15.8° deck against trucks in a carve, trucks within 3° of the chassis) | Skateboard prefab `TrucksFrame`, `DeckRoll` (present before the port) |
 | `camera.js` (`slerpFlat`, `warp`, `_start`, `_anchorUpdate`, `_transitionState`, `render`) | The heading turns as Unity's `Vector3.Slerp` (the lerp never turned round on an exact reversal: measured 0° in 1.2 s, now 15.5° in the first tick, 9.5 % of what is left each tick after); `warp()` frames a teleported board at once; a fresh start resets the takeoff memory and snaps the speed FOV | `SkateFramingExtension` (`UpdateHeading`, `HandleMountEdge`, `WarpCount` e412c8f71 / 0a9fb5633, 2026-11-30), `VehicleCameraDynamicsExtension` |
+| `tricks.js` (`pendingGrind`, `_countGrind`, `event`, `step`, `bail`, `reset`; imports `GRIND`) | A grind is a trick only once it has lasted `GRIND.minGrindSeconds` (0.15 s): a rail clipped on the way past scores nothing, no length bonus either (measured: 7 ticks nothing, 8 ticks a 50-50) | `ActorSkateTrickScoringModule.StepGrind` (present before the port) |
 
 ## Updating from upstream
 
