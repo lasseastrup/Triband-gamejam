@@ -802,6 +802,65 @@ function vending(): Template {
 const cache = new Map<string, Template>();
 
 /** The template of a kind and variant, built once per page. */
+/** A street lamp's height (metres) and how far its arm reaches over the pavement toward the street (+z). */
+export const STREET_LAMP = { height: 5.2, arm: 1.1 };
+/** A wall lamp's bracket: how high on the front, how far out. */
+export const WALL_LAMP = { height: 4.3, arm: 0.85 };
+
+/**
+ * A street lamp: a slim pole with a painted foot (the district's colour), an arm toward the street and a lantern
+ * whose pool lights the pavement and the kerb. Variant 1 has a second arm the other way (a boulevard's median side is
+ * the street too). Its light reads from orbit at night: the street plan drawn in lamps.
+ */
+function streetLamp(variant: number): Template {
+  const m = new Mesher(31 + variant);
+  const H = STREET_LAMP.height;
+  const A = STREET_LAMP.arm;
+  m.ao = (p) => 0.7 + 0.3 * smooth(0, 2, p[1]);
+  m.colour(MATERIAL.darkSteel);
+  m.cyl([0, -0.2, 0], [0, H, 0], 0.09, 0.06, 6, false, Math.PI / 6);
+  m.colour('A');
+  m.cyl([0, -0.2, 0], [0, 1.0, 0], 0.12, 0.11, 6, false, Math.PI / 6);
+  m.ao = () => 1;
+  const arms = variant === 1 ? [1, -1] : [1];
+  const glows: GlowSpec[] = [];
+  for (const s of arms) {
+    m.colour(MATERIAL.darkSteel);
+    m.box(-0.04, 0.04, H - 0.08, H, s > 0 ? 0 : -A, s > 0 ? A : 0);
+    m.colour(PAINT.ink);
+    m.box(-0.2, 0.2, H - 0.22, H - 0.02, s * A - 0.24, s * A + 0.24);
+    m.colour(MATERIAL.lens);
+    m.emissive = 1;
+    m.box(-0.16, 0.16, H - 0.28, H - 0.22, s * A - 0.2, s * A + 0.2);
+    m.emissive = 0;
+    glows.push({ head: [0, H - 0.3, s * A], size: 0.75, pool: { x: 0, z: s * A * 1.3, radius: 5.2 }, light: { at: [0, H - 1.2, s * A * 1.6], power: 0.45 } });
+  }
+  return { solid: m.part, cloth: null, glows, colliders: [{ type: 'cylinder', centre: [0, H / 2, 0], radius: 0.1, halfHeight: H / 2 }] };
+}
+
+/** A lamp on a bracket from a building's front (its foot on the facade at the pavement's back), shining on the street. */
+function wallLamp(): Template {
+  const m = new Mesher(37);
+  const H = WALL_LAMP.height;
+  const A = WALL_LAMP.arm;
+  m.ao = () => 1;
+  m.colour(MATERIAL.darkSteel);
+  m.box(-0.12, 0.12, H - 0.35, H + 0.15, 0, 0.06);
+  m.box(-0.035, 0.035, H - 0.04, H + 0.04, 0, A);
+  m.colour(PAINT.ink);
+  m.box(-0.17, 0.17, H - 0.2, H + 0.02, A - 0.2, A + 0.2);
+  m.colour(MATERIAL.lens);
+  m.emissive = 1;
+  m.box(-0.14, 0.14, H - 0.26, H - 0.2, A - 0.16, A + 0.16);
+  m.emissive = 0;
+  return {
+    solid: m.part,
+    cloth: null,
+    glows: [{ head: [0, H - 0.26, A], size: 0.7, pool: { x: 0, z: A + 1.4, radius: 4.8 }, light: { at: [0, H - 1.2, A + 1.2], power: 0.4 } }],
+    colliders: [],
+  };
+}
+
 export function template(kind: DressingKind, variant: number): Template {
   const key = `${kind}:${variant}`;
   let t = cache.get(key);
@@ -854,6 +913,12 @@ export function template(kind: DressingKind, variant: number): Template {
       break;
     case 'vending':
       t = vending();
+      break;
+    case 'streetLamp':
+      t = streetLamp(variant);
+      break;
+    case 'wallLamp':
+      t = wallLamp();
       break;
     case 'bunting':
       // Bunting is made per item (Dressing bakes its string between the two poles): no template.

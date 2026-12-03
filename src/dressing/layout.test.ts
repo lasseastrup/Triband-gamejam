@@ -43,14 +43,52 @@ describe('the dressing layout', () => {
       for (const it of layout.items) byKind[it.kind] = (byKind[it.kind] ?? 0) + 1;
       console.log(`seed ${seed}: ${layout.items.length} items in ${layout.ms.toFixed(1)} ms ${JSON.stringify(byKind)}`);
       expect(layoutDressing(world, seed).items).toEqual(layout.items);
-      // Fewer on a poured planet: its concrete takes ground the dressing used to stand on.
-      expect(layout.items.length).toBeGreaterThan(poured ? 80 : 100);
       expect(world.landforms.length > 0).toBe(poured);
+      if (poured) return;
+      // A classic planet: its villages, their shops and flags, the monument, masts round the spots.
+      expect(layout.items.length).toBeGreaterThan(100);
       expect(byKind.monument).toBe(1);
       expect(byKind.shop).toBeGreaterThanOrEqual(1);
       expect(byKind.floodlight).toBeGreaterThan(10);
       expect(byKind.bunting).toBeGreaterThan(3);
     });
+
+    if (poured) {
+      it(`${name}: a city planet: no village, no monument; masts round its bowls and along the wild Loop; nothing on a lot`, () => {
+        // The city replaces the villages and its landmark the monument: nothing laid out assumes either.
+        expect(world.city).not.toBeNull();
+        expect(world.villages.length).toBe(0);
+        expect(layout.monument).toBeNull();
+        expect(layout.items.filter((it) => it.kind === 'monument' || it.at.startsWith('village')).length).toBe(0);
+        // Every bowl gets masts (floodlights and flags) round its rim.
+        for (const lf of world.landforms.filter((l) => l.kind === 'bowl')) {
+          const masts = layout.items.filter((it) => it.at === `bowl ${lf.id}` && (it.kind === 'floodlight' || it.kind === 'flagpole'));
+          expect(masts.length, `bowl ${lf.id}`).toBeGreaterThanOrEqual(2);
+        }
+        // Masts along the Loop only beside its wild knots (from loopTown on), at least one per 80 m of wild Loop.
+        const loop = world.loop!;
+        const wild = loop.s[loop.n - 1] - loop.s[world.loopTown];
+        const masts = layout.items.filter((it) => it.at === 'loop');
+        expect(masts.length).toBeGreaterThanOrEqual(Math.floor(wild / 80));
+        for (const m of masts) {
+          const d = normalize(m.pos);
+          let best = 0;
+          let near = Infinity;
+          for (let i = 0; i < loop.n; i++) {
+            const a = arcMetres(d, loop.pointAt(i, 0), R);
+            if (a < near) {
+              near = a;
+              best = i;
+            }
+          }
+          expect(best, `loop mast ${m.id}`).toBeGreaterThanOrEqual(world.loopTown);
+        }
+        // Nothing on a lot (the poured streets, kerbs and squares are checked with the rest of the poured ground).
+        for (const it of layout.items) {
+          for (const { p, r } of checkPoints(it)) expect(world.lotAt(normalize(p), r), `${it.kind} ${it.id} (${it.at}) on a lot`).toBeNull();
+        }
+      });
+    }
 
     it(`${name}: nothing in a lane, near a rail, on a spawn point or in the sea`, () => {
       for (const it of layout.items) {
@@ -91,7 +129,9 @@ describe('the dressing layout', () => {
     if (poured) {
       it(`${name}: nothing on poured ground, near a landform's rail, or in a spawn point's run; furniture by the plazas and bowls`, () => {
         const field = world.field!;
-        const rails = world.landforms.flatMap((lf) => lf.rails.flatMap((r) => r.points));
+        const rails = world.landforms.filter((lf) => lf !== world.cityGround).flatMap((lf) => lf.rails.flatMap((r) => r.points));
+        const others = world.landforms.filter((lf) => lf !== world.cityGround);
+        const city = world.cityGround;
         const runs = world.spawnHeadings.flatMap((h, i) => {
           const d = normalize(world.spawnPoints[i]);
           const out: Vec3[] = [];
@@ -101,6 +141,16 @@ describe('the dressing layout', () => {
         for (const it of layout.items) {
           for (const { p, r } of checkPoints(it)) {
             const dir = normalize(p);
+            if (city && (it.kind === 'streetLamp' || it.kind === 'wallLamp')) {
+              // A street lamp stands on the city's own ground, on a pavement: no other poured ground, no lot, and a
+              // pole's footprint a metre and more from the kerb on the block's side (a wall lamp hangs, not solid).
+              for (const lf of others) expect(Number.isNaN(lf.surface(dir)), `${it.kind} ${it.id} (${it.at}) on ${lf.kind}`).toBe(true);
+              if (it.kind === 'streetLamp') {
+                expect(city.field(dir), `${it.kind} ${it.id} (${it.at}) kerb`).toBeLessThanOrEqual(-(1 + r) + 1e-3);
+                expect(world.lotAt(dir, r), `${it.kind} ${it.id} (${it.at}) on a lot`).toBeNull();
+              }
+              continue;
+            }
             expect(Number.isNaN(field.surface(dir)), `${it.kind} ${it.id} (${it.at}) on poured ground`).toBe(true);
             for (const q of rails) if (KIND_INFO[it.kind].solid) expect(arcMetres(dir, normalize(q), R) - r).toBeGreaterThanOrEqual(RAIL_CLEAR - 1e-6);
             for (const q of runs) expect(arcMetres(dir, q, R) - r, `${it.kind} ${it.id} (${it.at}) in a spawn run`).toBeGreaterThanOrEqual(SPAWN_RUN_HALF - 0.6);
@@ -149,12 +199,9 @@ describe('the dressing layout', () => {
         expect(poles.some((p) => p.pos === b.pos)).toBe(true);
         expect(poles.some((p) => p.pos === b.to) || onShop(b.to!)).toBe(true);
       }
-      // Every village with room for its flags is strung: at least two strings, round its flags or to its shop. On a
-      // poured planet a village's square is often concrete, which no string crosses: there, the planet as a whole.
-      if (planet.poured) {
-        expect(layout.items.filter((it) => it.kind === 'bunting').length, nameOf(planet)).toBeGreaterThanOrEqual(4);
-        continue;
-      }
+      // Every village with room for its flags is strung: at least two strings, round its flags or to its shop. A city
+      // planet has no villages (its squares come with the city's own dressing).
+      if (planet.poured) continue;
       for (let v = 0; v < world.villages.length; v++) {
         const here = layout.items.filter((it) => it.at === `village ${v}`);
         if (here.filter((it) => it.kind === 'flagpole').length < 2) continue;

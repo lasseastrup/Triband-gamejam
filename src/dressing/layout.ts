@@ -18,6 +18,8 @@ import { Rng, mixSeed } from '../core/rng';
 import { add, arcMetres, cross, dot, length, normalize, scale, sub, tangentToward, turnTangent, type Vec3 } from '../shared/math';
 import { SPOT_SHAPES, SPOT_SKIRT, spotAxes, type Spot, type SpotKind } from '../shared/world/spots';
 import { DISTRICT_PAINT, PAINT, TEAM_PAIRS } from './palette';
+import { cityLamps } from './city';
+import type { CityIndex } from '../shared/world/city/sphere';
 
 export type DressingKind =
   | 'floodlight'
@@ -36,11 +38,14 @@ export type DressingKind =
   | 'arrowSign'
   | 'wallBoard'
   | 'planter'
-  | 'vending';
+  | 'vending'
+  | 'streetLamp'
+  | 'wallLamp';
 
 export const DRESSING_KINDS: readonly DressingKind[] = [
   'floodlight', 'flagpole', 'bunting', 'shop', 'monument', 'bleachers', 'barrier', 'speaker',
   'bench', 'picnicTable', 'cone', 'barrel', 'deckLean', 'arrowSign', 'wallBoard', 'planter', 'vending',
+  'streetLamp', 'wallLamp',
 ];
 
 export interface KindInfo {
@@ -74,6 +79,10 @@ export const KIND_INFO: Readonly<Record<DressingKind, KindInfo>> = {
   wallBoard: { radius: 0.3, solid: false, maxSlope: Math.PI, detail: true, variants: 3 },
   planter: { radius: 1.05, solid: true, maxSlope: 0.25, detail: false, variants: 1 },
   vending: { radius: 0.6, solid: true, maxSlope: 0.25, detail: false, variants: 1 },
+  // A city's street lamps: on a pole at the back of a pavement (variant 1: two arms, for a boulevard), or on a bracket
+  // from a building's front (not solid: it hangs over the pavement at 4 m).
+  streetLamp: { radius: 0.14, solid: true, maxSlope: 0.3, detail: false, variants: 2 },
+  wallLamp: { radius: 0, solid: false, maxSlope: Math.PI, detail: false, variants: 1 },
 };
 
 /** Floodlight and flagpole heights (metres): bunting is strung at BUNTING_HEIGHT on both. */
@@ -131,11 +140,24 @@ export interface DressingWorld {
   /** Where ground is poured (NaN where not). */
   readonly field?: { mayBePoured(dir: Vec3): boolean; surface(dir: Vec3): number } | null;
   /** The Loop's centre line (knots about evenly spaced) and its width, for masts along it. */
-  readonly loop?: { readonly n: number; readonly halfWidth: number; pointAt(i: number, t: number): Vec3 } | null;
+  readonly loop?: { readonly n: number; readonly halfWidth: number; pointAt(i: number, t: number): Vec3; readonly s?: ArrayLike<number> } | null;
+  /**
+   * On a city planet, the Loop's first `loopTown` knots run down the main street (the city's carriageway, nothing
+   * poured beside it): masts go only on the knots from here on, round the wild quarter.
+   */
+  readonly loopTown?: number;
+  /** The lot at a direction, its footprint grown by `margin` metres (a city planet's): nothing stands on one. */
+  lotAt?(dir: Vec3, margin?: number): { use: string } | null;
   /** Per spawn point, the way a skater sets off (a unit tangent), on a poured planet: the run ahead is kept clear. */
   readonly spawnHeadings?: readonly Vec3[];
   /** The districts' paint slots (the landforms' lines and coping), by a landform's `district`. */
   readonly districts?: readonly { readonly colour: number }[];
+  /** The city's plan, when the planet has a city: its landmark is the planet's monument, so none is put up here. */
+  readonly city?: object | null;
+  /** The city's point query (GameWorld has it): made from the plan when not given. */
+  readonly cityIndex?: CityIndex | null;
+  /** The city's poured ground (one of `landforms`): its rails are kerbs, which a street lamp keeps KERB_CLEAR from. */
+  readonly cityGround?: object | null;
 }
 
 /** What the dressing reads of a landform (shared/world/landforms' Landform has it all). */
@@ -345,7 +367,11 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
   for (const o of props) solidProps.add(o.p, o);
   // The landforms' rails, as points no more than half a metre apart.
   const landformRails = new Grid<Vec3>();
+  // The same, without the city's kerbs: what a street lamp (which stands on the pavement, KERB_CLEAR off the kerb)
+  // keeps RAIL_CLEAR from.
+  const otherRails = new Grid<Vec3>();
   for (const lf of world.landforms ?? []) {
+    const city = !!world.cityGround && lf === world.cityGround;
     for (const rail of lf.rails) {
       const n = rail.points.length;
       for (let i = 0; i < (rail.closed ? n : n - 1); i++) {
@@ -356,11 +382,13 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
           const q = add(scale(a, 1 - k / steps), scale(b, k / steps));
           const g = scale(normalize(q), R);
           landformRails.add(g, g);
+          if (!city) otherRails.add(g, g);
         }
       }
       if (!rail.closed && n) {
         const g = scale(normalize(rail.points[n - 1]), R);
         landformRails.add(g, g);
+        if (!city) otherRails.add(g, g);
       }
     }
   }
@@ -413,6 +441,7 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
     // Poured ground (the landforms: the Loop, plazas, bowls, links) is skated over; their rails are kept clear of
     // as the pieces' are.
     if (onPoured(dir, r)) return false;
+    if (world.lotAt?.(dir, r)) return false;
     if (landformRails.some(p, (q) => near(p, q[0], q[1], q[2], r + RAIL_CLEAR))) return false;
     if (spawnRuns.some(p, (q) => near(p, q[0], q[1], q[2], r + SPAWN_RUN_HALF))) return false;
     if (opts.items !== false) {
@@ -549,7 +578,7 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
 
   // ---- The monument: on the highest flat ground, away from the villages ---------------------------------------
   let monument: Vec3 | null = null;
-  {
+  if (!world.city) {
     const info = KIND_INFO.monument;
     let best: { dir: Vec3; ground: number } | null = null;
     const candidates = fibonacciDirs(1000);
@@ -830,10 +859,19 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
   // Along the Loop: a mast about every 40 m, on alternate sides, just off its edge, shining across it.
   const loop = world.loop;
   if (loop && loop.n > 2) {
-    // The knots' spacing, from the first two.
-    const spacing = Math.max(0.1, arcMetres(loop.pointAt(0, 0), loop.pointAt(1, 0), R));
-    const every = Math.max(1, Math.round(40 / spacing));
-    for (let i = 0, side = 1; i < loop.n; i += every, side = -side) {
+    // Knots about 40 m apart along it (by its arc length where it has one: on a city planet the town's knots are
+    // closer than the wild ones), from the first wild knot: in town the main street is the city's carriageway.
+    const from = Math.max(0, Math.min(loop.n, world.loopTown ?? 0));
+    const sAt = (i: number) => (loop.s ? loop.s[i] : i * Math.max(0.1, arcMetres(loop.pointAt(0, 0), loop.pointAt(1, 0), R)));
+    const knots: number[] = [];
+    for (let i = from, last = -Infinity; i < loop.n; i++) {
+      if (sAt(i) - last < 40) continue;
+      knots.push(i);
+      last = sAt(i);
+    }
+    let side = 1;
+    for (const i of knots) {
+      side = -side;
       for (const extra of [2.6, 3.6, 5]) {
         const p = loop.pointAt(i, side * (loop.halfWidth + extra));
         const face = tangentToward(p, loop.pointAt(i, 0)) ?? [0, 1, 0];
@@ -984,6 +1022,43 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
       if (put('arrowSign', p, f, { at: `spawn ${i}`, variant: 0, colours: [PAINT.cyan, PAINT.ink] })) break;
     }
   });
+
+  // ---- The city: its street lamps (city.ts), from the plan ------------------------------------------------------
+  // They stand on the city's own poured ground by design (city.ts keeps them off the lots, the carriageways and a
+  // metre from every kerb); here they keep what every item keeps: off the spawn points and their runs, out of the
+  // spots' lanes, off any other poured ground (the Loop runs down the main street), RAIL_CLEAR from any rail that is
+  // not a kerb, and apart from the items already placed.
+  const edgeOut = { d: 0, r: 0, surface: 0, sink: 0 };
+  const others = (world.landforms ?? []).filter((lf) => !(world.cityGround && lf === world.cityGround));
+  const lampClear = (it: DressingItem): boolean => {
+    const dir = normalize(it.pos);
+    const p = scale(dir, R);
+    const r = it.radius;
+    for (const q of spawnPts) if (near(p, q[0], q[1], q[2], r + SPAWN_CLEAR)) return false;
+    for (let i = 0; i < world.spots.length; i++) {
+      const spot = world.spots[i];
+      const reach = spotReach[i] + r;
+      const dx = dir[0] - spot.dir[0];
+      const dy = dir[1] - spot.dir[1];
+      const dz = dir[2] - spot.dir[2];
+      if ((dx * dx + dy * dy + dz * dz) * R * R > reach * reach) continue;
+      if (inSpotLane(spot, dir, r)) return false;
+    }
+    for (const lf of others) {
+      const c = lf.centre;
+      if (Math.acos(Math.min(1, dir[0] * c[0] + dir[1] * c[1] + dir[2] * c[2])) > lf.reach + (r + 1) / R) continue;
+      if (lf.edge(dir, edgeOut) && edgeOut.d < r + 0.1) return false;
+    }
+    if (r > 0 && otherRails.some(p, (q) => near(p, q[0], q[1], q[2], r + RAIL_CLEAR))) return false;
+    if (spawnRuns.some(p, (q) => near(p, q[0], q[1], q[2], r + SPAWN_RUN_HALF))) return false;
+    if (r > 0 && footed.some(p, (f) => near(p, f.x, f.y, f.z, r + f.r + ITEM_GAP))) return false;
+    return true;
+  };
+  for (const it of cityLamps(world, seed, items.length)) {
+    if (!lampClear(it)) continue;
+    it.id = items.length;
+    items.push(it);
+  }
 
   return { items, monument, ms: performance.now() - t0 };
 }

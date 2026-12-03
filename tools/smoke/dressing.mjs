@@ -104,7 +104,9 @@ async function planet(browser, base, c, seed, quality, shots, cold = false, pour
     else c.pass(`seed ${seed}: ${rules.checked} points clear of lanes, of ${rules.rails} rail points (nearest ${rules.minRail} m) and spawn points (nearest ${rules.minSpawn} m), all on land, no NaN`);
     if (await page.evaluate(() => window.__dressing.sameTwice())) c.pass(`seed ${seed}: the same items twice`);
     else c.fail(`seed ${seed}: the layout differs between two runs`);
-    if (!s.monument) c.fail(`seed ${seed}: no monument`);
+    // A city planet (every poured one) has its central landmark instead of a monument, and no villages.
+    if (poured && s.monument) c.fail(`seed ${seed}: a monument on a city planet`);
+    else if (!poured && !s.monument) c.fail(`seed ${seed}: no monument`);
 
     if (quality === 'low') {
       // Half, or everything that is not detail when that is more (solids are always drawn: physics is the same).

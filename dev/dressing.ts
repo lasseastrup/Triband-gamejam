@@ -439,8 +439,19 @@ async function planetPage(): Promise<void> {
           if (arcMetres(spot.dir, dir, R) < 40 && inSpotLane(spot, p, r)) problems.push(`${it.kind} ${it.id} (${it.at}) is in the lane of spot ${spot.id}`);
         }
         if (!world.isLand(dir) || world.groundRadius(dir) <= world.waterRadius) problems.push(`${it.kind} ${it.id} (${it.at}) is in the sea`);
-        // A poured planet: off its concrete (the item's middle), out of the spawn points' runs.
-        if (world.field && !Number.isNaN(world.field.surface(dir))) problems.push(`${it.kind} ${it.id} (${it.at}) stands on poured ground`);
+        // A poured planet: off its concrete (the item's middle), out of the spawn points' runs. A street lamp stands
+        // on the city's own ground by design: off every other poured ground, off the lots, its pole a metre and more
+        // from the kerb.
+        const lamp = it.kind === 'streetLamp' || it.kind === 'wallLamp';
+        if (lamp && world.cityGround) {
+          const on = world.landforms.find((lf) => lf !== world.cityGround && !Number.isNaN(lf.surface(dir)));
+          if (on) problems.push(`${it.kind} ${it.id} (${it.at}) stands on the ${on.kind}`);
+          if (it.kind === 'streetLamp') {
+            const k = world.cityGround.field(dir);
+            if (k > -(1 + r) + 1e-3) problems.push(`${it.kind} ${it.id} (${it.at}) is ${(-k - r).toFixed(2)} m from a kerb`);
+            if (world.lotAt(dir, r)) problems.push(`${it.kind} ${it.id} (${it.at}) stands on a lot`);
+          }
+        } else if (world.field && !Number.isNaN(world.field.surface(dir))) problems.push(`${it.kind} ${it.id} (${it.at}) stands on poured ground`);
         for (const q of runs) {
           const m = arcMetres(dir, q, R) - r;
           if (m < SPAWN_RUN_HALF - 0.6) {

@@ -63,6 +63,11 @@ export function itemsToDraw(items: readonly DressingItem[], quality: QualityLeve
 /** What baking asks of the world: the ground under the lamps' pools, and the pads they may lie on. */
 export interface BakeGround {
   ground(dir: Vec3): { radius: number };
+  /**
+   * The poured surface (NaN where nothing is poured): where it is poured it is the ground, and it answers several
+   * times faster than `ground`, which matters for the city's hundreds of lamp pools.
+   */
+  readonly field?: { surface(dir: Vec3): number } | null;
   readonly spots: readonly Spot[];
   readonly radius: number;
 }
@@ -177,7 +182,8 @@ function geometryOf(out: Out): THREE.BufferGeometry {
 /** How high a lamp's pool lies at a direction: on the ground, or on a pad's flat top where it stands over one. */
 function poolRadius(ground: BakeGround | null, near: readonly Spot[], dir: Vec3, fallback: number): number {
   if (!ground) return fallback;
-  let r = ground.ground(dir).radius;
+  const poured = ground.field ? ground.field.surface(dir) : NaN;
+  let r = Number.isNaN(poured) ? ground.ground(dir).radius : poured;
   for (const spot of near) {
     const s = SPOT_SHAPES[spot.kind];
     const { x, z } = spotLocal(spot, dir);
