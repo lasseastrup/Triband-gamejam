@@ -4,9 +4,12 @@ import { toonGradient } from '@engine/render/look.js';
 import { GROUND_GROUPS, RAIL_GROUPS } from '../skate/chassis.js';
 import { Rail } from '../skate/rail.js';
 import { SHADOW_LAYER } from '../render/SunShadow';
+import { terrainMaterial } from '../render/materials/terrain';
+import { sampleSurface, type SurfaceHit, type SurfaceMesh } from '../planet/props';
 import { cityPaint } from './cityPaint';
 import type { GameWorld } from '../shared/world';
-import { CityGround, DISTRICT_COLOURS, PAINT, type Landform, type RailSpec } from '../shared/world/landforms';
+import { CityGround, DISTRICT_COLOURS, PAINT, type Landform, type LandformMesh, type RailSpec } from '../shared/world/landforms';
+import type { RibbonMesh } from '../shared/world/landforms/ribbon';
 
 import type { PlanetPark, PlanetRail } from './PlanetPark';
 
@@ -238,8 +241,11 @@ export function buildLandforms(
   body: RAPIER.RigidBody,
   landforms: readonly Landform[],
   park: PlanetPark,
-  /** `paint`: the world whose city gets its street paint (cityPaint.ts), drawn only. */
-  options: { lazyCity?: boolean; paint?: GameWorld } = {},
+  /**
+   * `paint`: the world whose city gets its street paint (cityPaint.ts), drawn only. `ground`: the world whose terrain
+   * the ribbons' feathers are drawn as (`FeatherGround`); without it they are drawn as concrete.
+   */
+  options: { lazyCity?: boolean; paint?: GameWorld; ground?: GameWorld } = {},
 ): BuiltLandforms {
   const group = new THREE.Group();
   group.name = 'Landforms';
@@ -252,6 +258,7 @@ export function buildLandforms(
   const tubeColours: number[] = [];
   const tubeIndices: number[] = [];
   const colour = new THREE.Color();
+  const feathers = options.ground ? new FeatherGround(options.ground) : null;
 
   const disposables: { dispose(): void }[] = [];
   LIVE.add(disposables);
@@ -279,7 +286,9 @@ export function buildLandforms(
     for (const part of m.parts) {
       // Face out of the planet: flip any triangle whose normal points at the centre.
       const idx = outward(m.positions, part.indices);
-      for (let k = 0; k < idx.length; k++) indices.push(idx[k] + base);
+      // A ribbon's feather is drawn as the ground it lies on (FeatherGround), and collided with the rest.
+      const drawn = feathers ? feathers.take(m, idx) : idx;
+      for (let k = 0; k < drawn.length; k++) indices.push(drawn[k] + base);
       const c = physics.createCollider(
         RAPIER.ColliderDesc.trimesh(m.positions, idx).setCollisionGroups(GROUND_GROUPS).setFriction(0.6),
         body,
@@ -321,6 +330,9 @@ export function buildLandforms(
   };
   add(positions, colours, indices, 'LandformSurfaces', false);
   add(tubePositions, tubeColours, tubeIndices, 'LandformRails', true);
+  const featherMesh = feathers?.build('LandformFeathers', disposables) ?? null;
+  if (featherMesh) group.add(featherMesh);
+  const featherTriangles = feathers?.triangles ?? 0;
   let paintTriangles = 0;
   if (options.paint) {
     const p = cityPaint(options.paint);
@@ -348,7 +360,7 @@ export function buildLandforms(
     rails,
     city,
     get triangles() {
-      return (indices.length + tubeIndices.length) / 3 + paintTriangles + (city?.triangles ?? 0);
+      return (indices.length + tubeIndices.length) / 3 + featherTriangles + paintTriangles + (city?.triangles ?? 0);
     },
     dispose: () => {
       city?.close();
@@ -530,6 +542,7 @@ export function buildTitleGround(world: GameWorld): TitleGround {
   // Every other landform's mesh and its rails' tubes, each merged into one geometry (typed arrays sized first).
   const others = world.landforms.filter((lf) => !(lf instanceof CityGround));
   const surfaces = others.map((lf) => lf.mesh());
+  const feathers = new FeatherGround(world);
   const tubes = others.flatMap((lf) => lf.rails.map((spec) => ({ spec, tube: tubeMesh(spec) })));
   const merge = (parts: { positions: Float32Array; indices: readonly Uint32Array[]; colour: (v: number) => THREE.Color }[], name: string) => {
     let V = 0;
@@ -561,9 +574,18 @@ export function buildTitleGround(world: GameWorld): TitleGround {
     mesh(pos, col, ind, name, null);
   };
   merge(
-    surfaces.map((m) => ({ positions: m.positions, indices: m.parts.map((part) => outward(m.positions, part.indices)), colour: (v: number) => paintColour(m.paint[v], m.district[v], colour) })),
+    surfaces.map((m) => ({
+      positions: m.positions,
+      indices: m.parts.map((part) => feathers.take(m, outward(m.positions, part.indices))),
+      colour: (v: number) => paintColour(m.paint[v], m.district[v], colour),
+    })),
     'TitleLandforms',
   );
+  const featherMesh = feathers.build('TitleFeathers', disposables);
+  if (featherMesh) {
+    group.add(featherMesh);
+    triangles += feathers.triangles;
+  }
   merge(
     tubes.map(({ spec, tube }) => ({ positions: tube.positions, indices: [tube.indices], colour: () => paintColour(PAINT.coping, spec.district, colour) })),
     'TitleRails',
@@ -590,4 +612,128 @@ export function buildTitleGround(world: GameWorld): TitleGround {
       LIVE.delete(disposables);
     },
   };
+}
+
+/**
+ * The ribbons' feathers (the 1.2 m strips beside their edges and past their free ends, dropping into the ground) drawn
+ * as the ground they replaced. The graded ground lies 5 mm under a feather (types.ts besideLevel), so the feather is the
+ * ground ridden there; drawn as concrete fading to the dark rim it was a dark band with a saw-tooth outer edge where the
+ * coarse terrain's triangles rise through it. Here its triangles (`RibbonMesh.feather`) leave the landform mesh and are
+ * drawn as one mesh with the terrain's own material, each vertex carrying what the terrain carries under it (the
+ * triangle GameWorld.sample reads: its normal, climate data `aData` and `aAO`), so the shader paints it as the
+ * ground beside. The positions are the feather's own: what is drawn is what is collided. Built once with the
+ * landforms, never per frame.
+ */
+class FeatherGround {
+  private readonly positions: number[] = [];
+  private readonly indices: number[] = [];
+  private readonly hit: SurfaceHit = { radius: 0, height: 0, nx: 0, ny: 0, nz: 0 };
+  /** The terrain mesh with each channel in turn where sampleSurface reads its height (data.x): data.xyzw, then ao. */
+  private readonly channels: SurfaceMesh[];
+
+  constructor(private readonly world: GameWorld) {
+    const m = world.terrain.mesh;
+    const V = m.positions.length / 3;
+    const ao = new Float32Array(V * 4);
+    for (let v = 0; v < V; v++) ao[v * 4] = m.ao[v];
+    // (Same positions: sampleSurface's triangle locator is cached by them, so these share the world's.)
+    this.channels = [m.data, m.data.subarray(1), m.data.subarray(2), m.data.subarray(3), ao].map((data) => ({ positions: m.positions, normals: m.normals, data, indices: m.indices }));
+  }
+
+  get triangles(): number {
+    return this.indices.length / 3;
+  }
+
+  /** Takes a mesh's feather triangles out of `idx` (its one part's, outward) and returns the rest, drawn as concrete. */
+  take(m: LandformMesh, idx: Uint32Array): Uint32Array {
+    const flags = (m as Partial<RibbonMesh>).feather;
+    if (!flags || flags.length * 3 !== idx.length) return idx;
+    const rest: number[] = [];
+    const mine = new Map<number, number>();
+    for (let t = 0; t < flags.length; t++) {
+      if (!flags[t]) {
+        rest.push(idx[t * 3], idx[t * 3 + 1], idx[t * 3 + 2]);
+        continue;
+      }
+      for (let c = 0; c < 3; c++) {
+        const v = idx[t * 3 + c];
+        let w = mine.get(v);
+        if (w === undefined) {
+          w = this.positions.length / 3;
+          mine.set(v, w);
+          this.positions.push(m.positions[v * 3], m.positions[v * 3 + 1], m.positions[v * 3 + 2]);
+        }
+        this.indices.push(w);
+      }
+    }
+    return Uint32Array.from(rest);
+  }
+
+  /**
+   * The mesh, in planet units like the terrain (the shader's detail and climate read planet units) and scaled back to
+   * metres for a group in planet metres. Its geometry joins `disposables`; the material is the view's terrain material
+   * (terrain.ts `terrainMaterial`), never disposed here. Built before the view made it (the dev page builds its world
+   * first), the mesh draws nothing (no colour, no depth) until the first frame after it exists, then takes it.
+   */
+  build(name: string, disposables: { dispose(): void }[]): THREE.Mesh | null {
+    if (!this.indices.length) return null;
+    const R = this.world.radius;
+    const T = this.world.terrain.mesh;
+    const V = this.positions.length / 3;
+    const pos = new Float32Array(V * 3);
+    const nrm = new Float32Array(V * 3);
+    const data = new Float32Array(V * 4);
+    const ao = new Float32Array(V);
+    const h = this.hit;
+    for (let v = 0; v < V; v++) {
+      const x = this.positions[v * 3];
+      const y = this.positions[v * 3 + 1];
+      const z = this.positions[v * 3 + 2];
+      pos[v * 3] = x / R;
+      pos[v * 3 + 1] = y / R;
+      pos[v * 3 + 2] = z / R;
+      for (let c = 0; c < 5; c++) {
+        if (!sampleSurface(this.channels[c], x, y, z, h)) {
+          // The locator misses only on a degenerate direction: the nearest vertex's.
+          const n = this.world.nearestVertex([x, y, z]);
+          h.height = c < 4 ? T.data[n * 4 + c] : T.ao[n];
+          [h.nx, h.ny, h.nz] = this.world.vertexDir(n);
+        }
+        if (c < 4) data[v * 4 + c] = h.height;
+        else ao[v] = h.height;
+      }
+      // The terrain's normal under it, not the feather's own: lit as the ground beside it is.
+      nrm[v * 3] = h.nx;
+      nrm[v * 3 + 1] = h.ny;
+      nrm[v * 3 + 2] = h.nz;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+    g.setAttribute('aData', new THREE.BufferAttribute(data, 4));
+    g.setAttribute('aAO', new THREE.BufferAttribute(ao, 1));
+    g.setIndex(new THREE.BufferAttribute(Uint32Array.from(this.indices), 1));
+    g.computeBoundingSphere();
+    disposables.push(g);
+    const ground = terrainMaterial();
+    let wait: THREE.Material | null = null;
+    if (!ground) {
+      wait = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+      disposables.push(wait);
+    }
+    const mesh = new THREE.Mesh(g, ground ?? wait!);
+    if (!ground) {
+      mesh.onBeforeRender = () => {
+        const m = terrainMaterial();
+        if (!m) return;
+        mesh.material = m;
+        mesh.onBeforeRender = () => {};
+      };
+    }
+    mesh.name = name;
+    mesh.scale.setScalar(R);
+    mesh.receiveShadow = true;
+    mesh.layers.enable(SHADOW_LAYER);
+    return mesh;
+  }
 }

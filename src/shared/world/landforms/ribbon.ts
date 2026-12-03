@@ -80,6 +80,9 @@ const JOIN = 3;
 /** Slack (metres) at the poured ground's outer lines, for points a chord of the mesh puts a hair outside them. */
 const SLACK = 0.01;
 
+/** A ribbon's mesh: per triangle of its one part, 1 on the feather (drawn as the ground beside, not as concrete). */
+export type RibbonMesh = LandformMesh & { feather: Uint8Array };
+
 export class Ribbon implements Landform {
   readonly id: number;
   readonly kind: string;
@@ -663,7 +666,11 @@ export class Ribbon implements Landform {
     return rows;
   }
 
-  mesh(): LandformMesh {
+  /**
+   * The mesh, and per triangle (in the order of its one part) 1 where the triangle is the feather (beside the edges,
+   * past a free end): drawn as the ground it lies on (landformMeshes.ts), collided like the rest.
+   */
+  mesh(): RibbonMesh {
     const cols = this.columns();
     const C = cols.length;
     const rowList = this.rows();
@@ -721,6 +728,7 @@ export class Ribbon implements Landform {
     const hw = this.halfWidth;
     const segs = this.closed ? rows : rows - 1;
     const idx = new Uint32Array(segs * (C - 1) * 6);
+    const feather = new Uint8Array(segs * (C - 1) * 2);
     let k = 0;
     for (let i = 0; i < segs; i++) {
       const a = i * C;
@@ -732,6 +740,7 @@ export class Ribbon implements Landform {
       for (let j = 0; j < C - 1; j++) {
         const plus = cols[j] >= hw - 1e-6;
         const minus = cols[j + 1] <= -hw + 1e-6;
+        if (endStrip || startStrip || plus || minus) feather[k / 3] = feather[k / 3 + 1] = 1;
         if ((endStrip && plus) || (startStrip && minus)) {
           idx[k++] = a + j;
           idx[k++] = a + j + 1;
@@ -751,7 +760,7 @@ export class Ribbon implements Landform {
       }
     }
     const tag: SurfaceTag = { name: `${this.kind} ${this.id}`, transition: null, topRadius: null };
-    return { positions, paint, district, parts: [{ tag, indices: idx }] };
+    return { positions, paint, district, parts: [{ tag, indices: idx }], feather };
   }
 
   private paintAt(i: number, s: number, t: number): Paint {

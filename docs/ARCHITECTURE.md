@@ -184,7 +184,10 @@ and the room build the same one, because a rail has to be in the same place on e
   maths differ in the last bit: no choice in it may rest on a float landing exactly on a boundary (`plan.test.ts`
   nudges every Math call and requires the same plan).
 - **The city on the client** (`world/landformMeshes.ts`, `PlanetWorld`): renderer and colliders are built from the
-  same height functions. The city's ground is built in tiles of about 24 m (`CityTiles`): every tile within 40 m of
+  same height functions. A ribbon's feather is collided with the rest but drawn as the ground it lies on: its
+  triangles leave the concrete mesh and are drawn as one mesh with the terrain's own material, each vertex carrying
+  the terrain's normal and data from the triangle under it (`FeatherGround`; the view's material through
+  `terrainMaterial()`, of which an app has one). The city's ground is built in tiles of about 24 m (`CityTiles`): every tile within 40 m of
   the board at once whenever the frame is set, so a spawn has its streets before the first tick, then one more
   tile a tick, nearest first (`CITY_BUILD`). That is a count and never a clock: what is solid must not depend on
   how busy the machine is. A tile built within 20 m of the board refreshes the physics queries in the same tick

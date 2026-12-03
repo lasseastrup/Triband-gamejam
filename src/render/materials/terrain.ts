@@ -318,6 +318,9 @@ void main() {
 }
 `;
 
+/** The planet's terrain material made last (the view's: the app has one), or null where none was made (Node, tests). */
+let planetGround: THREE.ShaderMaterial | null = null;
+
 export function createTerrainMaterial(
   shared: Record<string, THREE.IUniform>,
   quality: QualityDefines,
@@ -344,11 +347,22 @@ export function createTerrainMaterial(
   const defines: Record<string, string | number | boolean> = { ...quality };
   if (opts.flat) defines.FLAT_SHADED = '';
   if (opts.moon) defines.MOON = '';
-  return new THREE.ShaderMaterial({
+  const material = new THREE.ShaderMaterial({
     name: opts.moon ? 'MoonMaterial' : 'TerrainMaterial',
     uniforms,
     defines,
     vertexShader: VERT,
     fragmentShader: FRAG,
   });
+  if (!opts.moon) planetGround = material;
+  return material;
+}
+
+/**
+ * The material the planet's terrain is drawn with, for ground drawn elsewhere that must look the same (a poured
+ * ribbon's feather: landformMeshes.ts). Its geometry carries the terrain's attributes (position in planet units,
+ * normal, aData, aAO). Shared, never disposed by its borrowers. Null before a view made one.
+ */
+export function terrainMaterial(): THREE.ShaderMaterial | null {
+  return planetGround;
 }
