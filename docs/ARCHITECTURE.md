@@ -166,7 +166,10 @@ and the room build the same one, because a rail has to be in the same place on e
   `world.loopTown` knots are the plan's main line, a lane of the main street with nothing poured, and the rest is a
   poured ribbon round the wild quarter from one city gate to the other. Bowls, links and lanes stand in the wild
   quarter. `groundRadius` answers the top poured surface where there is one (found through a cube-map index,
-  `field.ts`), otherwise the coarse terrain, which is graded under and around the concrete. Tags on the surfaces
+  `field.ts`), otherwise the coarse terrain, which is graded under and around the concrete. A ribbon runs out at a
+  plain edge in a feather, 1.2 m of concrete sloping down to the ground; the terrain is graded 5 mm under that
+  feather (`besideLevel`, `EdgeHit.feather`), so its coarse triangles never stand above it and a board crossing the
+  edge at speed stays on the ground (`landforms/seam.test.ts`). Tags on the surfaces
   give the board its transitions. Props on concrete are cleared, spawn points stand in the right-hand lane of the
   town's streets and on the wild Loop, facing along (`world.spawnHeading`), and `levelDesign()` measures coverage,
   reach, overlaps and wet concrete. `world.walkable(dir)` is the one rule for where something can stand: never on

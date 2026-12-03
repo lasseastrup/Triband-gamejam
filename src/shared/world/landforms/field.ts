@@ -5,7 +5,7 @@
  */
 import type { Vec3 } from '../../math';
 import { smoothstep, clamp } from './plane';
-import { carried, EDGE, type EdgeHit, type Landform } from './types';
+import { besideLevel, EDGE, type EdgeHit, type Landform } from './types';
 
 /**
  * How far past a landform's shaped band (shoulder + shapeWidth) its bank may still cut or fill the ground (metres): a
@@ -154,7 +154,7 @@ export class LandformField {
    */
   private readonly start: Int32Array;
   private readonly items: Int32Array;
-  private readonly hit: EdgeHit = { d: 0, r: 0, surface: 0, sink: 0, slope: 0, dip: 0 };
+  private readonly hit: EdgeHit = { d: 0, r: 0, surface: 0, sink: 0, slope: 0, dip: 0, feather: 0 };
   private readonly caps: Float64Array;
   /**
    * The grading index: per cell, triplets as in `items` for every landform whose shaped ground (shoulder, shape width
@@ -383,7 +383,7 @@ export class LandformField {
     const out = new Float64Array(V);
     const L = this.landforms;
     // Reused hit records (a fresh one per hit was a tenth of the grading, in the collector).
-    const pool: { d: number; r: number; slope: number; dip: number; lf: Landform }[] = [];
+    const pool: { d: number; r: number; slope: number; dip: number; feather: number; lf: Landform }[] = [];
     const hits: typeof pool = [];
     const h = this.hit;
     const G = this.gItems;
@@ -398,15 +398,18 @@ export class LandformField {
       const c = cubeCell(dir[0], dir[1], dir[2]);
       for (let k = this.gStart[c]; k < this.gStart[c + 1]; k++) {
         const i = G[k * 3];
+        // (Only ribbons set the feather: the record is shared, so no other landform's edge reads the last one's.)
+        h.feather = 0;
         if (!L[i].edge(dir, h, G[k * 3 + 1], G[k * 3 + 2])) continue;
         if (h.d > EDGE.shoulder + L[i].shapeWidth + GRADE_REACH) continue;
         if (h.d < 0) inside = Math.max(inside, h.surface - h.sink);
         else {
-          const x = pool[hits.length] ?? (pool[hits.length] = { d: 0, r: 0, slope: 0, dip: 0, lf: L[i] });
+          const x = pool[hits.length] ?? (pool[hits.length] = { d: 0, r: 0, slope: 0, dip: 0, feather: 0, lf: L[i] });
           x.d = h.d;
           x.r = h.r;
           x.slope = h.slope ?? 0;
           x.dip = h.dip ?? 0;
+          x.feather = h.feather ?? 0;
           x.lf = L[i];
           hits.push(x);
         }
@@ -417,15 +420,18 @@ export class LandformField {
         // Farthest first, so the nearest landform has the last word.
         hits.sort((a, b) => b.d - a.d);
         for (const x of hits) {
-          const level = x.r - EDGE.grassDrop - x.dip + carried(x.slope, x.d);
-          const dd = Math.max(0, x.d - EDGE.shoulder);
+          const level = besideLevel(x.r, x.slope, x.d, x.dip, x.feather);
+          // Past a feather the ground stays level for half a shoulder past its foot before a bank starts: a bank from
+          // 1.3 m fell away right at the foot, a convex crease of up to 0.22 per m on 29 stretches of seeds 1-40 (a whole
+          // shoulder took seed 1's shaped share to 0.951, past the 0.95 landforms.test.ts allows).
+          const dd = Math.max(0, x.d - Math.max(EDGE.shoulder, x.feather + EDGE.shoulder / 2));
           const pulled = level + (T - level) * smoothstep(0, x.lf.shapeWidth, dd);
           const lim = x.lf.bank * (dd < BANK_EASE ? (dd * dd) / (2 * BANK_EASE) : dd - BANK_EASE / 2);
           T = clamp(pulled, level - lim, level + lim);
         }
-        // Within any edge's shoulder the ground stays under it, whichever edge had the last word: where two meet (a
-        // junction) the nearer one's level stood 2 cm over the other's concrete.
-        for (const x of hits) if (x.d < EDGE.shoulder) T = Math.min(T, x.r - EDGE.grassDrop - x.dip + carried(x.slope, x.d));
+        // Within any edge's feather and shoulder the ground stays under it, whichever edge had the last word: where two
+        // meet (a junction) the nearer one's level stood 2 cm over the other's concrete.
+        for (const x of hits) if (x.d < x.feather + EDGE.shoulder) T = Math.min(T, besideLevel(x.r, x.slope, x.d, x.dip, x.feather));
       }
       out[v] = T;
       shaped[v] = inside > -Infinity || Math.abs(T - N) > 0.05 ? 1 : 0;

@@ -16,9 +16,11 @@ import type { Spot } from '../spots';
 
 /**
  * The poured edge: the concrete ends in a feather that slopes into the ground over `width` metres and `drop` metres,
- * so its rim never stands proud of the grass. The graded ground beside it lies `grassDrop` under the edge and stays
- * level for `shoulder` metres (one coarse triangle) before any bank starts, so the coarse mesh can follow it. The board
- * crosses the edge over a 5 mm seam and a 7° feather (src/skate/GEOMETRY.md 8: seams within 20 mm, creases under 10°).
+ * so its rim never stands proud of the grass. The graded ground beside it lies `grassDrop` under the edge (under the
+ * feather and then its foot where the edge has one: `besideLevel`) and stays level for `shoulder` metres (one coarse
+ * triangle; past a feather, at least half that past its foot) before any bank starts, so the coarse mesh can follow it.
+ * The board crosses the edge over a 5 mm seam and a 7° feather (src/skate/GEOMETRY.md 8: seams within 20 mm, creases
+ * under 10°).
  */
 export const EDGE = {
   featherWidth: 1.2,
@@ -42,6 +44,20 @@ export const EDGE = {
  * triangle would be the crease the feather no longer makes; over 4 m each 2.5 m coarse triangle turns under 10°.
  */
 export const SLOPE_EASE = 4;
+
+/**
+ * The graded ground's radius beside an edge (`EdgeHit` outside: the edge's level `r`, `slope`, `d` metres out, `dip`
+ * and `feather`): `grassDrop` under the edge's level carried on, and where the edge has a feather, under the feather
+ * and from its foot on under the foot. Ground at the edge's own level stood over the feather: the coarse chord from
+ * it down to a vertex sunk under the concrete was a ridge just outside the edge, a convex bend of up to 0.5 per metre
+ * that threw a board crossing at 8 m/s (the Loop on seed 22, s 357.5: 5 ticks in the air). Under the feather every
+ * such chord runs under it (the concrete and its feather fold down, and `featherDrop` is more than `sink`), so the
+ * feather is the ground in its whole width and the graded ground meets its foot in a concave fold.
+ */
+export function besideLevel(r: number, slope: number, d: number, dip: number, feather: number): number {
+  const fall = feather > 0 ? EDGE.featherDrop * Math.min(1, Math.max(0, d) / feather) : 0;
+  return r - EDGE.grassDrop + carried(slope, d) - Math.max(dip, fall);
+}
 
 /** How high the ground beside an edge stands over the edge's level at `x` metres out, carrying on its `slope`. */
 export function carried(slope: number, x: number): number {
@@ -130,6 +146,12 @@ export interface EdgeHit {
    * ground. Every landform's edge() sets it; missing reads as 0.
    */
   dip?: number;
+  /**
+   * Outside: the width of the feather the poured surface goes on in beyond this edge (`EDGE.featherWidth`), or 0 where
+   * none is poured (a ribbon's joined start). The ground beside lies under that feather and then under its foot
+   * (`besideLevel`). Ribbons set it; missing reads as 0 (the ground lies under the edge's own level).
+   */
+  feather?: number;
 }
 
 export interface Landform {

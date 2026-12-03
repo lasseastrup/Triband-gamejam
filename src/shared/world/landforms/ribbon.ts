@@ -472,7 +472,12 @@ export class Ribbon implements Landform {
       }
       out.sink = (inside < EDGE.sinkBand ? EDGE.sink : EDGE.sinkDeep) + Math.max(this.featureDip(p), this.curveDip(p));
       out.dip = 0;
-    } else out.dip = Math.min(EDGE.featherDrop - EDGE.grassDrop - 0.01, Math.max(this.featureDip(p), this.curveDip(p)));
+    } else {
+      out.dip = Math.min(EDGE.featherDrop - EDGE.grassDrop - 0.01, Math.max(this.featureDip(p), this.curveDip(p)));
+      // The ground beside lies under the feather (types.ts besideLevel); before a joined start there is none (the
+      // concrete it joins goes on, with its own).
+      out.feather = this.joinStart && p.overrun > 0 && this.pastStart(p) ? 0 : EDGE.featherWidth;
+    }
     return true;
   }
 
