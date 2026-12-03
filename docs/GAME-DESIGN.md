@@ -161,6 +161,14 @@ What a planet gets, in the order it is being built:
   and curbs to grind for tens of metres; links from it to every district.
 - **Plazas** by the villages: flat squares with the rails, ledges, boxes and ramps set out in lines that work.
 - **Bowls** sunk in the ground: round, kidney, capsule, with coping to grind all the way round.
+- **A city** on the main continent (Lasse, 2026-12-03: "more roads and buildings", laid out after the city in his
+  swinging game "but with more open plazas instead of some of the tall buildings"). It is planned like a town that
+  grew from its middle: a ring boulevard round a central plaza where the landmark stands, radial avenues out to an
+  edge road that follows the city's outline and its quays, and between the radials neighbourhoods that each have a
+  street grid of their own (an old town of narrow lanes on the shore, a harbour of sheds, homes inland). Where that
+  city has towers this one has room to skate: the middle is a plaza, every neighbourhood has a square, the park is
+  the skate park, and the buildings stay low. Kerbs grind round corners, and the Loop comes in by one gate and
+  leaves by another. The plan is data in the shared world, so every player and the room stand in the same streets.
 - **Two or three specials**, different from planet to planet: a snake run down a hillside, a big half pipe the Loop
   runs through, a volcano with a bowl for a crater, a quarter-pipe sea wall, a mega ramp off the highest hill, a
   pump track.
