@@ -9,6 +9,16 @@ import { FAMILY_NAMES } from '../catalog';
 import { animate, cancelAnimations, ClassSlot, EASE_BACK, EASE_OUT, el, show, StyleSlot, TextSlot } from '../dom';
 import { OfferModel, type Pick } from '../offerModel';
 
+/** The device the player last used: what the card caps and the hint say. */
+export type Device = 'keyboard' | 'gamepad' | 'touch';
+
+/**
+ * While riding, the game sends only menu1..3 (the steering keys and the ollie stay skating), so the caps name exactly
+ * those: 1 2 3, or the pad's left, top and right face buttons. Touch taps the card and needs no cap.
+ */
+const CAPS: Record<Device, readonly string[]> = { keyboard: ['1', '2', '3'], gamepad: ['X', 'Y', 'B'], touch: ['', '', ''] };
+const HINTS: Record<Device, string> = { keyboard: 'Press 1, 2 or 3', gamepad: 'Press X, Y or B', touch: 'Tap a card' };
+
 interface CardNodes {
   root: HTMLButtonElement;
   cls: ClassSlot;
@@ -32,6 +42,8 @@ export class Cards {
   private leaveAt = Infinity;
   private now = 0;
   private reported = false;
+  private device: Device = 'keyboard';
+  private readonly hint: TextSlot;
 
   constructor(parent: HTMLElement) {
     this.root = el('div', 'sp-cards', parent);
@@ -53,10 +65,23 @@ export class Cards {
       this.cards.push({ root: b, cls: new ClassSlot(b) });
     }
     const hint = el('div', 'sp-cards-hint', this.root);
-    el('span', 'sp-hint-keys', hint, '1 2 3 · or ← → and Space · or tap');
-    el('span', 'sp-hint-touch', hint, 'Tap a card');
+    this.hint = new TextSlot(el('span', 'sp-hint-text', hint, HINTS.keyboard));
     this.cls = new ClassSlot(this.root);
+    this.cls.set('sp-dev-keyboard', true);
     show(this.root, false);
+  }
+
+  /** The caps and the hint follow the device; cards already shown are relabelled in place. */
+  setDevice(device: Device): void {
+    if (device === this.device) return;
+    this.cls.set(`sp-dev-${this.device}`, false);
+    this.device = device;
+    this.cls.set(`sp-dev-${device}`, true);
+    this.hint.set(HINTS[device]);
+    this.cards.forEach((c, i) => {
+      const cap = c.root.querySelector('.sp-card-key');
+      if (cap) cap.textContent = CAPS[device][i];
+    });
   }
 
   get open(): boolean {
@@ -113,13 +138,15 @@ export class Cards {
       this.timerFill.transform(`scaleX(${Math.round(this.model.fraction(now) * 500) / 500})`);
       this.timerText.set(`${Math.ceil(this.model.left(now))}`);
       this.cls.set('sp-hurry', this.model.left(now) < 2);
-      this.cards.forEach((c, i) => c.cls.set('sp-sel', i === this.model.selected));
     }
     if (now >= this.leaveAt || (this.model.state === 'closed' && !this.root.hidden)) this.hide();
   }
 
-  snapshot(): { open: boolean; state: string; cards: string[]; selected: number; taken: number | null; left: number } {
+  snapshot(): { open: boolean; state: string; cards: string[]; selected: number; taken: number | null; left: number; device: Device; caps: string[]; hint: string } {
     return {
+      device: this.device,
+      caps: this.cards.map((c) => c.root.querySelector('.sp-card-key')?.textContent ?? ''),
+      hint: HINTS[this.device],
       open: !this.root.hidden,
       state: this.model.state,
       cards: this.model.cards.map((c) => c.id),
@@ -141,7 +168,6 @@ export class Cards {
     this.cls.set('sp-taken', true);
     this.cards.forEach((c, i) => {
       cancelAnimations(c.root);
-      c.cls.set('sp-sel', false);
       c.cls.set('sp-picked', i === p.index);
       c.cls.set('sp-out', i !== p.index);
       if (i === p.index) {
@@ -174,7 +200,7 @@ export class Cards {
     b.replaceChildren();
     const top = el('div', 'sp-card-top', b);
     el('span', 'sp-card-fam', top, def ? FAMILY_NAMES[def.family] : 'Card');
-    el('span', 'sp-card-key', top, String(i + 1));
+    el('span', `sp-card-key sp-cap-${i}`, top, CAPS[this.device][i]);
     el('div', 'sp-card-name', b, def?.name ?? id);
     el('div', 'sp-card-line', b, def ? def.describe(level) : '');
     const foot = el('div', 'sp-card-foot', b);

@@ -6,7 +6,7 @@
  *   dev/hud.html?autoplay=1       the demo round: a believable minute (add &speed=4 to run it faster)
  *   dev/hud.html?touch=1          the touch layout (and the touch controls) with a mouse
  *
- * Keys in free play: T trick · G grind · B bank · X bail · O orb · H hit · L level-up · K death · Esc pause.
+ * Keys in free play: T trick · G grind · B bank · X bail · O orb · H hit · L level-up · K death · V device (card caps) · Esc pause.
  * `window.__hud` drives it from tests: scene(name), scenes, state(), autoplay(speed), done().
  */
 import './hud.css';
@@ -103,6 +103,7 @@ class Demo {
   name = 'Rider';
   /** Cards the player picked (the smoke check looks for one; the celebration is too short to sample). */
   picks = 0;
+  device: 'keyboard' | 'gamepad' | 'touch' = 'keyboard';
 
   reset(phase: RoundInfo['phase'] = 'playing', left = 163): void {
     this.clock = 1000;
@@ -133,6 +134,7 @@ class Demo {
     this.autoplay = null;
     this.tagsOn = true;
     this.hud.hideTitle();
+    this.hud.setDevice(null);
     this.hud.setPaused(false);
     this.hud.setLink('ok');
     this.hud.setYou(YOU);
@@ -386,6 +388,14 @@ class Demo {
       case 'KeyK':
         this.die('b1');
         break;
+      case 'KeyV': {
+        // What the card caps and hints name: keyboard, gamepad, touch.
+        const order = ['keyboard', 'gamepad', 'touch'] as const;
+        this.device = order[(order.indexOf(this.device) + 1) % order.length];
+        this.hud.setDevice(this.device);
+        this.hud.feed(`Device: ${this.device}`);
+        break;
+      }
     }
   }
 }
@@ -507,8 +517,8 @@ function demoRound(): Step[] {
     [P + 18, (d) => d.hit(25)],
     [P + 19, (d) => d.orb(300)],
     [P + 19.3, (d) => d.gain(Math.max(0, d.me.xpNext - d.me.xp + 30))],
-    [P + 21.3, (d) => d.hud.menu('menuRight')],
-    [P + 22.2, (d) => d.hud.menu('confirm')],
+    // While riding the game passes only menu1..3 (the steering keys and the ollie stay skating).
+    [P + 22.2, (d) => d.hud.menu('menu2')],
     ...comboSteps(P + 24, [T('Ollie'), T('heelflip', 180), ['Smith', 1.4], T('kickflip', 360), T('VertAir', 540, 2), ['50-50', 1], T('shoveit'), T('kickflip')], 0.7),
     [P + 33, (d) => d.hit(30, 'b0')],
     [P + 33.6, (d) => d.hit(30, 'b0')],
@@ -653,12 +663,16 @@ const SCENES: Record<string, (d: Demo) => number> = {
     d.reset();
     d.upgrades = { ...d.upgrades, 's-radius': 2 };
     d.hud.offer({ t: 'offer', n: 1, cards: [['s-radius', 3], ['t-varials', 1], ['b-fire', 1]], until: d.clock + 4.2 });
-    d.hud.menu('menuRight');
     d.offerOpen = true;
     d.offerN = 1;
     d.me = { ...d.me, shield: 4.2 };
     d.hud.setMe(d.me);
     return 700;
+  },
+  'levelup-pad': (d) => {
+    const settle = SCENES.levelup(d);
+    d.hud.setDevice('gamepad');
+    return settle;
   },
   'levelup-picked': (d) => {
     d.reset();

@@ -15,7 +15,7 @@ import { animate, ClassSlot, EASE_OUT, el, setReducedMotion, show } from './dom'
 import { formatPoints, shortName } from './format';
 import './hud.css';
 import { Board } from './widgets/Board';
-import { Cards } from './widgets/Cards';
+import { Cards, type Device } from './widgets/Cards';
 import { ComboWidget } from './widgets/ComboWidget';
 import { Health } from './widgets/Health';
 import { Labels, type DamageKind, type TagOptions } from './widgets/Labels';
@@ -28,6 +28,7 @@ export type { ComboInput } from './comboModel';
 export type { ConnectionKind, PlayRequest } from './widgets/Menus';
 export type { DamageKind, TagOptions } from './widgets/Labels';
 export type { FeedKind, FeedPart, LinkState, NoticeKind } from './widgets/Messages';
+export type { Device } from './widgets/Cards';
 
 /** What the interface asks of the game. Every callback is optional; set them at creation or later. */
 export interface HudCallbacks {
@@ -94,6 +95,8 @@ export class Hud {
   private touchForced: boolean | undefined;
   private touchCheck = 0;
   private touch: boolean | null = null;
+  /** The device named by the game; null follows the touch layout (touch, else keyboard). */
+  private device: Device | null = null;
   private disposed = false;
   private readonly rootCls: ClassSlot;
 
@@ -169,6 +172,15 @@ export class Hud {
   }
 
   // --- The frame -----------------------------------------------------------------------------------------------------
+
+  /**
+   * The device the player last used, so the card caps and hints name what works while riding: 1 2 3 on a keyboard,
+   * X Y B on a gamepad, a tap on touch. null goes back to following the touch layout.
+   */
+  setDevice(kind: Device | null): void {
+    this.device = kind;
+    this.cards.setDevice(kind ?? (this.touch ? 'touch' : 'keyboard'));
+  }
 
   /**
    * Once per rendered frame, after the frame's `tag` / `damageNumber` / `pointer` calls: `now` is the room's time in
@@ -568,6 +580,7 @@ export class Hud {
     if (touch === this.touch) return;
     this.touch = touch;
     this.setLayoutClass('sp-touch', touch);
+    if (!this.device) this.cards.setDevice(touch ? 'touch' : 'keyboard');
     const w = this.width;
     const h = this.height;
     const font = Math.max(22, Math.min(60, Math.min(w * 0.034, h * 0.062)));

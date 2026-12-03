@@ -62,7 +62,7 @@ const CONTROLS: ReadonlyArray<[string, string, string, string]> = [
   ['Flip', 'Draw on the stick, release', 'Same', 'Same'],
   ['Spin', '← / → in the air', 'Same', 'Same'],
   ['Grind', 'Land on a rail', 'Same', 'Same'],
-  ['Pick a card', '1 2 3, or ← → Space', 'D-pad, A', 'Tap it'],
+  ['Pick a card', '1 / 2 / 3', 'X / Y / B', 'Tap it'],
   ['Pause', 'Esc', 'Start', 'II'],
 ];
 

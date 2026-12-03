@@ -30,7 +30,8 @@ const EXPECT = {
   bank: (s) => (s.combo.phase === 'banked' && s.combo.grade === 'GNARLY!' && s.combo.total === '+6,240') || `bank ${JSON.stringify(s.combo)}`,
   'bank-huge': (s) => (s.combo.grade === 'PLANET SHREDDER!' && s.combo.best) || `bank-huge ${JSON.stringify(s.combo)}`,
   bail: (s) => s.combo.phase === 'bailed' || `bail ${s.combo.phase}`,
-  levelup: (s) => (s.cards.open && s.cards.state === 'open' && s.cards.selected === 1 && s.cards.cards.length === 3) || `cards ${JSON.stringify(s.cards)}`,
+  levelup: (s) => (s.cards.open && s.cards.state === 'open' && s.cards.cards.length === 3 && s.cards.device !== 'gamepad' && s.cards.hint !== 'Press X, Y or B') || `cards ${JSON.stringify(s.cards)}`,
+  'levelup-pad': (s) => (s.cards.open && s.cards.device === 'gamepad' && s.cards.caps.join('') === 'XYB' && s.cards.hint === 'Press X, Y or B') || `pad cards ${JSON.stringify(s.cards)}`,
   'levelup-picked': (s) => (s.cards.taken === 1) || `picked ${JSON.stringify(s.cards)}`,
   'levelup-dead': (s) => (s.cards.open && s.death.shown) || `offer while dead ${JSON.stringify(s.cards)} ${s.death.shown}`,
   hit: (s) => s.health.hp === 28 || `hp ${s.health.hp}`,
@@ -124,6 +125,36 @@ function inspect({ groups, read, settled = false }) {
   if (document.querySelector('.sp-hud.sp-touch')) {
     const thumb = w > h ? { x0: 0, y0: h * 0.55, x1: w * 0.22, y1: h } : { x0: 0, y0: h * 0.7, x1: w * 0.45, y1: h };
     for (const g of read) for (const b of boxes[g]) if (hit(b.r, thumb)) problems.push(`under the thumb: ${b.sel} (${g})`);
+  }
+  // The AUTO stamp (the card taken when time runs out) is seen whole: inside the screen and on top at every corner.
+  for (const stamp of document.querySelectorAll('.sp-card-auto')) {
+    if (!visible(stamp) || stamp.closest('.sp-taken')) continue;
+    const r = stamp.getBoundingClientRect();
+    // Hit testing skips pointer-events: none; the stamp takes part for the moment of the test.
+    const was = stamp.style.pointerEvents;
+    stamp.style.pointerEvents = 'auto';
+    // The stamp is tilted, so its bounding box's corners are outside it: test points well inside its own box.
+    const cx = (r.left + r.right) / 2;
+    const cy = (r.top + r.bottom) / 2;
+    const dx = stamp.offsetWidth * 0.36;
+    const dy = stamp.offsetHeight * 0.26;
+    const pts = [[cx - dx, cy - dy], [cx + dx, cy - dy], [cx - dx, cy + dy], [cx + dx, cy + dy], [cx, cy]];
+    // Card outlines are box-shadow rings, which hit testing does not see: a card that paints above the stamp's own card
+    // also covers the ring around it (8 px).
+    const own = stamp.closest('.sp-card');
+    const z = (el) => Number(getComputedStyle(el).zIndex) || 0;
+    const cards = [...document.querySelectorAll('.sp-card')];
+    const above = cards.filter((c) => c !== own && visible(c) && (z(c) > z(own) || (z(c) === z(own) && cards.indexOf(c) > cards.indexOf(own))));
+    const hidden = pts.filter(([x, y]) => {
+      const top = document.elementFromPoint(x, y);
+      const ringed = above.some((c) => {
+        const b = c.getBoundingClientRect();
+        return x > b.left - 8 && x < b.right + 8 && y > b.top - 8 && y < b.bottom + 8;
+      });
+      return ringed || x < 0 || y < 0 || x > w || y > h || !top || !(top === stamp || stamp.contains(top));
+    });
+    stamp.style.pointerEvents = was;
+    if (hidden.length) problems.push(`the AUTO stamp is covered or cut at ${hidden.length} of 5 points`);
   }
   const injected = document.querySelector('.sp-hud img, .sp-menus img, .sp-hud script');
   if (injected) problems.push('an element was injected from a name');

@@ -19,7 +19,8 @@
  *   took (by you): hud.orbTaken(m.value)
  *
  *   // Every rendered frame:
- *   if (hud.wantsMenu()) for (const a of input.takeMenu()) hud.menu(a);
+ *   if (hud.wantsMenu()) for (const a of input.takeMenu()) hud.menu(a);   // riding with cards open: menu1..3 only
+ *   if (lastDevice !== shownDevice) hud.setDevice(shownDevice = lastDevice);   // 'keyboard' | 'gamepad' | 'touch'
  *   input.enabled = !hud.wantsKeyboard();
  *   hud.setCombo(scorer.tricks.length ? { tricks, score: scoreCombo(tricks, stats.multGrowth), linkLeft, linkFull } : null);
  *   for (const p of others) hud.tag(p.id, p.name, p.hpShare, p.screenX, p.screenY, { level: p.level });
@@ -33,6 +34,7 @@ export type {
   ComboInput,
   ConnectionKind,
   DamageKind,
+  Device,
   FeedKind,
   FeedPart,
   HudCallbacks,

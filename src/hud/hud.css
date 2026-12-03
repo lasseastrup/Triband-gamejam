@@ -944,9 +944,30 @@
   transform: rotate(-8deg);
   box-shadow: 0 0 0 2px var(--sp-ink);
 }
-.sp-card.sp-sel {
+/* No keyboard "selected" state: while riding only 1 2 3 / X Y B / a tap pick, so only the pointer highlights a card. */
+.sp-cards:not(.sp-taken) .sp-card:hover,
+.sp-cards:not(.sp-taken) .sp-card:focus-visible {
   translate: 0 -6px;
   box-shadow: 0 0 0 3px var(--sp-ink), 0 0 0 7px var(--sp-yellow), 4px 9px 0 7px var(--sp-ink);
+}
+/* The gamepad's face buttons, in their usual colours: X blue, Y yellow, B red. */
+.sp-dev-gamepad .sp-card-key {
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--sp-ink);
+}
+.sp-dev-gamepad .sp-cap-0 {
+  background: #2f7bff;
+}
+.sp-dev-gamepad .sp-cap-1 {
+  background: var(--sp-yellow);
+  color: var(--sp-ink);
+}
+.sp-dev-gamepad .sp-cap-2 {
+  background: var(--sp-red);
+}
+/* The first card (taken when time runs out) sits above its neighbours, so its AUTO stamp is never under the next card. */
+.sp-card:first-child {
+  z-index: 2;
 }
 .sp-card.sp-picked {
   box-shadow: 0 0 0 3px var(--sp-ink), 0 0 0 7px var(--sp-white), 0 0 30px 10px var(--sp-fam);
@@ -966,14 +987,7 @@
   border-radius: 999px;
   background: var(--sp-panel);
 }
-.sp-hint-touch,
-.sp-touch .sp-hint-keys {
-  display: none !important;
-}
-.sp-touch .sp-hint-touch {
-  display: inline-block !important;
-}
-.sp-touch .sp-card-key {
+.sp-dev-touch .sp-card-key {
   display: none;
 }
 
@@ -2147,4 +2161,8 @@
     left: 0;
     right: 0;
   }
+}
+/* Stacked full-width cards: the stamp stays inside the screen's edge. */
+.sp-portrait .sp-card-auto {
+  right: 10px;
 }
