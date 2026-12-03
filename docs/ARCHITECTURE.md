@@ -134,11 +134,21 @@ Kept as upstream wrote it. The game talks to it through a few objects:
 - `SkatePark` (`park.js`): tells the board what a collider is (`surfaceOf`, `railOf`). On the planet its colliders
   hang on the planet body and its rails answer in the current frame.
 - `Rider` (`rider.js`): Featherless's Skateboard animator layer as a state machine over the skate clips. It needs an
-  avatar with `mixer` and bones named `Root`, `Skateboard`, `Spine_02`, `Spine_03`, `Head`.
+  avatar with `mixer` and bones named `Root`, `Skateboard`, `Spine_02`, `Spine_03`, `Head`. **It is not only
+  drawing**: the push clip's foot-down frame is what makes the board push, so a board never runs without a `Rider`.
+  Where no character is drawn, `src/rider/headlessAvatar.ts` stands in with clips that carry only the takes' lengths.
 - `SkateCamera`, `SkateAudio`, `TrickScorer` (`tricks.js`), `packBoard` / `GhostBoard` (`mirror.js`).
+
+`src/rider/SkaterRig.ts` wires these into one skater's kit, in the kit's own flat space. Its owner runs the fixed
+tick (0.02 s, as upstream) so it can step the physics world between the board's two halves: `rig.step(dt)`,
+`world.step()`, `rig.afterWorldStep()`; then `rig.render(alpha, frameDt)` every frame. The rig never touches the
+real camera: it hands out `cameraPose`, which the planet carries through the frame.
 
 Nobody gets off the board in this game: the walking player, the Ride pin and the leave button are not brought over.
 The skater is mounted at spawn and stays mounted.
+
+Files in `public/` are reached through the engine's `assetUrl` (`src/engine/render/look.js`), never through a
+hand-built path: the build is served from a sub-folder and has pages at two depths.
 
 ## Multiplayer
 
@@ -167,6 +177,9 @@ files to draw the HUD and predict. No gameplay number is written anywhere else.
 ## Testing and debugging
 
 - `npm run typecheck`, `npm test`, `npm run build` must pass before work is called done.
+- `npm run smoke` (`tools/smoke.mjs`) opens the pages in the system's Chrome with real WebGL, fails on any console
+  error or failed request, and rides the board through `window.__game`. Whoever changes what a page does extends it.
+  `--dist` checks the build served from a sub-folder; screenshots land in `tmp/smoke/`.
 - `src/shared` is tested headless with vitest: frame maths, rules, and the room driven by scripted bot players.
 - The game exposes `window.__game` (development and production):
   - `state()`: a plain JSON snapshot (phase, fps, the local skater's PM position, speed, grounded / grinding /
@@ -174,7 +187,8 @@ files to draw the HUD and predict. No gameplay number is written anywhere else.
   - `input.hold(action, seconds)`, `input.stick(x, y, seconds)`, `input.tap(action)`: scripted input, so a browser
     test can ride, ollie and grind without a human.
 - `dev/yard.html` rides the board on flat ground with the upstream park pieces. If skating feels different on the
-  planet than in the yard, the planet is wrong.
+  planet than in the yard, the planet is wrong. Its `__game` also has `place(x, z, yaw)` and `debug`.
+- The `__game` types and the scripted input live in `src/game/testing.ts`.
 
 ## Conventions
 

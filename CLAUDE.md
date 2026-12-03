@@ -22,7 +22,10 @@ npm run server       # the multiplayer server (WebSocket) for local and LAN play
 npm run typecheck
 npm test
 npm run build
+npm run smoke        # opens the pages in Chrome and rides the board; --dist checks the build, --headed shows it
 ```
+
+`dev/yard.html` is the skateboard on flat ground: the reference for how skating should feel.
 
 ## Rules
 
@@ -34,6 +37,7 @@ npm run build
   someone else.
 - Positions on the wire are planet metres; ground-bound things travel as unit directions. See "Frames".
 - New TypeScript: two spaces, single quotes, semicolons, strict. Comments say why.
-- A new asset gets a line in `docs/ASSETS.md` in the same change.
-- Run `npm run typecheck`, `npm test` and `npm run build` before calling work done, and say plainly what you could
-  not verify.
+- A new asset gets a line in `docs/ASSETS.md` in the same change. Load files in `public/` through `assetUrl`
+  (`src/engine/render/look.js`), never a hand-built path.
+- Run `npm run typecheck`, `npm test`, `npm run build` and `npm run smoke` before calling work done, and say plainly
+  what you could not verify.
