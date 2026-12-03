@@ -880,8 +880,9 @@ async function main(): Promise<void> {
         me.onTrick = (m) => sfx.trick(m);
       }
     },
+    /** The bus: its voices and counts, and its clock beside the wall clock (seconds), which a check can compare. */
     soundState() {
-      return { ...sfx.stats(), muted: sfx.muted };
+      return { ...sfx.stats(), muted: sfx.muted, time: sfx.analyser?.context.currentTime ?? 0, wall: performance.now() / 1000 };
     },
     async listen(ms: number) {
       let peak = 0;

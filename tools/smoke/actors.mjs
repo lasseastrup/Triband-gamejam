@@ -182,12 +182,15 @@ async function run({ browser, base }) {
     if (!audio) c.fail('the audio context never ran (the click should have started it)');
     else {
       await g(page, () => window.__actors.soundSolo(true));
+      // The bus's state now, to say with a failure what was sounding and whether the audio clock kept up with the wall clock.
+      const solo = await g(page, () => window.__actors.soundState());
+      const since = (s) => `${s.voices} voices, ${s.played - solo.played} started since the round's sounds went off, ${(s.time - solo.time).toFixed(2)} s of audio in ${(s.wall - solo.wall).toFixed(2)} s`;
       // What was already sounding rings out first (a death, a respawn or a blob in the air lasts over a second, and a
       // sped-up round starts several a second): then nothing new may start.
       await waitFor(page, () => window.__actors.soundState().voices === 0, null, 6000);
       await pause(page, 400);
       const quiet = await g(page, () => window.__actors.listen(200));
-      if (quiet.peak > 0.02) c.fail(`the bus is not quiet with the round's sounds off (peak ${quiet.peak.toFixed(3)})`);
+      if (quiet.peak > 0.02) c.fail(`the bus is not quiet with the round's sounds off (peak ${quiet.peak.toFixed(3)}; ${since(await g(page, () => window.__actors.soundState()))})`);
       const names = await g(page, () => window.__actors.sounds);
       const levels = [];
       for (const name of names) {
@@ -204,11 +207,13 @@ async function run({ browser, base }) {
       if (many.peak > 0.01 && many.peak < 1) c.pass(`20 sounds at once: peak ${many.peak.toFixed(3)} (no clipping)`);
       else c.fail(`20 sounds at once: peak ${many.peak.toFixed(3)}`);
       await pause(page, 1500);
+      const atMute = since(await g(page, () => window.__actors.soundState()));
+      log(`  at the mute: ${atMute}`);
       await trigger(page, 'mute');
       await g(page, () => window.__actors.sound('wave big'));
       const muted = await g(page, () => window.__actors.listen(500));
       if (muted.peak < 0.002) c.pass('muted: silent');
-      else c.fail(`muted but the bus peaks at ${muted.peak.toFixed(3)}`);
+      else c.fail(`muted but the bus peaks at ${muted.peak.toFixed(3)} (at the mute: ${atMute})`);
       await trigger(page, 'mute');
       await g(page, () => window.__actors.soundSolo(false));
     }
