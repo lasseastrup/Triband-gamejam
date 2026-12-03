@@ -41,6 +41,13 @@ MAX_EXTENSION = 0.985
 SOLE_SLACK = 0.003
 # The deck counts only while the board is within 30 degrees of level with the Root (not mid flip).
 DECK_LEVEL = math.cos(math.radians(30))
+# The source bear's bind pose has its head tipped back: its muzzle points about 44 degrees above level, so every take
+# copied the Sasquatch's head turn onto a face looking at the sky. The bind pose is re-seated: neck and head pitched
+# forward until the muzzle (Head joint to the centre of the A4847D muzzle) points REST_FACE_PITCH degrees above level,
+# NECK_SHARE of the turn in the neck, the rest in the head, so the throat bends over two joints instead of folding at one.
+REST_FACE_PITCH = -2.0
+NECK_SHARE = 0.35
+MUZZLE = 'A4847D'
 
 # new name, the bear's bone it comes from, parent, the Sasquatch bone that drives it ('IK': the leg solve)
 BONES = [
@@ -272,6 +279,7 @@ def build_bear(bear_path, sas):
 	attr.data.foreach_set('color', data)
 	mesh.color_attributes.active_color = attr
 	mesh.color_attributes.render_color_index = mesh.color_attributes.active_color_index
+	muzzle = [v for p in mesh.polygons if mesh.materials[p.material_index].name[:6] == MUZZLE for v in p.vertices]
 	mesh.materials.clear()
 	mat = bpy.data.materials.new('Bear')
 	mat.diffuse_color = (1, 1, 1, 1)
@@ -328,9 +336,48 @@ def build_bear(bear_path, sas):
 	mod.object = arm
 	bpy.data.objects.remove(old_arm, do_unlink=True)
 	arm.name = arm_data.name = 'Bear_Rig'  # the imported rig had the name; it is the glTF node above Root
+	neck_z = arm_data.bones['Neck'].head_local.z
+	reseat_head(arm, bear, sorted({i for i in muzzle if bear.data.vertices[i].co.z > neck_z}))
 	height = max(v.co.z for v in bear.data.vertices)
 	log('bear: scale %.3f, %.3f m tall, %d verts' % (SCALE, height, len(bear.data.vertices)))
 	return arm, bear, height
+
+
+def muzzle_pitch(arm, bear, muzzle):
+	"""Degrees above level of the Head joint to the muzzle's centre (the bear faces -y here)."""
+	c = sum((bear.data.vertices[i].co for i in muzzle), Vector()) / len(muzzle)
+	d = c - arm.data.bones['Head'].head_local
+	return math.degrees(math.atan2(d.z, -d.y))
+
+
+def reseat_head(arm, bear, muzzle):
+	"""Pitches neck and head forward in the bind pose (posed, the mesh baked in that pose, the pose made the rest)."""
+	before = muzzle_pitch(arm, bear, muzzle)
+	total = math.radians(before - REST_FACE_PITCH)
+	bones = arm.data.bones
+	neck_j, head_j = bones['Neck'].head_local.copy(), bones['Head'].head_local.copy()
+
+	def about(p, angle):  # a turn about the lateral (x) axis through p; positive tips the front (-y) down
+		return Matrix.Translation(p) @ Matrix.Rotation(angle, 4, 'X') @ Matrix.Translation(-p)
+	neck_m = about(neck_j, total * NECK_SHARE)
+	head_m = neck_m @ about(head_j, total * (1 - NECK_SHARE))
+	activate(arm)
+	bpy.ops.object.mode_set(mode='POSE')
+	arm.pose.bones['Neck'].matrix = neck_m @ bones['Neck'].matrix_local
+	bpy.context.view_layer.update()
+	arm.pose.bones['Head'].matrix = head_m @ bones['Head'].matrix_local
+	bpy.context.view_layer.update()
+	bpy.ops.object.mode_set(mode='OBJECT')
+	activate(bear)
+	bpy.ops.object.modifier_apply(modifier=bear.modifiers[0].name)
+	activate(arm)
+	bpy.ops.object.mode_set(mode='POSE')
+	bpy.ops.pose.armature_apply(selected=False)
+	bpy.ops.object.mode_set(mode='OBJECT')
+	mod = bear.modifiers.new('Armature', 'ARMATURE')
+	mod.object = arm
+	log('head re-seated: muzzle %.1f deg above level, now %.1f (neck %.1f deg, head %.1f deg)' % (
+		before, muzzle_pitch(arm, bear, muzzle), math.degrees(total) * NECK_SHARE, math.degrees(total) * (1 - NECK_SHARE)))
 
 
 # ---- Retargeting -----------------------------------------------------------------------------------------------
@@ -557,7 +604,7 @@ def render_sheets(out_dir, board_path, sas, arm, bear, clips_bear, bear_actions)
 		('Push_Slow', int(round(0.655 * (len(sas['clips']['Push_Slow']) - 1))), 'Push_Slow push'),
 		('Charge', pick('Charge', lambda fr: fr['Spine_01'].translation.z), 'Charge deepest'),
 		('Ollie', pick('Ollie', lambda fr: -fr['Skateboard'].translation.z), 'Ollie peak'),
-		('Kickflip', (len(sas['clips']['Kickflip']) - 1) // 2, 'Kickflip middle'),
+		('Airborne', (len(sas['clips']['Airborne']) - 1) // 2, 'Airborne'),
 		('Landing_High', pick('Landing_High', lambda fr: fr['Spine_01'].translation.z), 'Landing_High deepest'),
 		('Grind_5050', 0, 'Grind_5050'),
 		('Grind_Boardslide', 0, 'Grind_Boardslide'),
@@ -592,7 +639,7 @@ def render_sheets(out_dir, board_path, sas, arm, bear, clips_bear, bear_actions)
 	lab_mat.diffuse_color = (0.02, 0.02, 0.02, 1)
 	label.data.materials.append(lab_mat)
 	tmp = tempfile.mkdtemp(prefix='bearsheet')
-	views = {'three_quarter': Vector((-1.0, -0.6, 0.15)), 'along_board': Vector((-0.25, -1.0, 0.25))}
+	views = {'profile': Vector((-1.0, -0.2, 0.15)), 'face_on': Vector((-0.12, -1.0, 0.12))}
 	b0 = sas['clips']['Idle'][0]['Skateboard']
 	sheets = []
 	for view, vdir in views.items():

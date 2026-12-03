@@ -24,7 +24,7 @@ const PLAIN = ['Idle', 'Push_Slow', 'Push_Fast', 'Charge', 'Ollie', 'Airborne', 
 	'Grind_NoseSlide', 'Grind_Smith', 'Grind_TailSlide'];
 const MIRRORED = ['Idle', 'Push_Slow', 'Push_Fast', 'Charge', 'Ollie', 'Airborne', 'Landing_Low', 'Landing_High', 'Kickflip'];
 const CLIPS = [...PLAIN, ...MIRRORED.map((n) => n + '_Mirror')];
-const LIMIT = { sizeKB: 1536, durMs: 1, boardMm: 1, boardDeg: 0.2, ankleCm: 2, soleCm: 1, heightMin: 1.35, heightMax: 1.75, feetCm: 0.5 };
+const LIMIT = { sizeKB: 1536, durMs: 1, boardMm: 1, boardDeg: 0.2, ankleCm: 2, soleCm: 1, heightMin: 1.35, heightMax: 1.75, feetCm: 0.5, faceDeg: 6, restPitchMin: -8, restPitchMax: 2 };
 const TINT = ['00958C', '00625C'];
 
 const failures = [];
@@ -195,6 +195,41 @@ const deck = Math.min(...['L', 'R'].map((s) => soleHeight(sasMesh, feet.sas[s], 
 console.log(`   ankles: bear ${bearAnkle.toFixed(4)} m above its soles, Sasquatch ${sasAnkle.toFixed(4)}: lift ${lift.toFixed(4)} m; ` +
 	`deck ${deck.toFixed(4)} m above the board bone (the Sasquatch's soles in Idle)`);
 
+// ---- The face ------------------------------------------------------------------------------------------------
+// The bear's face: from the Head joint to the centre of its muzzle (the A4847D vertices of the head). The Sasquatch's:
+// its T-pose forward (+Z, looking level) carried by its Head bone's turn from the T-pose. Both as a pitch (above the
+// Root's horizontal) and a yaw (about its up).
+const muzzleRGB = lin('A4847D');
+const muzzle = [];
+for (let i = 0; i < color.count; i++) {
+	if (geo.attributes.position.getY(i) > neckY && [color.getX(i), color.getY(i), color.getZ(i)].every((c, k) => Math.abs(c - muzzleRGB[k]) < 0.004)) muzzle.push(i);
+}
+if (muzzle.length < 10) fail(`face: only ${muzzle.length} muzzle vertices found`);
+sasRoot.updateMatrixWorld(true);
+const restHeadQ = new THREE.Quaternion();
+{ // the Sasquatch at rest (no clip posed yet: the loader leaves it in its T-pose)
+	const st = sas.poser(new THREE.AnimationClip('rest', 0, []));
+	st(0);
+	sasModel.getObjectByName('Head').getWorldQuaternion(restHeadQ);
+}
+function bearFace() {
+	const c = new THREE.Vector3();
+	for (const i of muzzle) { v.fromBufferAttribute(geo.attributes.position, i); mesh.applyBoneTransform(i, v); v.applyMatrix4(mesh.matrixWorld); c.add(v); }
+	c.divideScalar(muzzle.length);
+	return c.sub(bearModel.getObjectByName('Head').getWorldPosition(new THREE.Vector3())).normalize();
+}
+function sasFace() {
+	const q = sasModel.getObjectByName('Head').getWorldQuaternion(new THREE.Quaternion()).multiply(restHeadQ.clone().invert());
+	return new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+}
+const pitchOf = (d) => (Math.asin(THREE.MathUtils.clamp(d.y, -1, 1)) * 180) / Math.PI;
+const yawOf = (d) => (Math.atan2(d.x, d.z) * 180) / Math.PI;
+const wrap = (a) => ((((a + 180) % 360) + 360) % 360) - 180;
+bear.poser(new THREE.AnimationClip('rest', 0, []))(0);
+const restPitch = pitchOf(bearFace());
+if (restPitch < LIMIT.restPitchMin || restPitch > LIMIT.restPitchMax) fail(`e: at rest the muzzle points ${restPitch.toFixed(1)} deg above level`);
+console.log(`   face: at rest the muzzle points ${restPitch.toFixed(1)} deg above level (${muzzle.length} muzzle vertices)`);
+
 // ---- b, c, d, f. Every clip, every frame --------------------------------------------------------------------------
 const byName = new Map(gltf.animations.map((a) => [a.name, a]));
 const names = [...byName.keys()];
@@ -211,7 +246,7 @@ for (const name of CLIPS) {
 	if (durMs > LIMIT.durMs) fail(`b: ${name} lasts ${clip.duration.toFixed(4)} s, upstream ${ref.duration.toFixed(4)} s`);
 	const poseSas = sas.poser(ref), poseBear = bear.poser(clip);
 	const frames = Math.round(ref.duration * FPS) + 1;
-	const w = { board: 0, boardDeg: 0, boardScale: 0, root: 0, rootDeg: 0, ankle: 0, sole: Infinity, soleVsSas: Infinity, onDeck: 0 };
+	const w = { board: 0, boardDeg: 0, boardScale: 0, root: 0, rootDeg: 0, ankle: 0, sole: Infinity, soleVsSas: Infinity, onDeck: 0, pitch: 0, yaw: 0, pitch0: 0, sasPitch0: 0 };
 	for (let f = 0; f < frames; f++) {
 		const t = Math.min(ref.duration, f / FPS);
 		poseSas(t);
@@ -222,6 +257,15 @@ for (const name of CLIPS) {
 			w[key] = Math.max(w[key], a.p.distanceTo(b.p) * 1000);
 			w[key + 'Deg'] = Math.max(w[key + 'Deg'], angleDeg(a.q, b.q));
 			if (bone === 'Skateboard') w.boardScale = Math.max(w.boardScale, a.s.distanceTo(b.s));
+		}
+		{
+			const bf = bearFace(), sf = sasFace();
+			const dp = pitchOf(bf) - pitchOf(sf);
+			if (Math.abs(dp) > Math.abs(w.pitch)) w.pitch = dp;
+			// Yaw only means something while neither face looks nearly straight up or down.
+			const dy = Math.abs(pitchOf(sf)) < 70 && Math.abs(pitchOf(bf)) < 70 ? wrap(yawOf(bf) - yawOf(sf)) : 0;
+			if (Math.abs(dy) > Math.abs(w.yaw)) w.yaw = dy;
+			if (f === 0) { w.pitch0 = pitchOf(bf); w.sasPitch0 = pitchOf(sf); }
 		}
 		for (const s of ['L', 'R']) {
 			const sf = sasModel.getObjectByName('Foot_' + s);
@@ -242,6 +286,7 @@ for (const name of CLIPS) {
 	if (w.root > LIMIT.boardMm || w.rootDeg > LIMIT.boardDeg) fail(`${check}: ${name} Root off by ${w.root.toFixed(3)} mm / ${w.rootDeg.toFixed(3)} deg`);
 	if (w.ankle > LIMIT.ankleCm) fail(`${name.endsWith('_Mirror') ? 'f' : 'd'}: ${name} ankle off by ${w.ankle.toFixed(2)} cm`);
 	if (w.onDeck && w.sole < -LIMIT.soleCm) fail(`${name.endsWith('_Mirror') ? 'f' : 'd'}: ${name} a sole ${(-w.sole).toFixed(2)} cm into the deck`);
+	if (Math.abs(w.pitch) > LIMIT.faceDeg || Math.abs(w.yaw) > LIMIT.faceDeg) fail(`face: ${name} face off the Sasquatch's by ${w.pitch.toFixed(1)} deg pitch / ${w.yaw.toFixed(1)} deg yaw`);
 	table.push({ name, frames, dur: clip.duration, ref: ref.duration, durMs, ...w });
 }
 
@@ -249,16 +294,18 @@ for (const name of CLIPS) {
 const pad = (s, n) => String(s).padStart(n);
 console.log('\nb-d, f: per clip, worst over every 30 fps frame (board/root against the Sasquatch under the same avatar root;');
 console.log('        ankle against the Sasquatch\'s ankle + lift; sole = bear sole above the deck where the Sasquatch stands on it,');
+console.log('        face dP / dY = worst bear face pitch / yaw minus the Sasquatch\x27s (deg); f0 = face pitch above level at frame 0;');
 console.log('        vs Sas = bear sole minus the Sasquatch\'s, from the board, any frame)');
-console.log(['clip'.padEnd(20), pad('frames', 6), pad('dur s', 7), pad('dur ms', 7), pad('board mm', 9), pad('deg', 6), pad('root mm', 8), pad('deg', 6), pad('ankle cm', 9), pad('sole cm', 8), pad('vs Sas', 7)].join(' '));
+console.log(['clip'.padEnd(20), pad('frames', 6), pad('dur s', 7), pad('dur ms', 7), pad('board mm', 9), pad('deg', 6), pad('root mm', 8), pad('deg', 6), pad('ankle cm', 9), pad('sole cm', 8), pad('vs Sas', 7), pad('face dP', 8), pad('dY', 6), pad('f0 bear', 8), pad('f0 Sas', 7)].join(' '));
 for (const r of table) {
 	console.log([r.name.padEnd(20), pad(r.frames, 6), pad(r.dur.toFixed(4), 7), pad(r.durMs.toFixed(3), 7), pad(r.board.toFixed(3), 9), pad(r.boardDeg.toFixed(3), 6),
-		pad(r.root.toFixed(3), 8), pad(r.rootDeg.toFixed(3), 6), pad(r.ankle.toFixed(3), 9), pad(r.onDeck ? r.sole.toFixed(2) : '-', 8), pad(r.soleVsSas.toFixed(2), 7)].join(' '));
+		pad(r.root.toFixed(3), 8), pad(r.rootDeg.toFixed(3), 6), pad(r.ankle.toFixed(3), 9), pad(r.onDeck ? r.sole.toFixed(2) : '-', 8), pad(r.soleVsSas.toFixed(2), 7), pad(r.pitch.toFixed(1), 8), pad(r.yaw.toFixed(1), 6), pad(r.pitch0.toFixed(1), 8), pad(r.sasPitch0.toFixed(1), 7)].join(' '));
 }
 const worst = (k, f = Math.max) => f(...table.map((r) => r[k]).filter(Number.isFinite));
 console.log(`\nworst: duration ${worst('durMs').toFixed(3)} ms, board ${worst('board').toFixed(3)} mm / ${worst('boardDeg').toFixed(3)} deg, ` +
 	`root ${worst('root').toFixed(3)} mm / ${worst('rootDeg').toFixed(3)} deg, ankle ${worst('ankle').toFixed(3)} cm, ` +
-	`sole above deck ${worst('sole', Math.min).toFixed(2)} cm, sole vs Sasquatch ${worst('soleVsSas', Math.min).toFixed(2)} cm`);
+	`sole above deck ${worst('sole', Math.min).toFixed(2)} cm, sole vs Sasquatch ${worst('soleVsSas', Math.min).toFixed(2)} cm, ` +
+	`face pitch ${Math.max(...table.map((r) => Math.abs(r.pitch))).toFixed(1)} deg, yaw ${Math.max(...table.map((r) => Math.abs(r.yaw))).toFixed(1)} deg`);
 if (failures.length) {
 	console.log(`\nFAILED (${failures.length}):`);
 	for (const f of failures) console.log('  ' + f);

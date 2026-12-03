@@ -27,7 +27,7 @@ The sources: `Sasquatch_Rig.fbx` and `Skateboard.fbx` from the skate shop's `pub
 ## The result
 
 - Nodes: `Bear_Rig` (scene root, identity) > `Bear` (the skinned mesh) and `Root` > `Skateboard`, `Spine_01` > ...
-  Y up, metres, facing +Z at rest, soles on y = 0, 1.63 m tall with the helmet.
+  Y up, metres, facing +Z at rest, soles on y = 0, 1.631 m tall with the helmet.
 - 19 bones: `Root` (on the ground, the Sasquatch's rest frame) > `Skateboard` (the Sasquatch's) and `Spine_01` (the
   bear's pelvis) > `Spine_02` > `Spine_03` > `Neck` > `Head`, `Spine_03` > `Shoulder_*` > `Elbow_*` > `Hand_*`,
   `Spine_01` > `Thigh_*` > `Shin_*` > `Foot_*`.
@@ -48,6 +48,15 @@ rotation or scale.
 **The bear.** Imported, body and helmet joined in world space, scaled by 0.76 (2.145 m to 1.63 m) and set on its
 soles. Its bones keep their own rest frames, renamed (table below), under a new `Root` that also carries `Skateboard`;
 both copy the Sasquatch rig's rest frames exactly.
+
+**The head, re-seated.** The source bear's bind pose has its head tipped back: from the Head joint to the centre of
+its muzzle (the `A4847D` vertices) the face points 44.5 degrees above level. The retarget copies the Sasquatch's head
+turn away from its T-pose (where the Sasquatch looks level), so that 44.5 degrees rode along in every frame and the bear
+looked at the sky. The build now pitches the neck (35 %, 16.3 degrees) and the head (65 %, 30.2 degrees) forward in the
+bind pose until the muzzle points 2 degrees below level, bakes the mesh in that pose and makes it the rest pose. The
+helmet is weighted to `Head` alone and moves with it. Splitting the turn over two joints keeps the throat and the back
+of the neck smooth (checked on close renders from the side and from behind). The rest height rises 2 mm (1.629 to
+1.631 m).
 
 **The scale.** The brief's first guess (the bear's hip-to-sole as long as the Sasquatch's, 0.715 m) makes the bear
 1.87 m tall, because its rig puts the hip joints high, at the belly. 0.76 (1.63 m) is a bear about the Sasquatch's
@@ -114,12 +123,16 @@ value straight on its bone (as `bake-skate.mjs` does, not through a mixer).
   sole below the deck: the bear's lowest skinned paw vertex along the board's normal, where the Sasquatch's sole is
   within 2 cm of the deck (0.147 m above the board bone, its soles in Idle) and the board is within 30 degrees of
   level (1 cm). "vs Sas" in the table is the bear's sole minus the Sasquatch's at any frame, for information.
-- **e** at rest: soles on y = 0, height 1.35 to 1.75 m, the head (helmet aside) centred in front (+Z) of the head joint.
+- **e** at rest: soles on y = 0, height 1.35 to 1.75 m, the head (helmet aside) centred in front (+Z) of the head joint,
+  the muzzle between 8 degrees below and 2 above level.
+- **face** every clip and frame: the bear's face (Head joint to the muzzle's skinned centre) against the Sasquatch's (its
+  T-pose forward carried by its Head bone's turn), as pitch and yaw differences, within 6 degrees. The table also shows
+  both faces' pitch at frame 0.
 - **f** b, c and d for the `_Mirror` clips against upstream's `_Mirror` JSON.
 
 ## Renders
 
-`renders/contact_three_quarter.png` and `renders/contact_along_board.png`: bear and Sasquatch side by side (Workbench,
+`renders/contact_profile.png` (across the board: the riders' bodies, faces in profile) and `renders/contact_face_on.png` (along the board: the faces head on): bear and Sasquatch side by side (Workbench,
 the bear in its vertex colours), each with the board at its `Skateboard` bone, at Idle, Push_Slow (push frame),
-Charge (deepest), Ollie (peak), Kickflip (middle), Landing_High (deepest), Grind_5050, Grind_Boardslide and
+Charge (deepest), Ollie (peak), Airborne (middle), Landing_High (deepest), Grind_5050, Grind_Boardslide and
 Idle_Mirror.
