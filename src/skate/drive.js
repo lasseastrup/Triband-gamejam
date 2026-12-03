@@ -490,7 +490,12 @@ export class SkateDrive {
 		if (!hit || hit.distance <= 0) return;
 		this.noteWallContact(hit.normal, hit.point, hit.collider);
 		const into = velocity.dot(hit.normal);
-		if (into < 0) ch.setLinearVelocity(velocity.clone().addScaledVector(hit.normal, -into));
+		if (into < 0) {
+			ch.setLinearVelocity(velocity.clone().addScaledVector(hit.normal, -into));
+			// FEATHERLESS 2026-11-06: "_carData.NotifyBodyBlocked(-into, hit.point, hit.normal)" (ApplyBodySweepBackstop):
+			// the backstop stops the board short of the wall, so the impact sound needs the speed it took away.
+			B.events.push({ type: 'impact', speed: -into, point: hit.point.clone(), normal: hit.normal.clone() });
+		}
 	}
 
 	// ---- Ramps -------------------------------------------------------------------------------------------------------
@@ -969,6 +974,10 @@ export class SkateDrive {
 	/** "A wall can't be ridden: steeper than Max Climb Angle (but not a ceiling), unmarked, and static." */
 	isWall(normal, collider) {
 		if (!collider) return false;
+		// FEATHERLESS 2026-11-09: port gap, IsWall: "if (body != null && !body.isKinematic) return false"
+		// -- a loose prop (or another rider's board) is pushed, not glanced off.
+		const body = collider.parent?.();
+		if (body && body.isDynamic?.()) return false;
 		const tilt = angle(normal, UP);
 		if (tilt <= DRIVE.maxClimbAngle || tilt >= 180 - DRIVE.maxClimbAngle) return false;
 		return !this.board.surfaceOf(collider)?.transition;

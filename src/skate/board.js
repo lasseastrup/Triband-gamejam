@@ -266,15 +266,20 @@ export class Skateboard {
 		this.chassis.sync();
 		if (this.resting) return;
 		const ch = this.chassis;
-		if (this.chassis.linearVelocity.length() < 1) return;
+		// FEATHERLESS 2026-11-09: port gap, OnChassisCollision: every real contact point, at any speed (the wall swing
+		// gates itself at 1 m/s planar). A manifold with no solver contacts is only speculative, not touching: Unity never
+		// reports one, and its point (the chassis position) gave the flattened normal a random side.
 		for (const c of ch.colliders) {
 			this.world.contactPairsWith(c, (other) => {
 				if (other.parent?.() === ch.body) return;
 				this.world.contactPair(c, other, (manifold) => {
-					if (manifold.numSolverContacts?.() === 0 && manifold.numContacts?.() === 0) return;
+					const count = manifold.numSolverContacts?.() ?? 0;
+					if (count === 0) return;
 					const n = manifold.normal();
-					const p = manifold.numSolverContacts?.() > 0 ? manifold.solverContactPoint(0) : ch.position;
-					this.drive.noteWallContact(new THREE.Vector3(n.x, n.y, n.z), new THREE.Vector3(p.x, p.y, p.z), other);
+					for (let i = 0; i < count; i++) {
+						const p = manifold.solverContactPoint(i);
+						this.drive.noteWallContact(new THREE.Vector3(n.x, n.y, n.z), new THREE.Vector3(p.x, p.y, p.z), other);
+					}
 				});
 			});
 		}
