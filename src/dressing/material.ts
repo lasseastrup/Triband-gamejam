@@ -43,7 +43,7 @@ export interface DressingUniforms extends DressingLight {
   uMinPx: THREE.IUniform<number>;
 }
 
-const LIGHT_GLSL = /* glsl */ `
+export const LIGHT_GLSL = /* glsl */ `
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uSkyLight;

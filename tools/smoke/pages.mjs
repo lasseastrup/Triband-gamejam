@@ -10,5 +10,6 @@ import actors from './actors.mjs';
 import hud from './hud.mjs';
 import dressing from './dressing.mjs';
 import multiplayer from './multiplayer.mjs';
+import buildings from './buildings.mjs';
 
-export const PAGES = [title, game, yard, yardPhone, yardGhosts, planet, actors, hud, dressing, multiplayer];
+export const PAGES = [title, game, yard, yardPhone, yardGhosts, planet, actors, hud, dressing, buildings, multiplayer];

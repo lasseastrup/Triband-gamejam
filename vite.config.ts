@@ -11,6 +11,7 @@ const PAGES = {
   actors: root('./dev/actors.html'),
   hud: root('./dev/hud.html'),
   dressing: root('./dev/dressing.html'),
+  buildings: root('./dev/buildings.html'),
 };
 
 export default defineConfig({

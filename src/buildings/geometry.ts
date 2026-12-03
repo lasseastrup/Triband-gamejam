@@ -1,0 +1,1020 @@
+/**
+ * A building's shell, from its design: walls, the ground floor's openings, parapets and roof decks, pitched roofs,
+ * and the details, written through a Mesher (bent onto the planet by the lot's axes) with a collider beside it.
+ *
+ * Walls are single faces (a shell has no inside to see). Each side of each tier is one wall whose top follows a
+ * profile: the tiers standing flush on that side, the roof's slope over a gable, the parapet over a flat roof. On a
+ * `joined` side the neighbour's profile (handed in, already in this building's frame) is taken away first, so of two
+ * buildings wall to wall each draws only where it stands taller (or deeper): the shared wall is built once, and no two
+ * faces lie in one plane. What is left of a joined wall is blank, a party wall, and may carry a mural.
+ *
+ * The ground floor of a street side is built for real (a skater rolls past it at eye height): a plinth, doors in
+ * recesses, a shopfront with its glass set back, an awning and a sign. Upper floors are flat walls with their windows
+ * drawn by the facade shader from the wall coordinates every vertex carries (material.ts).
+ */
+import { lotAxes, type Lot, type LotAxes } from '../shared/world/lots';
+import { PAINT } from '../dressing/palette';
+import { FOUNDATION, SIDES, STYLE, WINDOW, bayFor, designBuilding, type BuildingDesign, type Detail, type Door, type Side, type Tier } from './design';
+import { Mesher, type ColliderArrays, type MeshArrays, type Paint } from './mesher';
+import { TRIM } from './palette';
+
+export type BuildQuality = 'low' | 'medium' | 'high';
+
+interface Rect {
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
+}
+
+/** A stretch of a wall's top: from u0 to u1 (metres along the side) the top runs from y0 to y1; `tier` stands there. */
+export interface Seg {
+  u0: number;
+  u1: number;
+  y0: number;
+  y1: number;
+  tier: number;
+}
+
+/** What stands against one side: a neighbour's wall profile in this building's frame, and the height it starts at. */
+export interface NeighbourProfile {
+  segs: Seg[];
+  bottom: number;
+}
+
+export interface BuildOptions {
+  quality?: BuildQuality;
+  /** The neighbours' profiles on each side (Buildings finds them); a joined side with none gets a whole blank wall. */
+  neighbours?: Partial<Record<Side, NeighbourProfile[]>>;
+}
+
+/** Parapet thickness; how high a lower tier's terrace parapet stands; where the plinth stops. */
+const PARAPET_T = 0.25;
+const TERRACE_PARAPET = 1.0;
+const PLINTH = 0.35;
+const EPS = 1e-6;
+
+// ---- Sides of a rectangle ---------------------------------------------------------------------------------------
+
+export function sideLen(s: Side, r: Rect): number {
+  return s === 'front' || s === 'back' ? r.x1 - r.x0 : r.z1 - r.z0;
+}
+
+/**
+ * The lot point at `u` metres along side `s` of `r` (u runs to the right as seen from outside), `depth` metres in
+ * from the side (negative: out from it), `y` up.
+ */
+export function wallPoint(s: Side, r: Rect, u: number, y: number, depth = 0): [number, number, number] {
+  switch (s) {
+    case 'front':
+      return [r.x0 + u, y, r.z1 - depth];
+    case 'right':
+      return [r.x1 - depth, y, r.z1 - u];
+    case 'back':
+      return [r.x1 - u, y, r.z0 + depth];
+    default:
+      return [r.x0 + depth, y, r.z0 + u];
+  }
+}
+
+/** Where tier `t` stands flush on side `s` of `r`: its range along the side, or null. */
+function flushRange(s: Side, r: Rect, t: Rect): [number, number] | null {
+  switch (s) {
+    case 'front':
+      return Math.abs(t.z1 - r.z1) < EPS ? [t.x0 - r.x0, t.x1 - r.x0] : null;
+    case 'right':
+      return Math.abs(t.x1 - r.x1) < EPS ? [r.z1 - t.z1, r.z1 - t.z0] : null;
+    case 'back':
+      return Math.abs(t.z0 - r.z0) < EPS ? [r.x1 - t.x1, r.x1 - t.x0] : null;
+    default:
+      return Math.abs(t.x0 - r.x0) < EPS ? [t.z0 - r.z0, t.z1 - r.z0] : null;
+  }
+}
+
+/** The height of the roof's surface (or parapet top) over a point of the top tier. */
+export function roofAt(d: BuildingDesign, x: number, z: number): number {
+  const t = d.tiers[d.tiers.length - 1];
+  const tan = Math.tan(d.roof.pitch);
+  switch (d.roof.kind) {
+    case 'flat':
+      return t.y1 + d.roof.parapet;
+    case 'shed':
+      return t.y1 + (t.z1 - z) * tan;
+    case 'gable':
+      return t.y1 + tan * (d.roof.ridge === 'x' ? Math.min(z - t.z0, t.z1 - z) : Math.min(x - t.x0, t.x1 - x));
+    case 'hip':
+      return t.y1 + tan * Math.min(z - t.z0, t.z1 - z, x - t.x0, t.x1 - x);
+  }
+}
+
+function tierTop(d: BuildingDesign, j: number, x: number, z: number): number {
+  return j === d.tiers.length - 1 ? roofAt(d, x, z) : d.tiers[j].y1 + TERRACE_PARAPET;
+}
+
+/** The top of the wall on side `s` of tier `i`'s rectangle: the tiers from `i` up standing flush there. */
+export function wallProfile(d: BuildingDesign, i: number, s: Side): Seg[] {
+  const R = d.tiers[i];
+  const ranges: [number, number, number][] = [];
+  const cuts: number[] = [];
+  for (let j = i; j < d.tiers.length; j++) {
+    const r = flushRange(s, R, d.tiers[j]);
+    if (!r) continue;
+    ranges.push([j, r[0], r[1]]);
+    cuts.push(r[0], r[1], (r[0] + r[1]) / 2);
+  }
+  cuts.sort((a, b) => a - b);
+  const segs: Seg[] = [];
+  for (let k = 0; k + 1 < cuts.length; k++) {
+    const a = cuts[k];
+    const b = cuts[k + 1];
+    if (b - a < 1e-4) continue;
+    const m = (a + b) / 2;
+    let j = -1;
+    for (const [jj, r0, r1] of ranges) if (m > r0 && m < r1 && jj > j) j = jj;
+    if (j < 0) continue;
+    const pa = wallPoint(s, R, a, 0);
+    const pb = wallPoint(s, R, b, 0);
+    segs.push({ u0: a, u1: b, y0: tierTop(d, j, pa[0], pa[2]), y1: tierTop(d, j, pb[0], pb[2]), tier: j });
+  }
+  return segs;
+}
+
+/** The profile of a building's own lot-edge wall on side `s` (what its neighbour on that side takes away). */
+export function sideProfile(d: BuildingDesign, s: Side): Seg[] {
+  return wallProfile(d, 0, s);
+}
+
+/** A stretch of wall to draw: bottom from b0 to b1, top from t0 to t1. */
+interface Piece {
+  u0: number;
+  u1: number;
+  b0: number;
+  b1: number;
+  t0: number;
+  t1: number;
+  tier: number;
+}
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+
+/** The wall pieces left of `segs` (from `bottom` up) once the neighbours' walls are taken away. */
+export function exposedPieces(segs: readonly Seg[], bottom: number, nbs: readonly NeighbourProfile[] | undefined): Piece[] {
+  const out: Piece[] = [];
+  for (const s of segs) {
+    const top = (u: number) => lerp(s.y0, s.y1, (u - s.u0) / (s.u1 - s.u0));
+    if (!nbs?.length) {
+      out.push({ u0: s.u0, u1: s.u1, b0: bottom, b1: bottom, t0: s.y0, t1: s.y1, tier: s.tier });
+      continue;
+    }
+    const cuts = [s.u0, s.u1];
+    for (const nb of nbs) for (const n of nb.segs) for (const u of [n.u0, n.u1]) if (u > s.u0 && u < s.u1) cuts.push(u);
+    cuts.sort((a, b) => a - b);
+    const find = (u: number): { n: Seg; bottom: number } | null => {
+      for (const nb of nbs) for (const n of nb.segs) if (u > n.u0 && u < n.u1) return { n, bottom: nb.bottom };
+      return null;
+    };
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const a = cuts[k];
+      const b = cuts[k + 1];
+      if (b - a < 1e-4) continue;
+      const hit = find((a + b) / 2);
+      if (!hit) {
+        out.push({ u0: a, u1: b, b0: bottom, b1: bottom, t0: top(a), t1: top(b), tier: s.tier });
+        continue;
+      }
+      const n = hit.n;
+      const ntop = (u: number) => lerp(n.y0, n.y1, (u - n.u0) / (n.u1 - n.u0));
+      // Under the neighbour (its foundation stands higher than this one's).
+      if (hit.bottom > bottom + 1e-4) {
+        const ta = Math.min(hit.bottom, top(a));
+        const tb = Math.min(hit.bottom, top(b));
+        if (ta > bottom + 1e-4 || tb > bottom + 1e-4) out.push({ u0: a, u1: b, b0: bottom, b1: bottom, t0: ta, t1: tb, tier: s.tier });
+      }
+      // Over it: where this wall stands taller, cut where the two tops cross.
+      const da = top(a) - ntop(a);
+      const db = top(b) - ntop(b);
+      const piece = (u0: number, u1: number) => {
+        const lo = (u: number) => Math.max(bottom, ntop(u));
+        out.push({ u0, u1, b0: lo(u0), b1: lo(u1), t0: top(u0), t1: top(u1), tier: s.tier });
+      };
+      if (da > 1e-4 && db > 1e-4) piece(a, b);
+      else if (da > 1e-4 || db > 1e-4) {
+        const c = a + (b - a) * (da / (da - db));
+        if (da > 1e-4) piece(a, c);
+        else piece(c, b);
+      }
+    }
+  }
+  return out;
+}
+
+// ---- The builder ------------------------------------------------------------------------------------------------
+
+/** The built mesh and collider of one building, for a test or a page (Buildings writes many into one mesher). */
+export interface BuiltBuilding {
+  design: BuildingDesign;
+  mesh: MeshArrays;
+  collider: ColliderArrays;
+  triangles: number;
+}
+
+/** Builds one lot's building on its own (no neighbours unless given). */
+export function buildBuildingGeometry(lot: Lot, opts: BuildOptions = {}): BuiltBuilding {
+  const design = designBuilding(lot);
+  const mesher = new Mesher();
+  const collider = buildInto(mesher, design, lotAxes(lot), opts);
+  return { design, mesh: mesher.arrays(), collider, triangles: mesher.triangles };
+}
+
+/** Builds a design into a mesher with the lot's axes; returns its collider. */
+export function buildInto(mesher: Mesher, d: BuildingDesign, axes: LotAxes, opts: BuildOptions = {}): ColliderArrays {
+  mesher.setAxes(axes);
+  mesher.beginCollider();
+  new Builder(mesher, d, opts.quality ?? 'medium', opts.neighbours ?? {}).build();
+  return mesher.endCollider();
+}
+
+type P3 = [number, number, number];
+const quad = (a: P3, b: P3, c: P3, d: P3): number[] => [a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2], d[0], d[1], d[2]];
+
+class Builder {
+  private readonly hi: boolean;
+  private readonly R0: Tier;
+  private muralDone = false;
+
+  constructor(
+    private readonly m: Mesher,
+    private readonly d: BuildingDesign,
+    quality: BuildQuality,
+    private readonly nbs: Partial<Record<Side, NeighbourProfile[]>>,
+  ) {
+    this.hi = quality !== 'low';
+    this.R0 = d.tiers[0];
+  }
+
+  build(): void {
+    const d = this.d;
+    for (let i = 0; i < d.tiers.length; i++) {
+      for (const s of SIDES) {
+        if (i > 0 && flushRange(s, d.tiers[i - 1], d.tiers[i])) continue;
+        this.wall(i, s);
+      }
+      if (i < d.tiers.length - 1 || d.roof.kind === 'flat') this.deck(i);
+    }
+    if (d.roof.kind !== 'flat') this.pitched();
+    for (const s of SIDES) if (d.sides[s] === 'street' && d.ground[s]) this.groundFloor(s);
+    this.details();
+  }
+
+  // ---- Paint ----
+
+  private plain(colour: number, emit = 0): Paint {
+    return { colour, emit };
+  }
+
+  private facade(s: Side, tier: Tier, bay: number, ground: boolean, colour = this.d.wall): Paint {
+    const d = this.d;
+    const blank = d.sides[s] === 'joined';
+    return {
+      colour,
+      kind: blank ? 0 : tier.windows,
+      flags: ground && !blank ? STYLE.ground : 0,
+      winW: tier.winWidth,
+      bay,
+      storeyH: d.storeyHeight,
+      groundH: d.groundHeight,
+      winTop: tier.y1,
+      hash: d.hash,
+    };
+  }
+
+  /** Whether the ground floor of an open, non-street side has windows. */
+  private groundWindows(s: Side): boolean {
+    const g = this.d.ground[s];
+    if (this.d.sides[s] === 'street') return g === 'plain' || (g === 'solid' && this.d.tiers[0].windows === WINDOW.industrial);
+    return this.d.use !== 'shop' || this.d.sides[s] === 'yard';
+  }
+
+  // ---- Walls ----
+
+  private wall(i: number, s: Side): void {
+    const d = this.d;
+    const R = d.tiers[i];
+    const L = sideLen(s, R);
+    const segs = wallProfile(d, i, s);
+    const bottom = i === 0 ? -FOUNDATION : R.y0;
+    // The collider: the whole wall, the openings closed (a board does not go through a door).
+    for (const g of segs) this.m.colliderQuad(quad(wallPoint(s, R, g.u0, bottom), wallPoint(s, R, g.u1, bottom), wallPoint(s, R, g.u1, g.y1), wallPoint(s, R, g.u0, g.y0)));
+    const street = i === 0 && d.sides[s] === 'street' && !!d.ground[s];
+    // A street side's ground floor is built by groundFloor: here the wall starts over it.
+    const from = street ? d.groundHeight : bottom;
+    const pieces = exposedPieces(
+      segs.map((g) => ({ ...g })),
+      from,
+      i === 0 && d.sides[s] === 'joined' ? this.nbs[s] : undefined,
+    );
+    const bay = bayFor(i === 0 ? L : L, d.tiers[i].bay);
+    const ground = this.groundWindows(s);
+    for (const p of pieces) {
+      const paint = this.facade(s, d.tiers[p.tier], bay, ground);
+      this.wallQuad(s, R, p.u0, p.u1, p.b0, p.b1, p.t0, p.t1, paint, !street && i === 0);
+    }
+    if (i === 0 && d.sides[s] === 'joined' && d.mural && !this.muralDone) this.mural(s, pieces);
+  }
+
+  /** A vertical piece of wall on side `s`, with a plinth at its foot when it reaches the ground. */
+  private wallQuad(s: Side, R: Rect, u0: number, u1: number, b0: number, b1: number, t0: number, t1: number, paint: Paint, plinth: boolean, depth = 0): void {
+    if (plinth && this.hi && b0 < PLINTH - 0.05 && b1 < PLINTH - 0.05 && t0 > PLINTH + 0.05 && t1 > PLINTH + 0.05) {
+      this.wallQuad(s, R, u0, u1, b0, b1, PLINTH, PLINTH, { ...paint, colour: TRIM.plinth, kind: 0, flags: 0 }, false, depth);
+      b0 = b1 = PLINTH;
+    }
+    const q = quad(wallPoint(s, R, u0, b0, depth), wallPoint(s, R, u1, b1, depth), wallPoint(s, R, u1, t1, depth), wallPoint(s, R, u0, t0, depth));
+    this.m.quad(q, paint, [u0, u1, u1, u0]);
+  }
+
+  /** A box standing out of side `s`: across u0..u1, from y0 to y1, from p0 to p1 metres out. `faces`: which to draw. */
+  private wallBox(s: Side, R: Rect, u0: number, u1: number, y0: number, y1: number, p0: number, p1: number, paint: Paint, faces = 'ftbse', solid = false): void {
+    const w = (u: number, y: number, p: number) => wallPoint(s, R, u, y, -p);
+    const m = this.m;
+    if (faces.includes('f')) m.quad(quad(w(u0, y0, p1), w(u1, y0, p1), w(u1, y1, p1), w(u0, y1, p1)), paint, [u0, u1, u1, u0], solid);
+    if (faces.includes('t')) m.quad(quad(w(u0, y1, p1), w(u1, y1, p1), w(u1, y1, p0), w(u0, y1, p0)), paint, null, solid);
+    if (faces.includes('b')) m.quad(quad(w(u0, y0, p0), w(u1, y0, p0), w(u1, y0, p1), w(u0, y0, p1)), paint, null, solid);
+    if (faces.includes('s')) m.quad(quad(w(u0, y0, p0), w(u0, y0, p1), w(u0, y1, p1), w(u0, y1, p0)), paint, null, solid);
+    if (faces.includes('e')) m.quad(quad(w(u1, y0, p1), w(u1, y0, p0), w(u1, y1, p0), w(u1, y1, p1)), paint, null, solid);
+  }
+
+  /** A level box on the roof (or anywhere): x0..x1, z0..z1, y0..y1; four walls and a lid. */
+  private box(x0: number, x1: number, z0: number, z1: number, y0: number, y1: number, paint: Paint, lid: Paint = paint, solid = false): void {
+    const m = this.m;
+    m.quad(quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]), paint, null, solid);
+    m.quad(quad([x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]), paint, null, solid);
+    m.quad(quad([x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]), paint, null, solid);
+    m.quad(quad([x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]), paint, null, solid);
+    m.quad(quad([x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]), lid, null, solid);
+  }
+
+  // ---- Roofs ----
+
+  /** A tier's flat roof: the deck, and a parapet round the edges no higher tier stands on. */
+  private deck(i: number): void {
+    const d = this.d;
+    const R = d.tiers[i];
+    const I = d.tiers[i + 1] ?? null;
+    const top = i === d.tiers.length - 1;
+    const p = top ? d.roof.parapet : TERRACE_PARAPET;
+    const y = R.y1;
+    const T = PARAPET_T;
+    const capPaint = this.plain(d.trim);
+    const innerPaint = this.plain(d.wall);
+    const deckPaint = this.plain(top ? d.roof.colour : TRIM.concrete);
+    // The ring of roof this tier shows: all of it, or what the tier above leaves.
+    const ring: Rect[] = [];
+    if (!I) ring.push({ x0: R.x0, x1: R.x1, z0: R.z0, z1: R.z1 });
+    else {
+      if (I.z1 < R.z1 - EPS) ring.push({ x0: R.x0, x1: R.x1, z0: I.z1, z1: R.z1 });
+      if (I.z0 > R.z0 + EPS) ring.push({ x0: R.x0, x1: R.x1, z0: R.z0, z1: I.z0 });
+      if (I.x0 > R.x0 + EPS) ring.push({ x0: R.x0, x1: I.x0, z0: I.z0, z1: I.z1 });
+      if (I.x1 < R.x1 - EPS) ring.push({ x0: I.x1, x1: R.x1, z0: I.z0, z1: I.z1 });
+    }
+    for (const r of ring) {
+      const x0 = r.x0 + (Math.abs(r.x0 - R.x0) < EPS ? T : 0);
+      const x1 = r.x1 - (Math.abs(r.x1 - R.x1) < EPS ? T : 0);
+      const z0 = r.z0 + (Math.abs(r.z0 - R.z0) < EPS ? T : 0);
+      const z1 = r.z1 - (Math.abs(r.z1 - R.z1) < EPS ? T : 0);
+      if (x1 - x0 > 0.01 && z1 - z0 > 0.01) this.m.quad(quad([x0, y, z1], [x1, y, z1], [x1, y, z0], [x0, y, z0]), deckPaint, null, true);
+    }
+    // The parapet on each edge: the stretches of the edge the ring borders.
+    for (const s of SIDES) {
+      const L = sideLen(s, R);
+      let spans: [number, number][] = [[0, L]];
+      const cover = I ? flushRange(s, R, I) : null;
+      if (cover) spans = [[0, cover[0]], [cover[1], L]].filter(([a, b]) => b - a > 1e-4) as [number, number][];
+      const across = s === 'left' || s === 'right';
+      for (const [a0, b0] of spans) {
+        // Front and back parapets take the corners; the side ones stop at them.
+        let a = a0;
+        let b = b0;
+        if (across) {
+          if (a < EPS) a = T;
+          if (b > L - EPS) b = L - T;
+          if (b - a < 1e-4) continue;
+        }
+        const w = (u: number, yy: number, dd: number) => wallPoint(s, R, u, yy, dd);
+        // Cap.
+        this.m.quad(quad(w(a, y + p, 0), w(b, y + p, 0), w(b, y + p, T), w(a, y + p, T)), capPaint, null, true);
+        // Inner face, facing in: from the inner corners.
+        const ia = across ? a : Math.max(a, a < EPS ? T : a);
+        const ib = across ? b : Math.min(b, b > L - EPS ? L - T : b);
+        if (ib - ia > 1e-4) this.m.quad(quad(w(ib, y, T), w(ia, y, T), w(ia, y + p, T), w(ib, y + p, T)), innerPaint, null, true);
+      }
+    }
+    if (top && d.roofLogo) this.roofLogo(R);
+  }
+
+  /** The pitched roofs: gable, hip and shed, with eaves, fascias and soffits on open sides. */
+  private pitched(): void {
+    const d = this.d;
+    const R = d.tiers[d.tiers.length - 1];
+    const tan = Math.tan(d.roof.pitch);
+    const roofPaint = this.plain(d.roof.colour);
+    const trimPaint = this.plain(d.use === 'works' ? TRIM.darkSteel : d.trim);
+    const open = (s: Side) => d.sides[s] !== 'joined';
+    const m = this.m;
+    const y1 = R.y1;
+    const FT = 0.18;
+    if (d.roof.kind === 'shed') {
+      const e = d.roof.eave;
+      const ef = open('front') ? e : 0;
+      const eb = open('back') ? e : 0;
+      const el = open('left') ? 0.2 : 0;
+      const er = open('right') ? 0.2 : 0;
+      const yf = y1 - ef * tan;
+      const yb = y1 + (R.z1 - R.z0 + eb) * tan;
+      const X0 = R.x0 - el, X1 = R.x1 + er, Z0 = R.z0 - eb, Z1 = R.z1 + ef;
+      m.quad(quad([X0, yf, Z1], [X1, yf, Z1], [X1, yb, Z0], [X0, yb, Z0]), roofPaint, null, true);
+      if (this.hi) {
+        // The roof's edge all round, and the underside where it overhangs.
+        m.quad(quad([X0, yf - FT, Z1], [X1, yf - FT, Z1], [X1, yf, Z1], [X0, yf, Z1]), trimPaint);
+        m.quad(quad([X1, yb - FT, Z0], [X0, yb - FT, Z0], [X0, yb, Z0], [X1, yb, Z0]), trimPaint);
+        if (el > 0) m.quad(quad([X0, yb - FT, Z0], [X0, yf - FT, Z1], [X0, yf, Z1], [X0, yb, Z0]), trimPaint);
+        if (er > 0) m.quad(quad([X1, yf - FT, Z1], [X1, yb - FT, Z0], [X1, yb, Z0], [X1, yf, Z1]), trimPaint);
+        m.quad(quad([X1, yf - FT, Z1], [X0, yf - FT, Z1], [X0, yf - FT, R.z1], [X1, yf - FT, R.z1]), trimPaint);
+      }
+      return;
+    }
+    // Gable and hip in the ridge's frame: p along the ridge, q across it (q+ toward the front, or the right).
+    const rx = d.roof.ridge === 'x';
+    const fp = (p: number, y: number, q: number): P3 => (rx ? [p, y, q] : [q, y, -p]);
+    const P0 = rx ? R.x0 : -R.z1;
+    const P1 = rx ? R.x1 : -R.z0;
+    const Q0 = rx ? R.z0 : R.x0;
+    const Q1 = rx ? R.z1 : R.x1;
+    const sQ1: Side = rx ? 'front' : 'right';
+    const sQ0: Side = rx ? 'back' : 'left';
+    const sP0: Side = rx ? 'left' : 'front';
+    const sP1: Side = rx ? 'right' : 'back';
+    const hip = d.roof.kind === 'hip';
+    const e = d.roof.eave;
+    const eq1 = open(sQ1) ? e : 0;
+    const eq0 = open(sQ0) ? e : 0;
+    const ep0 = open(sP0) ? (hip ? e : 0.25) : 0;
+    const ep1 = open(sP1) ? (hip ? e : 0.25) : 0;
+    const qc = (Q0 + Q1) / 2;
+    const yR = y1 + ((Q1 - Q0) / 2) * tan;
+    const yq1 = y1 - eq1 * tan;
+    const yq0 = y1 - eq0 * tan;
+    const EP0 = P0 - ep0, EP1 = P1 + ep1, EQ0 = Q0 - eq0, EQ1 = Q1 + eq1;
+    if (hip) {
+      const h = (Q1 - Q0) / 2;
+      const r0 = Math.min(P0 + h, (P0 + P1) / 2);
+      const r1 = Math.max(P1 - h, (P0 + P1) / 2);
+      const yE = y1 - e * tan;
+      m.quad(quad(fp(EP0, yE, EQ1), fp(EP1, yE, EQ1), fp(r1, yR, qc), fp(r0, yR, qc)), roofPaint, null, true);
+      m.quad(quad(fp(EP1, yE, EQ0), fp(EP0, yE, EQ0), fp(r0, yR, qc), fp(r1, yR, qc)), roofPaint, null, true);
+      m.tri([...fp(EP0, yE, EQ0), ...fp(EP0, yE, EQ1), ...fp(r0, yR, qc)], roofPaint, null, true);
+      m.tri([...fp(EP1, yE, EQ1), ...fp(EP1, yE, EQ0), ...fp(r1, yR, qc)], roofPaint, null, true);
+      if (this.hi) {
+        // Fascia and soffit all round.
+        const ring: [number, number, number, number][] = [
+          [EP0, EQ1, EP1, EQ1],
+          [EP1, EQ1, EP1, EQ0],
+          [EP1, EQ0, EP0, EQ0],
+          [EP0, EQ0, EP0, EQ1],
+        ];
+        for (const [pa, qa, pb, qb] of ring) m.quad(quad(fp(pa, yE - FT, qa), fp(pb, yE - FT, qb), fp(pb, yE, qb), fp(pa, yE, qa)), trimPaint);
+        const ys = yE - FT;
+        m.quad(quad(fp(EP1, ys, EQ1), fp(EP0, ys, EQ1), fp(EP0, ys, Q1), fp(EP1, ys, Q1)), trimPaint);
+        m.quad(quad(fp(EP0, ys, EQ0), fp(EP1, ys, EQ0), fp(EP1, ys, Q0), fp(EP0, ys, Q0)), trimPaint);
+        m.quad(quad(fp(P0, ys, Q1), fp(EP0, ys, Q1), fp(EP0, ys, Q0), fp(P0, ys, Q0)), trimPaint);
+        m.quad(quad(fp(EP1, ys, Q1), fp(P1, ys, Q1), fp(P1, ys, Q0), fp(EP1, ys, Q0)), trimPaint);
+      }
+      return;
+    }
+    // Gable: two slopes; the gable ends are walls (wallProfile follows the slopes).
+    m.quad(quad(fp(EP0, yq1, EQ1), fp(EP1, yq1, EQ1), fp(EP1, yR, qc), fp(EP0, yR, qc)), roofPaint, null, true);
+    m.quad(quad(fp(EP1, yq0, EQ0), fp(EP0, yq0, EQ0), fp(EP0, yR, qc), fp(EP1, yR, qc)), roofPaint, null, true);
+    if (!this.hi) return;
+    // Fascias under the eaves, and soffits.
+    if (eq1 > 0) {
+      m.quad(quad(fp(EP0, yq1 - FT, EQ1), fp(EP1, yq1 - FT, EQ1), fp(EP1, yq1, EQ1), fp(EP0, yq1, EQ1)), trimPaint);
+      m.quad(quad(fp(EP1, yq1 - FT, EQ1), fp(EP0, yq1 - FT, EQ1), fp(EP0, yq1 - FT, Q1), fp(EP1, yq1 - FT, Q1)), trimPaint);
+    }
+    if (eq0 > 0) {
+      m.quad(quad(fp(EP1, yq0 - FT, EQ0), fp(EP0, yq0 - FT, EQ0), fp(EP0, yq0, EQ0), fp(EP1, yq0, EQ0)), trimPaint);
+      m.quad(quad(fp(EP0, yq0 - FT, EQ0), fp(EP1, yq0 - FT, EQ0), fp(EP1, yq0 - FT, Q0), fp(EP0, yq0 - FT, Q0)), trimPaint);
+    }
+    // Barge boards along the open gable ends' slopes.
+    const barge = (p: number, outward: number) => {
+      const halves: [number, number, number, number][] = [
+        [EQ1, yq1, qc, yR],
+        [qc, yR, EQ0, yq0],
+      ];
+      for (const [qa, ya, qb, yb] of halves) {
+        const a = fp(p, ya - FT, qa), b = fp(p, yb - FT, qb), c = fp(p, yb, qb), dd = fp(p, ya, qa);
+        if (outward > 0) m.quad(quad(a, b, c, dd), trimPaint);
+        else m.quad(quad(b, a, dd, c), trimPaint);
+      }
+    };
+    if (ep0 > 0) barge(EP0, -1);
+    if (ep1 > 0) barge(EP1, 1);
+  }
+
+  // ---- The ground floor of a street side ----
+
+  private groundFloor(s: Side): void {
+    const d = this.d;
+    const R = this.R0;
+    const L = sideLen(s, R);
+    const g = d.ground[s]!;
+    const gTop = d.groundHeight;
+    const bay = bayFor(L, R.bay);
+    interface Opening {
+      u0: number;
+      u1: number;
+      yb: number;
+      yt: number;
+      paint: Paint;
+      depth: number;
+      door?: Door;
+    }
+    const openings: Opening[] = [];
+    const doors = d.doors.filter((dr) => dr.side === s);
+    for (const dr of doors) {
+      const kind = dr.kind === 'roller' ? STYLE.roller : dr.kind === 'glass' ? STYLE.glass : STYLE.door;
+      openings.push({
+        u0: dr.u - dr.width / 2,
+        u1: dr.u + dr.width / 2,
+        yb: 0,
+        yt: dr.height,
+        depth: dr.kind === 'roller' ? 0.12 : 0.2,
+        door: dr,
+        paint: {
+          colour: dr.colour,
+          kind,
+          flags: dr.kind === 'double' ? STYLE.double : 0,
+          winW: dr.width,
+          bay: dr.kind === 'glass' ? dr.width / 2 : 1.4,
+          storeyH: d.storeyHeight,
+          groundH: gTop,
+          winTop: dr.height,
+          hash: d.hash,
+        },
+      });
+    }
+    let glass: Opening | null = null;
+    if (g === 'shopfront') {
+      const pier = 0.45;
+      let end = L - pier;
+      for (const dr of doors) if (dr.u > L / 2) end = Math.min(end, dr.u - dr.width / 2 - 0.4);
+      const yt = Math.min(gTop - 1.0, 3.1);
+      if (end - pier > 1.2) {
+        glass = {
+          u0: pier,
+          u1: end,
+          yb: 0.55,
+          yt,
+          depth: 0.18,
+          paint: { colour: TRIM.glass, kind: STYLE.glass, winW: end - pier, bay: bayFor(end - pier, 1.5), storeyH: d.storeyHeight, groundH: gTop, winTop: yt, hash: d.hash },
+        };
+        openings.push(glass);
+      }
+    }
+    openings.sort((a, b) => a.u0 - b.u0);
+    // Columns between the openings' edges (and, on a plain front, the door bays: no window there beside the door).
+    const cuts = [0, L];
+    for (const o of openings) cuts.push(o.u0, o.u1);
+    const doorBays: [number, number][] = [];
+    if (g === 'plain') {
+      for (const dr of doors) {
+        const k = Math.floor(dr.u / bay);
+        const a = Math.max(0, Math.min(dr.u - dr.width / 2, k * bay));
+        const b = Math.min(L, Math.max(dr.u + dr.width / 2, (k + 1) * bay));
+        doorBays.push([a, b]);
+        cuts.push(a, b);
+      }
+    }
+    cuts.sort((a, b) => a - b);
+    const groundWin = this.groundWindows(s);
+    const tier = d.tiers[0];
+    for (let k = 0; k + 1 < cuts.length; k++) {
+      const a = cuts[k];
+      const b = cuts[k + 1];
+      if (b - a < 1e-4) continue;
+      const mid = (a + b) / 2;
+      const o = openings.find((op) => mid > op.u0 && mid < op.u1);
+      const inDoorBay = doorBays.some(([x, y]) => mid > x && mid < y);
+      const paint = this.facade(s, tier, bay, groundWin && !inDoorBay);
+      paint.winTop = gTop;
+      if (!o) {
+        this.wallQuad(s, R, a, b, -FOUNDATION, -FOUNDATION, gTop, gTop, paint, true);
+        continue;
+      }
+      // Under the opening (a stall riser under shop glass), and over it.
+      if (o.yb > 0) {
+        const riser = o === glass ? { ...paint, colour: TRIM.dark, kind: 0, flags: 0 } : paint;
+        this.wallQuad(s, R, a, b, -FOUNDATION, -FOUNDATION, o.yb, o.yb, riser, false);
+      } else this.wallQuad(s, R, a, b, -FOUNDATION, -FOUNDATION, 0, 0, { ...paint, colour: TRIM.plinth, kind: 0, flags: 0 }, false);
+      this.wallQuad(s, R, a, b, o.yt, o.yt, gTop, gTop, { ...paint, kind: 0, flags: 0 }, false);
+    }
+    // The openings: reveals and what fills them, set back.
+    const reveal = this.plain(d.use === 'works' ? TRIM.concrete : d.trim);
+    for (const o of openings) {
+      const w = (u: number, y: number, dd: number) => wallPoint(s, R, u, y, dd);
+      const m = this.m;
+      m.quad(quad(w(o.u0, o.yb, 0), w(o.u0, o.yb, o.depth), w(o.u0, o.yt, o.depth), w(o.u0, o.yt, 0)), reveal);
+      m.quad(quad(w(o.u1, o.yb, o.depth), w(o.u1, o.yb, 0), w(o.u1, o.yt, 0), w(o.u1, o.yt, o.depth)), reveal);
+      m.quad(quad(w(o.u0, o.yt, 0), w(o.u0, o.yt, o.depth), w(o.u1, o.yt, o.depth), w(o.u1, o.yt, 0)), reveal);
+      if (o.yb > 0) m.quad(quad(w(o.u0, o.yb, 0), w(o.u1, o.yb, 0), w(o.u1, o.yb, o.depth), w(o.u0, o.yb, o.depth)), reveal);
+      // Wall coordinates from the opening's own edge: the shader draws its panels and mullions from there.
+      const ow = o.u1 - o.u0;
+      m.quad(quad(w(o.u0, o.yb, o.depth), w(o.u1, o.yb, o.depth), w(o.u1, o.yt, o.depth), w(o.u0, o.yt, o.depth)), o.paint, [0, ow, ow, 0]);
+      if (o.door && this.hi && o.door.kind !== 'roller') {
+        // A step up to the door, inside the recess (nothing on the pavement).
+        m.quad(quad(w(o.u0, 0.12, 0.01), w(o.u1, 0.12, 0.01), w(o.u1, 0.12, o.depth), w(o.u0, 0.12, o.depth)), this.plain(TRIM.stone));
+        m.quad(quad(w(o.u0, 0, 0.01), w(o.u1, 0, 0.01), w(o.u1, 0.12, 0.01), w(o.u0, 0.12, 0.01)), this.plain(TRIM.stone));
+      }
+    }
+    if (glass && s === 'front') {
+      if (d.awning) this.awning(s, glass.u0 - 0.15, glass.u1 + 0.15, glass.yt + 0.3);
+      if (d.sign) this.sign(s, glass.u0, glass.u1, glass.yt + (d.awning ? 0.55 : 0.2), gTop - 0.2);
+    }
+    if (d.sign?.kind === 'works' && s === 'front') {
+      const top = Math.max(...openings.map((o) => o.yt), 2.4);
+      if (gTop - top > 0.7) this.sign(s, L * 0.15, L * 0.85, top + 0.25, Math.min(gTop - 0.2, top + 1.1));
+    }
+  }
+
+  private awning(s: Side, u0: number, u1: number, y: number): void {
+    const d = this.d;
+    const a = d.awning!;
+    const R = this.R0;
+    const out = 1.3;
+    const drop = 0.45;
+    const val = this.hi ? 0.28 : 0;
+    const n = this.hi ? a.stripes : 1;
+    const w = (u: number, yy: number, p: number) => wallPoint(s, R, u, yy, -p);
+    for (let k = 0; k < n; k++) {
+      const ua = u0 + ((u1 - u0) * k) / n;
+      const ub = u0 + ((u1 - u0) * (k + 1)) / n;
+      const paint = this.plain(k % 2 === 0 ? a.colour : PAINT.white);
+      this.m.quad(quad(w(ua, y - drop, out), w(ub, y - drop, out), w(ub, y, 0), w(ua, y, 0)), paint);
+      // Its underside: the same cloth seen from the pavement.
+      this.m.quad(quad(w(ub, y - drop - 0.01, out), w(ua, y - drop - 0.01, out), w(ua, y - 0.01, 0), w(ub, y - 0.01, 0)), paint);
+      if (val > 0) this.m.quad(quad(w(ua, y - drop - val, out), w(ub, y - drop - val, out), w(ub, y - drop, out), w(ua, y - drop, out)), paint);
+    }
+    if (this.hi) {
+      const side = this.plain(a.colour);
+      this.m.tri([...w(u0, y - drop, out), ...w(u0, y, 0), ...w(u0, y - drop - val, out)], side);
+      this.m.tri([...w(u0, y, 0), ...w(u0, y - drop, out), ...w(u0, y - drop - val, out)], side);
+      this.m.tri([...w(u1, y, 0), ...w(u1, y - drop, out), ...w(u1, y - drop - val, out)], side);
+      this.m.tri([...w(u1, y - drop, out), ...w(u1, y, 0), ...w(u1, y - drop - val, out)], side);
+    }
+  }
+
+  /** A sign board on the wall between u0..u1, y0..y1: dark board, glowing letters (or the skate shop's deck). */
+  private sign(s: Side, u0: number, u1: number, y0: number, y1: number): void {
+    const d = this.d;
+    const sg = d.sign!;
+    const R = this.R0;
+    if (y1 - y0 < 0.3) return;
+    const width = Math.min(u1 - u0, 6.5);
+    const mid = (u0 + u1) / 2;
+    const a = mid - width / 2;
+    const b = mid + width / 2;
+    const board = sg.kind === 'works' ? this.plain(sg.colour, 0.15) : this.plain(TRIM.dark);
+    this.wallBox(s, R, a, b, y0, y1, 0, 0.08, board, this.hi ? 'ftbse' : 'f');
+    const h = y1 - y0;
+    const glow = sg.kind === 'works' ? this.plain(PAINT.white, 0.35) : this.plain(sg.colour, 0.9);
+    const rng = mulberry(d.lotId * 31 + 7);
+    if (sg.kind === 'skate') {
+      // A deck seen from above, nose and tail rounded off as chamfers, glowing yellow; wheels as two dots.
+      const dl = Math.min(width * 0.45, 2.6);
+      const dh = h * 0.42;
+      const cu = a + width * 0.3;
+      const cy = y0 + h / 2;
+      const c = dh * 0.5;
+      const at = (du: number, dy: number) => wallPoint(s, R, cu + du, cy + dy, -0.1);
+      this.m.quad(quad(at(-dl / 2 + c, -dh / 2), at(dl / 2 - c, -dh / 2), at(dl / 2 - c, dh / 2), at(-dl / 2 + c, dh / 2)), glow);
+      this.m.quad(quad(at(-dl / 2, -dh / 4), at(-dl / 2 + c, -dh / 2), at(-dl / 2 + c, dh / 2), at(-dl / 2, dh / 4)), glow);
+      this.m.quad(quad(at(dl / 2 - c, -dh / 2), at(dl / 2, -dh / 4), at(dl / 2, dh / 4), at(dl / 2 - c, dh / 2)), glow);
+    }
+    // Letters: blocks of a word or two.
+    const start = sg.kind === 'skate' ? a + width * 0.6 : a + width * 0.12;
+    const end = b - width * 0.1;
+    let u = start;
+    const lh = h * 0.5;
+    const ly = y0 + (h - lh) / 2;
+    while (u < end - 0.2) {
+      const lw = Math.min(end - u, 0.18 + rng() * 0.3);
+      if (rng() < 0.12 && u > start) {
+        u += 0.3;
+        continue;
+      }
+      this.m.quad(quad(wallPoint(s, R, u, ly, -0.1), wallPoint(s, R, u + lw, ly, -0.1), wallPoint(s, R, u + lw, ly + lh, -0.1), wallPoint(s, R, u, ly + lh, -0.1)), glow);
+      u += lw + 0.08;
+      if (!this.hi && u > start + 1.5) break;
+    }
+  }
+
+  // ---- Details ----
+
+  private details(): void {
+    const d = this.d;
+    const R = this.R0;
+    const top = d.tiers[d.tiers.length - 1];
+    const cx = (top.x0 + top.x1) / 2;
+    const cz = (top.z0 + top.z1) / 2;
+    const roofX = (u: number, half: number) => Math.min(top.x1 - PARAPET_T - half - 0.2, Math.max(top.x0 + PARAPET_T + half + 0.2, cx + u));
+    const roofZ = (v: number, half: number) => Math.min(top.z1 - PARAPET_T - half - 0.2, Math.max(top.z0 + PARAPET_T + half + 0.2, cz + v));
+    const metal = this.plain(0xc9cdd0);
+    const steel = this.plain(TRIM.darkSteel);
+    for (const it of d.details) {
+      if (!this.hi && it.kind !== 'balcony' && it.kind !== 'fireEscape' && it.kind !== 'chimney' && it.kind !== 'bulkhead') continue;
+      switch (it.kind) {
+        case 'ac':
+          this.wallBox(it.side, R, it.u - 0.42, it.u + 0.42, it.y, it.y + 0.55, 0, 0.45, metal);
+          break;
+        case 'vent':
+          this.wallBox(it.side, R, it.u - 0.22, it.u + 0.22, it.y, it.y + 0.4, 0, 0.12, metal, 'ftbse');
+          break;
+        case 'balcony':
+          this.balcony(it);
+          break;
+        case 'fireEscape':
+          this.fireEscape(it);
+          break;
+        case 'chimney': {
+          const x = roofX(it.u, 0.35);
+          const z = roofZ(it.y, 0.35);
+          const h = Math.max(roofAt(d, x - 0.35, z - 0.35), roofAt(d, x + 0.35, z + 0.35), roofAt(d, x - 0.35, z + 0.35), roofAt(d, x + 0.35, z - 0.35));
+          this.box(x - 0.35, x + 0.35, z - 0.35, z + 0.35, top.y1 - 0.3, h + 0.8, this.plain(0xa8553e), this.plain(0x3a3533), true);
+          break;
+        }
+        case 'roofAc': {
+          const x = roofX(it.u, 0.7);
+          const z = roofZ(it.y, 0.5);
+          this.box(x - 0.7, x + 0.7, z - 0.5, z + 0.5, top.y1, top.y1 + 0.9, metal, this.plain(0x9aa2a8));
+          break;
+        }
+        case 'tank': {
+          const x = roofX(it.u, 1.0);
+          const z = roofZ(it.y, 1.0);
+          this.box(x - 0.7, x + 0.7, z - 0.7, z + 0.7, top.y1, top.y1 + 1.0, steel);
+          this.tank(x, z, top.y1 + 1.0);
+          break;
+        }
+        case 'bulkhead': {
+          const x = roofX(it.u, 1.1);
+          const z = roofZ(it.y, 1.2);
+          this.box(x - 1.1, x + 1.1, z - 1.2, z + 1.2, top.y1, top.y1 + 2.4, this.plain(d.wall), this.plain(TRIM.concrete), true);
+          this.m.quad(quad([x - 0.45, top.y1, z + 1.22], [x + 0.45, top.y1, z + 1.22], [x + 0.45, top.y1 + 2.0, z + 1.22], [x - 0.45, top.y1 + 2.0, z + 1.22]), this.plain(d.accent));
+          break;
+        }
+        case 'dish': {
+          const x = roofX(it.u, 0.5);
+          const z = roofZ(it.y, 0.5);
+          this.dish(x, z, top.y1);
+          break;
+        }
+        case 'rack':
+          this.rack();
+          break;
+        case 'lamp':
+          this.doorLamp();
+          break;
+      }
+    }
+    if (d.crown) this.crown(top, cx, cz);
+  }
+
+  private railing(s: Side, R: Rect, u0: number, u1: number, y: number, p0: number, p1: number, h: number): void {
+    // One panel of bars, both faces (the shader leaves the gaps open).
+    const paint: Paint = { colour: TRIM.darkSteel, kind: STYLE.railing, winTop: y + h, hash: this.d.hash, bay: 0.12 };
+    const w = (u: number, yy: number, p: number) => wallPoint(s, R, u, yy, -p);
+    const m = this.m;
+    if (p0 === p1) {
+      m.quad(quad(w(u0, y, p0), w(u1, y, p0), w(u1, y + h, p0), w(u0, y + h, p0)), paint, [u0, u1, u1, u0]);
+      m.quad(quad(w(u1, y, p0), w(u0, y, p0), w(u0, y + h, p0), w(u1, y + h, p0)), paint, [u1, u0, u0, u1]);
+    } else {
+      m.quad(quad(w(u0, y, p0), w(u0, y, p1), w(u0, y + h, p1), w(u0, y + h, p0)), paint, [p0, p1, p1, p0]);
+      m.quad(quad(w(u0, y, p1), w(u0, y, p0), w(u0, y + h, p0), w(u0, y + h, p1)), paint, [p1, p0, p0, p1]);
+    }
+  }
+
+  private balcony(it: Detail): void {
+    const R = this.R0;
+    const w = (it.width ?? 1.8) / 2;
+    const slab = this.plain(TRIM.concrete);
+    this.wallBox(it.side, R, it.u - w, it.u + w, it.y - 0.15, it.y, 0, 1.1, slab);
+    this.railing(it.side, R, it.u - w + 0.03, it.u + w - 0.03, it.y, 1.07, 1.07, 1.0);
+    if (this.hi) {
+      this.railing(it.side, R, it.u - w + 0.03, it.u - w + 0.03, it.y, 0, 1.07, 1.0);
+      this.railing(it.side, R, it.u + w - 0.03, it.u + w - 0.03, it.y, 0, 1.07, 1.0);
+    }
+  }
+
+  private fireEscape(it: Detail): void {
+    const d = this.d;
+    const R = this.R0;
+    const w = (it.width ?? 2.4) / 2;
+    const steel = this.plain(TRIM.darkSteel);
+    const n = Math.max(1, it.storeys ?? 1);
+    const yAt = (k: number) => d.groundHeight + (k - 1) * d.storeyHeight;
+    const pt = (u: number, y: number, p: number) => wallPoint(it.side, R, u, y, -p);
+    for (let k = 1; k <= n; k++) {
+      const y = yAt(k);
+      this.wallBox(it.side, R, it.u - w, it.u + w, y - 0.08, y, 0, 1.0, steel, this.hi ? 'ftbse' : 'ftb');
+      this.railing(it.side, R, it.u - w, it.u + w, y, 1.0, 1.0, 0.95);
+      if (this.hi) {
+        this.railing(it.side, R, it.u - w, it.u - w, y, 0, 1.0, 0.95);
+        this.railing(it.side, R, it.u + w, it.u + w, y, 0, 1.0, 0.95);
+      }
+      if (k < n) {
+        // The stair up to the next landing, alternating ends.
+        const lo = k % 2 === 1 ? it.u - w + 0.25 : it.u + w - 0.25;
+        const hi = k % 2 === 1 ? it.u + w - 0.25 : it.u - w + 0.25;
+        const ylo = y;
+        const yhi = yAt(k + 1);
+        const [ua, ya, ub, yb] = lo < hi ? [lo, ylo, hi, yhi] : [hi, yhi, lo, ylo];
+        this.m.quad(quad(pt(ua, ya, 0.95), pt(ub, yb, 0.95), pt(ub, yb, 0.4), pt(ua, ya, 0.4)), steel);
+        this.m.quad(quad(pt(ub, yb - 0.06, 0.95), pt(ua, ya - 0.06, 0.95), pt(ua, ya - 0.06, 0.4), pt(ub, yb - 0.06, 0.4)), steel);
+      }
+    }
+  }
+
+  private tank(x: number, z: number, y: number): void {
+    const r = 0.85;
+    const h = 1.5;
+    const wood = this.plain(TRIM.wood);
+    const roof = this.plain(0x5b4636);
+    const n = 8;
+    for (let k = 0; k < n; k++) {
+      const a0 = (k / n) * Math.PI * 2;
+      const a1 = ((k + 1) / n) * Math.PI * 2;
+      const p0: P3 = [x + Math.cos(a0) * r, y, z - Math.sin(a0) * r];
+      const p1: P3 = [x + Math.cos(a1) * r, y, z - Math.sin(a1) * r];
+      this.m.quad(quad(p0, p1, [p1[0], y + h, p1[2]], [p0[0], y + h, p0[2]]), wood);
+      this.m.tri([p0[0], y + h, p0[2], p1[0], y + h, p1[2], x, y + h + 0.55, z], roof);
+    }
+  }
+
+  private dish(x: number, z: number, y: number): void {
+    const grey = this.plain(0xe4e6e8);
+    this.box(x - 0.04, x + 0.04, z - 0.04, z + 0.04, y, y + 0.9, this.plain(TRIM.darkSteel));
+    // A disc tilted up toward the sky, both faces.
+    const n = 8;
+    const r = 0.45;
+    const c: P3 = [x, y + 1.1, z + 0.05];
+    for (let k = 0; k < n; k++) {
+      const a0 = (k / n) * Math.PI * 2;
+      const a1 = ((k + 1) / n) * Math.PI * 2;
+      const pt = (a: number): P3 => [x + Math.cos(a) * r, y + 1.1 + Math.sin(a) * r * 0.7, z + 0.05 + Math.sin(a) * r * 0.7];
+      const p0 = pt(a0);
+      const p1 = pt(a1);
+      this.m.tri([...c, ...p0, ...p1], grey);
+      this.m.tri([...c, ...p1, ...p0], grey);
+    }
+  }
+
+  /** A rack of boards leaning by the front door (or the shop's glass): not solid, on the building's own ground. */
+  private rack(): void {
+    const d = this.d;
+    const R = this.R0;
+    const L = sideLen('front', R);
+    const door = d.doors.find((dr) => dr.side === 'front' && dr.kind !== 'roller');
+    let u = door ? door.u - door.width / 2 - 0.9 : L * 0.25;
+    if (u < 0.6) u = door ? door.u + door.width / 2 + 0.9 : L * 0.75;
+    if (u > L - 0.6) return;
+    const colours = [d.accent, PAINT.yellow, PAINT.cyan, PAINT.pink];
+    const pt = (uu: number, y: number, p: number) => wallPoint('front', R, uu, y, -p);
+    this.wallBox('front', R, u - 0.6, u + 0.6, 0.1, 0.16, 0.05, 0.3, this.plain(TRIM.darkSteel), 'ft');
+    for (let k = 0; k < 3; k++) {
+      const uu = u - 0.38 + k * 0.38;
+      const c = this.plain(colours[(d.lotId + k) % colours.length]);
+      this.m.quad(quad(pt(uu - 0.1, 0.06, 0.3), pt(uu + 0.1, 0.06, 0.3), pt(uu + 0.1, 0.84, 0.06), pt(uu - 0.1, 0.84, 0.06)), c);
+      this.m.quad(quad(pt(uu + 0.1, 0.06, 0.28), pt(uu - 0.1, 0.06, 0.28), pt(uu - 0.1, 0.84, 0.04), pt(uu + 0.1, 0.84, 0.04)), this.plain(TRIM.dark));
+    }
+  }
+
+  private doorLamp(): void {
+    const d = this.d;
+    const door = d.doors.find((dr) => dr.side === 'front' && dr.kind !== 'roller');
+    if (!door) return;
+    const L = sideLen('front', this.R0);
+    const u = door.u + door.width / 2 + 0.3 > L - 0.2 ? door.u - door.width / 2 - 0.3 : door.u + door.width / 2 + 0.3;
+    const y = Math.min(door.height + 0.15, d.groundHeight - 0.4);
+    this.wallBox('front', this.R0, u - 0.09, u + 0.09, y, y + 0.26, 0, 0.14, this.plain(0xffe0a8, 1));
+  }
+
+  private crown(top: Tier, cx: number, cz: number): void {
+    const h = this.d.crown!.height;
+    const y = top.y1;
+    const steel = this.plain(TRIM.steel);
+    const m = this.m;
+    const b = 0.45;
+    const t = 0.12;
+    const ring: [number, number][] = [
+      [-1, 1],
+      [1, 1],
+      [1, -1],
+      [-1, -1],
+    ];
+    for (let k = 0; k < 4; k++) {
+      const [ax, az] = ring[k];
+      const [bx, bz] = ring[(k + 1) % 4];
+      m.quad(quad([cx + ax * b, y, cz + az * b], [cx + bx * b, y, cz + bz * b], [cx + bx * t, y + h, cz + bz * t], [cx + ax * t, y + h, cz + az * t]), steel);
+    }
+    this.box(cx - 0.22, cx + 0.22, cz - 0.22, cz + 0.22, y + h, y + h + 0.45, this.plain(0xff3a2a, 1));
+  }
+
+  private roofLogo(R: Tier): void {
+    const d = this.d;
+    const logo = d.roofLogo!;
+    const y = R.y1 + 0.03;
+    const cx = (R.x0 + R.x1) / 2;
+    const cz = (R.z0 + R.z1) / 2;
+    const w = R.x1 - R.x0 - 2 * PARAPET_T - 0.8;
+    const dd = R.z1 - R.z0 - 2 * PARAPET_T - 0.8;
+    if (w < 2 || dd < 2) return;
+    const paint = this.plain(logo.colour, 0.3);
+    const m = this.m;
+    if (logo.kind === 'deck') {
+      // A deck from above, along the roof's longer side, nose and tail chamfered.
+      const along = w >= dd;
+      const len = (along ? w : dd) * 0.85;
+      const wid = Math.min((along ? dd : w) * 0.42, len * 0.3);
+      const c = wid / 2;
+      const P = (a: number, b: number): P3 => (along ? [cx + a, y, cz + b] : [cx + b, y, cz - a]);
+      m.quad(quad(P(-len / 2 + c, wid / 2), P(len / 2 - c, wid / 2), P(len / 2 - c, -wid / 2), P(-len / 2 + c, -wid / 2)), paint);
+      m.quad(quad(P(-len / 2, wid / 4), P(-len / 2 + c, wid / 2), P(-len / 2 + c, -wid / 2), P(-len / 2, -wid / 4)), paint);
+      m.quad(quad(P(len / 2 - c, wid / 2), P(len / 2, wid / 4), P(len / 2, -wid / 4), P(len / 2 - c, -wid / 2)), paint);
+    } else {
+      const r1 = Math.min(w, dd) * 0.45;
+      const r0 = r1 * 0.68;
+      const n = 16;
+      for (let k = 0; k < n; k++) {
+        const a0 = (k / n) * Math.PI * 2;
+        const a1 = ((k + 1) / n) * Math.PI * 2;
+        const p = (r: number, a: number): P3 => [cx + Math.cos(a) * r, y, cz - Math.sin(a) * r];
+        m.quad(quad(p(r0, a0), p(r1, a0), p(r1, a1), p(r0, a1)), paint);
+      }
+      // And a hub, so the ring reads as a wheel seen from the side.
+      const hub = r0 * 0.3;
+      for (let k = 0; k < 8; k++) {
+        const a0 = (k / 8) * Math.PI * 2;
+        const a1 = ((k + 1) / 8) * Math.PI * 2;
+        m.tri([cx, y, cz, cx + Math.cos(a0) * hub, y, cz - Math.sin(a0) * hub, cx + Math.cos(a1) * hub, y, cz - Math.sin(a1) * hub], paint);
+      }
+    }
+  }
+
+  /** Paint on a blank party wall: on the largest piece left showing, if it is big enough. */
+  private mural(s: Side, pieces: readonly Piece[]): void {
+    const d = this.d;
+    const R = this.R0;
+    let best: { u0: number; u1: number; y0: number; y1: number } | null = null;
+    let bestArea = 0;
+    for (const p of pieces) {
+      const y0 = Math.max(p.b0, p.b1, 0.4) + 0.3;
+      const y1 = Math.min(p.t0, p.t1, y0 + 9) - 0.4;
+      const u0 = p.u0 + 0.4;
+      const u1 = p.u1 - 0.4;
+      const area = (u1 - u0) * (y1 - y0);
+      if (u1 - u0 > 2.5 && y1 - y0 > 2.5 && area > bestArea) {
+        bestArea = area;
+        best = { u0, u1, y0, y1 };
+      }
+    }
+    if (!best) return;
+    this.muralDone = true;
+    const [c0, c1, c2] = d.mural!.colours;
+    const at = (u: number, y: number, p: number) => wallPoint(s, R, u, y, -p);
+    const m = this.m;
+    const { u0, u1, y0, y1 } = best;
+    m.quad(quad(at(u0, y0, 0.04), at(u1, y0, 0.04), at(u1, y1, 0.04), at(u0, y1, 0.04)), this.plain(c0));
+    // A big wheel and a slash: shapes a skater would paint.
+    const cu = u0 + (u1 - u0) * 0.38;
+    const cy = y0 + (y1 - y0) * 0.55;
+    const r = Math.min(u1 - u0, y1 - y0) * 0.33;
+    const n = this.hi ? 14 : 8;
+    for (let k = 0; k < n; k++) {
+      const a0 = (k / n) * Math.PI * 2;
+      const a1 = ((k + 1) / n) * Math.PI * 2;
+      m.tri([...at(cu, cy, 0.07), ...at(cu + Math.cos(a0) * r, cy + Math.sin(a0) * r, 0.07), ...at(cu + Math.cos(a1) * r, cy + Math.sin(a1) * r, 0.07)], this.plain(c1));
+    }
+    const sw = (u1 - u0) * 0.12;
+    m.quad(quad(at(u0 + (u1 - u0) * 0.5, y0, 0.1), at(u0 + (u1 - u0) * 0.5 + sw, y0, 0.1), at(u1 - sw * 0.2, y1, 0.1), at(u1 - sw * 1.2, y1, 0.1)), this.plain(c2));
+  }
+}
+
+/** A small seeded generator for a builder's own choices (letter widths): the design's rng is not reused here. */
+function mulberry(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}

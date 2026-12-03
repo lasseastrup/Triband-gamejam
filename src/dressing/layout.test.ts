@@ -31,7 +31,8 @@ describe('the dressing layout', () => {
       for (const it of layout.items) byKind[it.kind] = (byKind[it.kind] ?? 0) + 1;
       console.log(`seed ${seed}: ${layout.items.length} items in ${layout.ms.toFixed(1)} ms ${JSON.stringify(byKind)}`);
       expect(layoutDressing(world, seed).items).toEqual(layout.items);
-      expect(layout.items.length).toBeGreaterThan(100);
+      // Fewer on a terraformed planet: its concrete takes ground the dressing used to stand on.
+      expect(layout.items.length).toBeGreaterThan(80);
       expect(byKind.monument).toBe(1);
       expect(byKind.shop).toBeGreaterThanOrEqual(1);
       expect(byKind.floodlight).toBeGreaterThan(10);

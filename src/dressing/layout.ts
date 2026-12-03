@@ -122,6 +122,10 @@ export interface DressingWorld {
   ground(dir: Vec3): { radius: number; land: boolean; normal: Vec3 };
   isLand(dir: Vec3): boolean;
   slope(dir: Vec3): number;
+  /** The terraformed planet's landforms: their rails are kept clear of, their rim points carry masts. */
+  readonly landforms?: readonly { readonly id: number; readonly centre: Vec3; readonly rim: readonly Vec3[]; readonly rails: readonly { points: Vec3[]; closed: boolean }[] }[];
+  /** Where ground is poured (NaN where not). */
+  readonly field?: { mayBePoured(dir: Vec3): boolean; surface(dir: Vec3): number } | null;
 }
 
 export interface DressingOptions {
@@ -306,6 +310,23 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
   const footed = new Grid<{ x: number; y: number; z: number; r: number }>();
   const solidProps = new Grid<Obstacle>();
   for (const o of props) solidProps.add(o.p, o);
+  // The landforms' rails, as points no more than half a metre apart.
+  const landformRails = new Grid<Vec3>();
+  for (const lf of world.landforms ?? []) {
+    for (const rail of lf.rails) {
+      const n = rail.points.length;
+      for (let i = 0; i < (rail.closed ? n : n - 1); i++) {
+        const a = rail.points[i];
+        const b = rail.points[(i + 1) % n];
+        const steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 0.5));
+        for (let k = 0; k < steps; k++) {
+          const q = add(scale(a, 1 - k / steps), scale(b, k / steps));
+          landformRails.add(q, q);
+        }
+      }
+      if (!rail.closed && n) landformRails.add(rail.points[n - 1], rail.points[n - 1]);
+    }
+  }
   const near = (p: Vec3, x: number, y: number, z: number, d: number): boolean => {
     const dx = p[0] - x;
     const dy = p[1] - y;
@@ -326,6 +347,10 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
       if ((dx * dx + dy * dy + dz * dz) * R * R > reach * reach) continue;
       if (inSpotLane(spot, dir, r)) return false;
     }
+    // Poured ground (the landforms: the Loop, plazas, bowls, links) is skated over; their rails are kept clear of
+    // as the pieces' are.
+    if (world.field?.mayBePoured(dir) && !Number.isNaN(world.field.surface(dir))) return false;
+    if (landformRails.some(p, (q) => near(p, q[0], q[1], q[2], r + RAIL_CLEAR))) return false;
     if (opts.items !== false) {
       if (footed.some(p, (f) => near(p, f.x, f.y, f.z, r + f.r + ITEM_GAP))) return false;
     }
@@ -407,6 +432,8 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
   const trackClear = (a: Vec3, b: Vec3, spots: readonly Spot[]): boolean => {
     for (let k = 1; k < 8; k++) {
       const q = normalize(add(scale(a, 1 - k / 8), scale(b, k / 8)));
+      // Never over water: graded ground can dip a pond between two masts.
+      if (!world.isLand(q)) return false;
       for (const spot of spots) {
         // Near enough to matter (a chord of 30 m), then the lane itself.
         const dx = spot.dir[0] - q[0];
@@ -625,6 +652,24 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
       }
     }
   });
+
+  // ---- Landforms: floodlights and flags on the rim points a plaza or a bowl leaves for them -------------------
+  for (const lf of world.landforms ?? []) {
+    const n = lf.rim.length;
+    if (!n) continue;
+    const at = `landform ${lf.id}`;
+    const pair = team();
+    // Masts on every other of up to eight points spread round the rim, flags between, bunting from each mast on.
+    const picks = Math.min(8, n);
+    let last: DressingItem | null = null;
+    for (let k = 0; k < picks; k++) {
+      const p = scale(lf.rim[Math.floor((k * n) / picks)], R);
+      const face = tangentToward(normalize(p), lf.centre) ?? [0, 1, 0];
+      const it = k % 2 === 0 ? put('floodlight', p, face, { at }) : put('flagpole', p, face, { at, colours: pair, variant: 1 });
+      if (k % 2 === 1) string(last, it, at);
+      last = it;
+    }
+  }
 
   // ---- Spots: masts, corner flags, bunting, bleachers, the odd cone -------------------------------------------
   for (const spot of world.spots) {

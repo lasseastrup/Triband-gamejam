@@ -147,7 +147,9 @@ async function planet(browser, base, c, seed, quality, shots, cold = false) {
           await page.waitForTimeout(300);
           const lit = pixelStats(await shoot(page, `dressing/${file}.png`), [0.3, 0.35, 0.7, 0.85]);
           const line = `lamp-night: the toon stand-ins and pieces under a mast ${lit.mean.toFixed(1)} bright with the point lights, ${dark.mean.toFixed(1)} without (lamp-night-off.png)`;
-          if (lit.mean > dark.mean * 1.5 + 4) c.pass(line);
+          // Under the full moon the dark view is far from black, so the lights must add a clear amount of light, not a
+          // share of it.
+          if (lit.mean > dark.mean + 6) c.pass(line);
           else c.fail(`${line}: hardly lit`);
           const cost = await page.evaluate(() => window.__dressing.lightCost());
           c.pass(`${cost.lights} point lights: a frame drawn in ${cost.on} ms with them, ${cost.off} ms without (${cost.delta >= 0 ? '+' : ''}${cost.delta} ms); update() ${cost.updateMs} ms`);

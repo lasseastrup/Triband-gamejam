@@ -31,7 +31,8 @@ Everything else is new and written in TypeScript.
 index.html            the game
 dev/                  development pages (yard.html: the skateboard on flat ground, for regression; planet.html: one
                       skater on a round's world; actors.html: enemies, orbs, effects and sounds from a real round;
-                      hud.html: every state of the interface; dressing.html: the set dressing kit and a dressed planet)
+                      hud.html: every state of the interface; dressing.html: the set dressing kit and a dressed planet;
+                      buildings.html: the building kit and buildings on a planet)
 src/
   core/ planet/ render/ app/    Tinyplanet (generator, renderer, render loop)
   skate/                        the vendored skateboard (JS) and its UPSTREAM.md
@@ -42,7 +43,8 @@ src/
     protocol.ts                 every network message, typed
     rules/                      numbers and pure functions: tricks, XP curve, upgrades, damage, enemies, rounds
     room/                       the authoritative room simulation (Room), transport-agnostic
-    world/                      what a world is: seed -> params, radius in metres, spawn points, skate spots layout
+    world/                      what a world is: seed -> params, radius in metres, spawn points, skate spots layout;
+                                landforms/: the poured ground (the Loop, plazas, bowls, lanes); lots.ts: building plots
   net/                          the client's side: Connection (WebSocket or in-page loopback), Session, snapshots
   world/                        the planet as a skate world on the client: PlanetWorld (colliders, spots), LocalSkater
                                 (the rolling frame, camera, sun, water), FrameGroup
@@ -50,6 +52,7 @@ src/
   rider/                        the bear, the skater rig (board + rider + camera + audio), remote skaters
   dressing/                     what skaters put on their planet: floodlights, flags, shops, a monument, benches...
                                 (a pure layout from the world, a few merged meshes, colliders for what is solid)
+  buildings/                    what stands on a world's lots: a design per lot, one merged mesh, a collider each
   game/                         composition root: Game (title, pause, assets), Match (one session: rounds, the frame),
                                 Remotes (other skaters), WorldLabels, input, TestDrive (autopilot for tests)
     skater/                     the rules on the local board: the running combo, bails, upgrade effects
@@ -144,6 +147,17 @@ and the room build the same one, because a rail has to be in the same place on e
   a great circle on flat mainland, and a funbox with one big piece in each village. Each spot is a pad fitted to the
   ground, and the trees and rocks that stood on it are taken out of the world's props before anyone draws or collides
   with them. Spawn points keep clear of spots.
+- **Poured ground** (`shared/world/landforms`, behind the `TERRAFORM` switch in `shared/world/constants.ts`, which
+  is off until the game plays on it): after the terrain and props, the world plans landforms from the seed: the Loop
+  right round the planet, plazas, bowls, links and lanes. Each is a height function over its footprint.
+  `groundRadius` answers the top poured surface where there is one (found through a cube-map index, `field.ts`),
+  otherwise the coarse terrain, which is graded under and around the concrete. Renderer and colliders are built from
+  the same functions (`world/landformMeshes.ts`), and tags on the surfaces give the board its transitions. Props on
+  concrete are cleared, spawn points stand on the Loop facing along it, and `levelDesign()` measures coverage,
+  reach, overlaps and wet concrete. `dev/planet.html?terraform=1` shows it.
+- **Lots** (`shared/world/lots.ts`) are the plots buildings stand on: level rectangles designed flat and bent onto
+  the planet by `lotPoint`, so floors are shells of one radius and walls stand along radii. The world does not lay
+  any out yet: `src/buildings` builds what stands on them, and `dev/buildings.html` invents provisional ones.
 - **The renderer does not make a world of its own.** The game creates the `App` with `externalWorld` and hands it
   the GameWorld's terrain and props with `app.showWorld`; only the moons still come from the App's generator.
 - **What is solid** (`world/propColliders.ts`): the terrain, rocks, cacti, houses and towers (their hulls), the foot
