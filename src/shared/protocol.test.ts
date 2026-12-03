@@ -9,6 +9,7 @@ import {
   statusSparkler,
   type Report,
 } from './protocol';
+import { cardById } from './rules';
 
 const report = (): Report => [10, 80, 3, 5.5, 0, 0, 0, 1, 1, -80, 2, 1];
 
@@ -107,7 +108,7 @@ describe('parseClientMessage', () => {
 describe('player status', () => {
   it('carries orbit boards and sparkler rails next to its flags', () => {
     const flags = PLAYER_STATUS.alive | PLAYER_STATUS.mercy;
-    for (let orbit = 0; orbit <= 3; orbit++) {
+    for (let orbit = 0; orbit <= 7; orbit++) {
       for (let sparkler = 0; sparkler <= 3; sparkler++) {
         const status = flags | statusCards(orbit, sparkler);
         expect(statusOrbitBoards(status)).toBe(orbit);
@@ -116,8 +117,13 @@ describe('player status', () => {
       }
     }
     // Out of range is clamped, never spilled into the neighbouring bits.
-    expect(statusOrbitBoards(statusCards(9, 0))).toBe(3);
+    expect(statusOrbitBoards(statusCards(9, 0))).toBe(7);
     expect(statusSparkler(statusCards(9, 0))).toBe(0);
+    expect(statusOrbitBoards(statusCards(0, 9))).toBe(0);
+    expect(statusSparkler(statusCards(0, 9))).toBe(3);
     expect(statusCards(-1, -1)).toBe(0);
+    // Every level the cards reach fits.
+    expect(cardById('w-orbit')!.maxLevel).toBeLessThanOrEqual(7);
+    expect(cardById('a-sparkler')!.maxLevel).toBeLessThanOrEqual(3);
   });
 });

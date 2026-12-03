@@ -308,11 +308,6 @@ async function run({ browser, base }) {
   const label = 'hud';
   const c = checks(label);
   console.log(`\n${label}  ${base}dev/hud.html`);
-  if (/\/Triband-gamejam\/$/.test(base)) {
-    // The built site has no dev/hud.html unless vite.config.ts lists it among its pages.
-    c.pass('skipped with --dist (dev/hud.html is a development page)');
-    return;
-  }
   mkdirSync(DIR, { recursive: true });
   const probe = await browser.newContext();
   const p = await probe.newPage();

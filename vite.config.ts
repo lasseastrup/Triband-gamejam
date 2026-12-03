@@ -8,6 +8,8 @@ const PAGES = {
   main: root('./index.html'),
   yard: root('./dev/yard.html'),
   planet: root('./dev/planet.html'),
+  actors: root('./dev/actors.html'),
+  hud: root('./dev/hud.html'),
 };
 
 export default defineConfig({
@@ -29,7 +31,7 @@ export default defineConfig({
     },
   },
   // Every page's imports are pre-bundled at start, so the dev server never reloads a page to add one.
-  optimizeDeps: { entries: ['index.html', 'dev/yard.html', 'dev/planet.html'] },
+  optimizeDeps: { entries: ['index.html', 'dev/*.html'] },
   worker: { format: 'es' },
   // The multiplayer server (npm run server) listens on 8787; in development its socket and health check are reached
   // through the page's own origin, as they are when the server itself serves the build.

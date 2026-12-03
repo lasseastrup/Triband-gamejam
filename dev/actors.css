@@ -1,0 +1,55 @@
+/* The actors page: the yard's page styles (canvas, loading line, readout, help) plus the effect panel. */
+#panel {
+  position: fixed;
+  right: max(10px, env(safe-area-inset-right));
+  top: max(10px, env(safe-area-inset-top));
+  width: 210px;
+  max-height: calc(100% - 60px);
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgba(38, 38, 38, 0.78);
+  font: 12px system-ui, sans-serif;
+  z-index: 5;
+}
+#panel h3 {
+  margin: 8px 2px 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #a8a8a8;
+}
+#panel h3:first-child {
+  margin-top: 0;
+}
+#panel button {
+  margin: 2px;
+  padding: 4px 7px;
+  border: 1px solid #555;
+  border-radius: 5px;
+  background: #3a3a3a;
+  color: #eee;
+  font: inherit;
+  cursor: pointer;
+}
+#panel button:hover {
+  background: #4a4a4a;
+}
+#panel button.on {
+  background: #2f63e0;
+  border-color: #6f93ff;
+}
+body.bare #panel,
+body.bare #debug,
+body.bare #help {
+  display: none;
+}
+@media (max-width: 640px) {
+  #panel {
+    width: 150px;
+    top: auto;
+    bottom: 50px;
+    max-height: 40%;
+  }
+}

@@ -30,7 +30,8 @@ Everything else is new and written in TypeScript.
 ```
 index.html            the game
 dev/                  development pages (yard.html: the skateboard on flat ground, for regression; planet.html: one
-                      skater on a round's world; hud.html: every state of the interface)
+                      skater on a round's world; actors.html: enemies, orbs and effects from a real round; hud.html:
+                      every state of the interface)
 src/
   core/ planet/ render/ app/    Tinyplanet (generator, renderer, render loop)
   skate/                        the vendored skateboard (JS) and its UPSTREAM.md
@@ -48,8 +49,9 @@ src/
                                 (Surface and PropField are Tinyplanet's flight game's, unused by the skate world)
   rider/                        the bear, the skater rig (board + rider + camera + audio), remote skaters
   game/                         composition root: states, local player, round flow, input
-  gameplay/                     drawing the shared state: enemies, pickups, blasts, damage numbers
-                                (starts from Tinyplanet's flight game: Effects, materials, Sfx)
+    skater/                     the rules on the local board: the running combo, bails, upgrade effects
+  gameplay/                     drawing the shared state: enemies, orbs, shockwaves, fires, blobs, stand-ins (its
+                                README.md); Sfx.ts is the game's sounds (from Tinyplanet's flight game)
   hud/                          combo, XP bar, level-up cards, health, timer, scoreboard
 server/                         Node entry: HTTP + WebSocket, the rooms registry, the built client; bots.ts (scripted players)
 tools/                          tools/smoke.mjs and tools/smoke/: open the pages in a real browser and check them
@@ -110,8 +112,8 @@ Consequences every part must respect:
   coordinates and posed at `(q, c)` after every tick, plus the local board's chassis. Nothing else simulates. The
   body is fixed, not kinematic: a fixed body always reports zero velocity, and the board's contacts and impact events
   must see ground that is at rest.
-- **Rapier steps at the board's tick**, `PHYSICS_DT` = 0.02 s (Featherless's 50 Hz, which every tuning number is
-  for). Upstream's web port left Rapier at its default 1/60 s, so its board travelled 5/6 of what its speed said.
+- **Rapier steps at the board's tick** (`PHYSICS_DT`, 0.02 s; see "The skateboard"). Upstream's web port left Rapier
+  at its default 1/60 s, so its board travelled 5/6 of what its speed said.
 - **Anything the skate code remembers about static geometry across ticks must be stored in PM and converted on use**
   (a rail's knots, a transition's top edge). A world position kept in F goes stale at `speed / R` radians per second.
   Values re-read every tick (probe hits) are fine. `world/PlanetPark.ts` does this for the vendored code: its rails
@@ -196,6 +198,25 @@ time, for the group it is drawn under; `onEvent` passes on the board's events an
 Nobody gets off the board in this game: the walking player, the Ride pin and the leave button are not brought over.
 The skater is mounted at spawn and stays mounted.
 
+### The game's rules on the board (`src/game/skater`)
+
+What the roguelike adds to the local board, kept out of the vendored files where it can be:
+
+- **Locked tricks.** `board.unlocked` is the set of trick ids and grind style names this rider has
+  (`stats.tricks`), or null for all. A gesture for a locked flip pops a plain ollie; a locked grind style is never
+  picked, the nearest unlocked one is.
+- **`ComboTracker`** reads the running combo off the board's events with upstream `TrickScorer`'s rules and hands it
+  out as data (`ComboTrick[]`): `step(dt, board, events)` every fixed tick, `tricks`, `linkLeft`, `onBank`,
+  `onBail`. The score is always `scoreCombo(tracker.tricks, stats.multGrowth)`, the function the room runs.
+- **Bails** lose the combo and stun the board for `COMBO.bailStun`: a flip caught too early, a slam (an `impact`
+  whose `closing` speed along the wall's normal is `COMBO.slamSpeed` or more: a wall head-on at full speed is one, a
+  glance is not), and `bail(reason)` from outside (water, death). `GatedInput` makes the input neutral while a
+  predicate holds (stunned, countdown, dead).
+- **Upgrades that change the feel**: `applyBoardStats(stats)` scales the board's tuning from pristine values (top
+  speed, push rate, turning, ollie height, flip speed; all ones restores upstream's numbers exactly), and
+  `RocketTail` is the burst of speed after a banked combo. The tuning objects are page-wide, which is right because
+  only the local board simulates.
+
 Files in `public/` are reached through the engine's `assetUrl` (`src/engine/render/look.js`), never through a
 hand-built path: the build is served from a sub-folder and has pages at two depths.
 
@@ -230,6 +251,23 @@ Our own, small, and the same code online and offline.
 Every number that affects play (trick points, XP per level, upgrade effects, damage, enemy stats, wave timing, round
 length) is in `src/shared/rules/`, as data plus pure functions. The server applies them; the client reads the same
 files to draw the HUD and predict. No gameplay number is written anywhere else.
+
+## The gameplay layer (`src/gameplay`)
+
+Everything in a round that is not the planet and not the players' own skaters is drawn by one object,
+`GameplayLayer`: the enemies, spitter blobs, orbs, shockwaves, burning ground, chain arcs, shields, orbit boards,
+grind sparks, the bursts of a death or a spawn, and stand-in figures for players that send no board (the server's
+bots). **`src/gameplay/README.md`** has the calls and the looks.
+
+- **It is fed only by the `Session`**: `attach(session)` for the one-off messages, `update(dt, session.sample(),
+  session.roomTime())` once a frame. It decides nothing; it draws what the room said.
+- **One group in planet metres**, parented under the planet like the terrain. Enemies and orbs are instanced: a
+  round with 8 players and 80 enemies is 14 draw calls for the whole layer, and a frame allocates nothing once its
+  pools are warm.
+- **The local skater is told to it** (`setLocal(id, pos, grinding)`), so the shield, the orbit boards and an orb's
+  flight follow the player's own physics and not a snapshot 100 ms old.
+- Game numbers (radii, ranges, orb values and lifetimes) come from `src/shared/rules`; looks (sizes, colours,
+  timings) are in `src/gameplay/looks.ts`.
 
 ## The interface (`src/hud`)
 
@@ -268,6 +306,11 @@ has the calls in the order a game makes them.
 - `dev/planet.html` (`?seed=`, `?quality=`) is one skater on a round's world with nothing else: the pattern for
   composing App + GameWorld + PlanetWorld + LocalSkater. Its smoke module holds the planet to the yard's top speed
   and ollie, rides a full lap, grinds every kind of rail, and rides into the sea, a house and trees.
+- `dev/actors.html` (`?seed=`, `?players=`, `?speed=`, `?stress=1`) runs a real in-page round with scripted players
+  and draws it with the gameplay layer; a panel triggers every effect. Its smoke module counts draw calls and frame
+  time with 120 enemies and 210 orbs.
+- `dev/yard.html?unlock=start` rides with the starting tricks only (`all` by default); its `__game.debug` has the
+  combo tracker, `applyStats(partial)` and `rocket(dv, seconds)`.
 - The `__game` types and the scripted input live in `src/game/testing.ts`.
 
 ## Conventions
