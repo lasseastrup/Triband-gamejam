@@ -10,6 +10,7 @@ const PAGES = {
   planet: root('./dev/planet.html'),
   actors: root('./dev/actors.html'),
   hud: root('./dev/hud.html'),
+  dressing: root('./dev/dressing.html'),
 };
 
 export default defineConfig({

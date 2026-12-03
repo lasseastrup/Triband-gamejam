@@ -1,0 +1,385 @@
+import type RAPIER_NS from '@dimforge/rapier3d-compat';
+import * as THREE from 'three';
+import { GROUND_GROUPS } from '../skate/chassis.js';
+import { SHADOW_LAYER } from '../render/SunShadow';
+import type { QualityLevel } from '../render/quality';
+import { normalize, type Vec3 } from '../shared/math';
+import { SPOT_SHAPES, type GameWorld, type Spot } from '../shared/world';
+import { KIND_INFO, layoutDressing, spotLocal, type DressingItem, type DressingLayout, type DressingOptions } from './layout';
+import { createDressingMaterials, type DressingLight, type DressingUniforms } from './material';
+import { buntingParts, Mesher, template, type Part } from './models';
+import { BUNTING } from './palette';
+
+type Rapier = typeof RAPIER_NS;
+
+/**
+ * The planet's set dressing, drawn: one merged mesh for every solid model, one for the cloth (flags and pennants,
+ * waved in the vertex shader) and one for the lamps' light at night. Three draw calls for the lot (two more in the
+ * sun's shadow pass, which the solid and the cloth cast into), no per-frame allocation: `update` sets two uniforms.
+ *
+ * The group is in planet metres: hang it under the planet the way the spots' visuals hang (PlanetWorld.visuals is
+ * already scaled to planet units). Colliders for what is solid go on the planet body through `addColliders`.
+ */
+
+export interface DressingParams {
+  world: GameWorld;
+  quality: QualityLevel;
+  /** The layout's seed; the world's own by default. */
+  seed?: number;
+  keepClear?: DressingOptions['keepClear'];
+  /** The planet's light uniforms (PlanetView.uniforms): shared, so the dressing follows the planet's sun colour and sky. */
+  light?: DressingLight;
+}
+
+export interface DressingStats {
+  /** Items laid out, and drawn at this quality. */
+  items: number;
+  drawn: number;
+  byKind: Record<string, number>;
+  solids: number;
+  triangles: { solid: number; cloth: number; glow: number; total: number };
+  drawCalls: number;
+  /** Milliseconds: the layout, baking the meshes, and the whole constructor. */
+  ms: { layout: number; bake: number; total: number };
+}
+
+/** The items a quality tier draws: everything, or on low about half (every solid and light kept, small stuff thinned). */
+export function itemsToDraw(items: readonly DressingItem[], quality: QualityLevel): DressingItem[] {
+  if (quality !== 'low') return items.slice();
+  const keep = items.filter((it) => !KIND_INFO[it.kind].detail);
+  const detail = items.filter((it) => KIND_INFO[it.kind].detail);
+  const room = Math.max(0, Math.floor(items.length / 2) - keep.length);
+  // Spread the small things kept over the whole list (every n-th), not the first ones laid out.
+  const step = room > 0 ? detail.length / room : Infinity;
+  for (let k = 0; k < room && Math.floor(k * step) < detail.length; k++) keep.push(detail[Math.floor(k * step)]);
+  return keep.sort((a, b) => a.id - b.id);
+}
+
+/** What baking asks of the world: the ground under the lamps' pools, and the pads they may lie on. */
+export interface BakeGround {
+  ground(dir: Vec3): { radius: number };
+  readonly spots: readonly Spot[];
+  readonly radius: number;
+}
+
+export interface Baked {
+  solid: THREE.BufferGeometry;
+  cloth: THREE.BufferGeometry;
+  glow: THREE.BufferGeometry;
+}
+
+const _x = new THREE.Vector3();
+const _y = new THREE.Vector3();
+const _z = new THREE.Vector3();
+const _p = new THREE.Vector3();
+const _ca = new THREE.Color();
+const _cb = new THREE.Color();
+
+/** Gamma-encoded bytes of linear values 0..1 in 4096 steps: the shader takes them back with pow(c, 2.2). */
+const GAMMA = Uint8Array.from({ length: 4096 }, (_, i) => Math.round(255 * (i / 4095) ** (1 / 2.2)));
+const toByte = (linear: number): number => GAMMA[Math.min(4095, Math.max(0, (linear * 4095) | 0))];
+
+interface Out {
+  pos: Float32Array;
+  nor: Float32Array;
+  col: Uint8Array;
+  wave: Float32Array | null;
+  n: number;
+}
+
+function newOut(verts: number, cloth: boolean): Out {
+  return {
+    pos: new Float32Array(verts * 3),
+    nor: new Float32Array(verts * 3),
+    col: new Uint8Array(verts * 4),
+    wave: cloth ? new Float32Array(verts * 4) : null,
+    n: 0,
+  };
+}
+
+/** Writes a part into `out`, posed by the item's basis (or as it is when `item` is null: already in PM). */
+function append(out: Out, part: Part, item: DressingItem | null, phase: number): void {
+  const count = part.pos.length / 3;
+  const s = item ? item.scale : 1;
+  if (item) {
+    _y.set(item.up[0], item.up[1], item.up[2]);
+    _z.set(item.forward[0], item.forward[1], item.forward[2]);
+    _x.crossVectors(_y, _z).normalize();
+    _ca.setHex(item.colours[0]);
+    _cb.setHex(item.colours[1]);
+  }
+  for (let i = 0; i < count; i++) {
+    const o = out.n + i;
+    const x = part.pos[i * 3];
+    const y = part.pos[i * 3 + 1];
+    const z = part.pos[i * 3 + 2];
+    const nx = part.nor[i * 3];
+    const ny = part.nor[i * 3 + 1];
+    const nz = part.nor[i * 3 + 2];
+    if (item) {
+      out.pos[o * 3] = item.pos[0] + s * (_x.x * x + _y.x * y + _z.x * z);
+      out.pos[o * 3 + 1] = item.pos[1] + s * (_x.y * x + _y.y * y + _z.y * z);
+      out.pos[o * 3 + 2] = item.pos[2] + s * (_x.z * x + _y.z * y + _z.z * z);
+      out.nor[o * 3] = _x.x * nx + _y.x * ny + _z.x * nz;
+      out.nor[o * 3 + 1] = _x.y * nx + _y.y * ny + _z.y * nz;
+      out.nor[o * 3 + 2] = _x.z * nx + _y.z * ny + _z.z * nz;
+    } else {
+      out.pos[o * 3] = x;
+      out.pos[o * 3 + 1] = y;
+      out.pos[o * 3 + 2] = z;
+      out.nor[o * 3] = nx;
+      out.nor[o * 3 + 1] = ny;
+      out.nor[o * 3 + 2] = nz;
+    }
+    const slot = part.slot[i];
+    const c = slot === 1 ? _ca : slot === 2 ? _cb : null;
+    const k = part.shade[i];
+    out.col[o * 4] = toByte((c ? c.r : part.rgb[i * 3]) * k);
+    out.col[o * 4 + 1] = toByte((c ? c.g : part.rgb[i * 3 + 1]) * k);
+    out.col[o * 4 + 2] = toByte((c ? c.b : part.rgb[i * 3 + 2]) * k);
+    out.col[o * 4 + 3] = Math.round(255 * Math.min(1, part.emit[i]));
+    if (out.wave && part.wave) {
+      const wx = part.wave[i * 4];
+      const wy = part.wave[i * 4 + 1];
+      const wz = part.wave[i * 4 + 2];
+      if (item) {
+        out.wave[o * 4] = s * (_x.x * wx + _y.x * wy + _z.x * wz);
+        out.wave[o * 4 + 1] = s * (_x.y * wx + _y.y * wy + _z.y * wz);
+        out.wave[o * 4 + 2] = s * (_x.z * wx + _y.z * wy + _z.z * wz);
+      } else {
+        out.wave[o * 4] = wx;
+        out.wave[o * 4 + 1] = wy;
+        out.wave[o * 4 + 2] = wz;
+      }
+      out.wave[o * 4 + 3] = part.wave[i * 4 + 3] + phase;
+    }
+  }
+  out.n += count;
+}
+
+function geometryOf(out: Out): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(out.pos.subarray(0, out.n * 3), 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(out.nor.subarray(0, out.n * 3), 3));
+  g.setAttribute('aColor', new THREE.BufferAttribute(out.col.subarray(0, out.n * 4), 4, true));
+  if (out.wave) g.setAttribute('aWave', new THREE.BufferAttribute(out.wave.subarray(0, out.n * 4), 4));
+  g.computeBoundingSphere();
+  return g;
+}
+
+/** How high a lamp's pool lies at a direction: on the ground, or on a pad's flat top where it stands over one. */
+function poolRadius(ground: BakeGround | null, near: readonly Spot[], dir: Vec3, fallback: number): number {
+  if (!ground) return fallback;
+  let r = ground.ground(dir).radius;
+  for (const spot of near) {
+    const s = SPOT_SHAPES[spot.kind];
+    const { x, z } = spotLocal(spot, dir);
+    if (Math.abs(x) < s.halfWidth && Math.abs(z) < s.halfLength) r = Math.max(r, Math.hypot(...spot.origin));
+  }
+  return r + 0.12;
+}
+
+const POOL_SIDES = 14;
+
+/**
+ * Bakes items into the three geometries, in PM. `ground` seats the lamps' pools on the terrain and the pads; without it
+ * (the kit page) they lie flat at the item's foot.
+ */
+export function bakeItems(items: readonly DressingItem[], ground: BakeGround | null): Baked {
+  // Bunting first: its triangles are made per item, in PM.
+  const bSolid = new Mesher(7);
+  const bCloth = new Mesher(8, true);
+  for (const it of items) {
+    if (it.kind === 'bunting' && it.to) buntingParts(it.pos, it.up, it.to, normalize(it.to), BUNTING, it.id * 1.7, bSolid, bCloth);
+  }
+  let nSolid = bSolid.part.pos.length / 3;
+  let nCloth = bCloth.part.pos.length / 3;
+  let nGlow = 0;
+  for (const it of items) {
+    const t = template(it.kind, it.variant);
+    nSolid += t.solid.pos.length / 3;
+    if (t.cloth) nCloth += t.cloth.pos.length / 3;
+    for (const g of t.glows) nGlow += 6 + (g.pool.radius > 0 ? POOL_SIDES * 3 : 0);
+  }
+  const solid = newOut(nSolid, false);
+  const cloth = newOut(nCloth, true);
+  const glowPos = new Float32Array(nGlow * 3);
+  const glowAttr = new Float32Array(nGlow * 4);
+  let ng = 0;
+  const glowVertex = (x: number, y: number, z: number, a: number, b: number, c: number, d: number) => {
+    glowPos[ng * 3] = x;
+    glowPos[ng * 3 + 1] = y;
+    glowPos[ng * 3 + 2] = z;
+    glowAttr[ng * 4] = a;
+    glowAttr[ng * 4 + 1] = b;
+    glowAttr[ng * 4 + 2] = c;
+    glowAttr[ng * 4 + 3] = d;
+    ng++;
+  };
+
+  append(solid, bSolid.part, null, 0);
+  append(cloth, bCloth.part, null, 0);
+  for (const it of items) {
+    const t = template(it.kind, it.variant);
+    append(solid, t.solid, it, 0);
+    if (t.cloth) append(cloth, t.cloth, it, it.id * 1.7);
+    if (!t.glows.length) continue;
+    _y.set(it.up[0], it.up[1], it.up[2]);
+    _z.set(it.forward[0], it.forward[1], it.forward[2]);
+    _x.crossVectors(_y, _z).normalize();
+    const at = (x: number, y: number, z: number): THREE.Vector3 =>
+      _p.set(it.pos[0], it.pos[1], it.pos[2]).addScaledVector(_x, x * it.scale).addScaledVector(_y, y * it.scale).addScaledVector(_z, z * it.scale);
+    for (const g of t.glows) {
+      const h = at(g.head[0], g.head[1], g.head[2]);
+      const size = g.size * it.scale;
+      for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, -1], [1, 1], [-1, 1]]) glowVertex(h.x, h.y, h.z, a, b, 1, size);
+      if (g.pool.radius <= 0) continue;
+      // The pads the pool may reach.
+      const lamp = normalize(it.pos);
+      const reach = Math.cos((g.pool.radius + Math.hypot(g.pool.x, g.pool.z) + 15) / (ground?.radius ?? 1e9));
+      const near = ground ? ground.spots.filter((sp) => sp.dir[0] * lamp[0] + sp.dir[1] * lamp[1] + sp.dir[2] * lamp[2] > reach) : [];
+      const ring: [number, number, number][] = [];
+      for (let k = 0; k <= POOL_SIDES; k++) {
+        const a = k === POOL_SIDES ? -1 : (k / POOL_SIDES) * Math.PI * 2;
+        const lx = g.pool.x + (a < 0 ? 0 : Math.cos(a) * g.pool.radius);
+        const lz = g.pool.z + (a < 0 ? 0 : Math.sin(a) * g.pool.radius);
+        const p = at(lx, 0.12, lz);
+        const dir = normalize([p.x, p.y, p.z]);
+        const r = poolRadius(ground, near, dir, Math.hypot(p.x, p.y, p.z));
+        ring.push([dir[0] * r, dir[1] * r, dir[2] * r]);
+      }
+      const c = ring[POOL_SIDES];
+      for (let k = 0; k < POOL_SIDES; k++) {
+        // Wound to face up (out of the ground): centre, then the ring the other way round from the angle.
+        const p = ring[(k + 1) % POOL_SIDES];
+        const q = ring[k];
+        glowVertex(c[0], c[1], c[2], 0, 0, 0, 1);
+        glowVertex(p[0], p[1], p[2], 0, 0, 0, 0);
+        glowVertex(q[0], q[1], q[2], 0, 0, 0, 0);
+      }
+    }
+  }
+  const glow = new THREE.BufferGeometry();
+  glow.setAttribute('position', new THREE.BufferAttribute(glowPos.subarray(0, ng * 3), 3));
+  glow.setAttribute('aGlow', new THREE.BufferAttribute(glowAttr.subarray(0, ng * 4), 4));
+  glow.computeBoundingSphere();
+  return { solid: geometryOf(solid), cloth: geometryOf(cloth), glow };
+}
+
+export class Dressing {
+  /** Everything drawn, in planet metres: add it under a group scaled to planet units (PlanetWorld.visuals). */
+  readonly group = new THREE.Group();
+  readonly layout: DressingLayout;
+  /** The items this quality draws (all of them but on low). */
+  readonly drawn: readonly DressingItem[];
+  readonly stats: DressingStats;
+  readonly uniforms: DressingUniforms;
+  readonly meshes: { solid: THREE.Mesh; cloth: THREE.Mesh; glow: THREE.Mesh };
+  private readonly disposables: { dispose(): void }[] = [];
+  private readonly size = new THREE.Vector2();
+
+  constructor(params: DressingParams) {
+    const t0 = performance.now();
+    const { world } = params;
+    this.layout = layoutDressing(world, params.seed ?? world.spec.params.seed, { keepClear: params.keepClear });
+    this.drawn = itemsToDraw(this.layout.items, params.quality);
+    const t1 = performance.now();
+    const baked = bakeItems(this.drawn, world);
+    const t2 = performance.now();
+
+    const mats = createDressingMaterials(params.light);
+    this.uniforms = mats.uniforms;
+    const solid = new THREE.Mesh(baked.solid, mats.solid);
+    const cloth = new THREE.Mesh(baked.cloth, mats.cloth);
+    const glow = new THREE.Mesh(baked.glow, mats.glow);
+    solid.name = 'DressingSolid';
+    cloth.name = 'DressingCloth';
+    glow.name = 'DressingGlow';
+    // They cast into the planet's sun shadows like the spots' pieces; the light does not.
+    solid.layers.enable(SHADOW_LAYER);
+    cloth.layers.enable(SHADOW_LAYER);
+    glow.renderOrder = 2;
+    glow.onBeforeRender = (renderer) => {
+      renderer.getDrawingBufferSize(this.size);
+      this.uniforms.uViewportH.value = this.size.y;
+    };
+    this.group.name = 'Dressing';
+    for (const m of [solid, cloth, glow]) {
+      m.matrixAutoUpdate = false;
+      m.visible = (m.geometry.getAttribute('position')?.count ?? 0) > 0;
+      this.group.add(m);
+    }
+    this.meshes = { solid, cloth, glow };
+    this.disposables.push(baked.solid, baked.cloth, baked.glow, mats.solid, mats.cloth, mats.glow);
+
+    const byKind: Record<string, number> = {};
+    for (const it of this.layout.items) byKind[it.kind] = (byKind[it.kind] ?? 0) + 1;
+    const tri = (g: THREE.BufferGeometry) => (g.getAttribute('position')?.count ?? 0) / 3;
+    const triangles = { solid: tri(baked.solid), cloth: tri(baked.cloth), glow: tri(baked.glow), total: 0 };
+    triangles.total = triangles.solid + triangles.cloth + triangles.glow;
+    this.stats = {
+      items: this.layout.items.length,
+      drawn: this.drawn.length,
+      byKind,
+      solids: this.layout.items.filter((it) => KIND_INFO[it.kind].solid).length,
+      triangles,
+      drawCalls: [solid, cloth, glow].filter((m) => m.visible).length,
+      ms: { layout: this.layout.ms, bake: t2 - t1, total: performance.now() - t0 },
+    };
+  }
+
+  /** Per frame: the time (seconds, for the flags) and the sun's direction in world space (PlanetView's uSunDir). */
+  update(time: number, sunDir: THREE.Vector3): void {
+    this.uniforms.uTime.value = time;
+    this.uniforms.uSunDir.value.copy(sunDir);
+  }
+
+  /**
+   * Colliders for every solid item (masts, flagpoles, the shack, the monument, bleachers, barriers, speakers), whether
+   * this quality draws it or not, on `body` in PM, registered with the park as plain ground. Returns them.
+   */
+  addColliders(
+    RAPIER: Rapier,
+    physics: RAPIER_NS.World,
+    body: RAPIER_NS.RigidBody,
+    park?: { addGround(collider: RAPIER_NS.Collider, name: string): void },
+  ): RAPIER_NS.Collider[] {
+    const out: RAPIER_NS.Collider[] = [];
+    const basis = new THREE.Matrix4();
+    const m = new THREE.Matrix4();
+    const pos = new THREE.Vector3();
+    const quat = new THREE.Quaternion();
+    const scl = new THREE.Vector3();
+    for (const it of this.layout.items) {
+      if (!KIND_INFO[it.kind].solid) continue;
+      _y.set(it.up[0], it.up[1], it.up[2]);
+      _z.set(it.forward[0], it.forward[1], it.forward[2]);
+      _x.crossVectors(_y, _z).normalize();
+      basis.makeBasis(_x, _y, _z).setPosition(it.pos[0], it.pos[1], it.pos[2]);
+      const s = it.scale;
+      for (const shape of template(it.kind, it.variant).colliders) {
+        let desc: RAPIER_NS.ColliderDesc;
+        if (shape.type === 'cylinder') {
+          m.copy(basis).multiply(new THREE.Matrix4().makeTranslation(shape.centre[0] * s, shape.centre[1] * s, shape.centre[2] * s));
+          desc = RAPIER.ColliderDesc.cylinder(shape.halfHeight * s, shape.radius * s);
+        } else {
+          m.copy(basis).multiply(new THREE.Matrix4().makeScale(s, s, s));
+          if (shape.matrix) m.multiply(shape.matrix);
+          m.multiply(new THREE.Matrix4().makeTranslation(shape.centre[0], shape.centre[1], shape.centre[2]));
+          desc = RAPIER.ColliderDesc.cuboid(shape.half[0] * s, shape.half[1] * s, shape.half[2] * s);
+        }
+        m.decompose(pos, quat, scl);
+        desc.setTranslation(pos.x, pos.y, pos.z).setRotation({ x: quat.x, y: quat.y, z: quat.z, w: quat.w }).setCollisionGroups(GROUND_GROUPS);
+        const c = physics.createCollider(desc, body);
+        park?.addGround(c, `dressing ${it.kind} ${it.id}`);
+        out.push(c);
+      }
+    }
+    return out;
+  }
+
+  dispose(): void {
+    this.group.removeFromParent();
+    for (const d of this.disposables) d.dispose();
+  }
+}

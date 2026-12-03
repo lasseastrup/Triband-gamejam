@@ -9,3 +9,4 @@ import actors from './actors.mjs';
 import hud from './hud.mjs';
 
 export const PAGES = [title, yard, yardPhone, yardGhosts, planet, actors, hud];
+PAGES.push((await import('./dressing.mjs')).default);
