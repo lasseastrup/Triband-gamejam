@@ -61,7 +61,9 @@ async function startVite(port) {
     // The browser's console comes back through Vite at warn level (shader compiler notes): errors only here.
     logLevel: 'error',
     clearScreen: false,
-    server: { port, strictPort: true, host: '127.0.0.1', open: false },
+    // No hot reload and no file watching: a test page must not reload in the middle of a run because someone (another
+    // agent, an editor) saved a file it imports. The run tests the code as it was when the page loaded.
+    server: { port, strictPort: true, host: '127.0.0.1', open: false, hmr: false, watch: null },
   });
   await server.listen();
   return { base: `http://127.0.0.1:${port}/`, close: () => server.close() };

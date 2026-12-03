@@ -342,7 +342,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   let server = null;
   let port = 5260;
   for (; port < 5280 && !server; port++) {
-    const s = await createServer({ root: ROOT, configFile: join(ROOT, 'vite.config.ts'), logLevel: 'error', clearScreen: false, server: { port, strictPort: true, host: '127.0.0.1' } });
+    const s = await createServer({ root: ROOT, configFile: join(ROOT, 'vite.config.ts'), logLevel: 'error', clearScreen: false, server: { port, strictPort: true, host: '127.0.0.1', hmr: false, watch: null } });
     try {
       await s.listen();
       server = s;
