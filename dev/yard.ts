@@ -2,7 +2,8 @@ import './yard.css';
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { SkatePark } from '../src/skate/park.js';
-import { GameInput } from '../src/game/input/Input';
+import { GameInput, type InputFrame, type InputSource } from '../src/game/input/Input';
+import { GRIND } from '../src/skate/tuning.js';
 import { collectErrors, scriptedInput } from '../src/game/testing';
 import { packBoard } from '../src/skate/mirror.js';
 import { playerColor } from '../src/rider/playerColors';
@@ -83,8 +84,11 @@ async function main(): Promise<void> {
   const input = new GameInput();
   const tracker = new ComboTracker();
   const gated = new GatedInput(input, () => tracker.stunned);
+  /** A test's scripted run (railJump) drives the board instead of the player's input while it lasts. */
+  let scripted: ((dt: number) => InputFrame) | null = null;
+  const source: InputSource = { sample: (dt) => (scripted ? scripted(dt) : gated.sample(dt)) };
   const headless = params.get('rider') === 'headless';
-  const rig = await SkaterRig.create({ RAPIER, world, park, parent: scene, input: gated, at: YARD_SPAWN, yaw: YARD_SPAWN.yaw, rider: headless ? 'headless' : 'bear', helmet: playerColor(0) });
+  const rig = await SkaterRig.create({ RAPIER, world, park, parent: scene, input: source, at: YARD_SPAWN, yaw: YARD_SPAWN.yaw, rider: headless ? 'headless' : 'bear', helmet: playerColor(0) });
   const ghosts = await makeGhosts(scene, Math.min(8, Math.max(0, Number(params.get('ghosts')) || 0)));
   if (params.get('unlock') === 'start') rig.board.unlocked = new Set(STARTING_TRICKS);
   const hud = new ComboOverlay();
@@ -348,15 +352,122 @@ async function main(): Promise<void> {
   }
   requestAnimationFrame(frame);
 
+  // ---- A scripted ollie beside a rail (the grind jump assist's check) ---------------------------------------------
+  type YardRail = { name: string; points: THREE.Vector3[] };
+  const rails = (park as unknown as { railList: YardRail[] }).railList;
+  const cam = (rig as unknown as { cam: { groundBasis(): { f: THREE.Vector3; r: THREE.Vector3 } } }).cam;
+  /** Per rail, the colliders of its piece; the ground. Found once, before anything is switched off (a query does not
+   * see a collider switched back on until the world steps). */
+  let pieces: Map<string, Set<number>> | null = null;
+  let groundHandle = -1;
+  const ownCollider = (c: RAPIER.Collider) => c.parent()?.handle === rig.board.chassis.body.handle;
+  function findPieces(): Map<string, Set<number>> {
+    const out = new Map<string, Set<number>>();
+    const hit = world.castRay(new RAPIER.Ray({ x: YARD_SPAWN.x, y: 2, z: YARD_SPAWN.z }, { x: 0, y: -1, z: 0 }), 5, true, undefined, undefined, undefined, rig.board.chassis.body);
+    groundHandle = hit ? hit.collider.handle : -1;
+    for (const rail of rails) {
+      const set = new Set<number>();
+      world.forEachCollider((c) => {
+        if (park.railOf(c) === rail) set.add(c.handle);
+      });
+      // The rest of the piece (posts, a ledge's body): what stands on the rail's line.
+      for (let i = 0; i + 1 < rail.points.length; i++) {
+        const a = rail.points[i], b = rail.points[i + 1];
+        const len = Math.hypot(b.x - a.x, b.z - a.z);
+        if (len < 1e-3) continue;
+        const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+        const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+        world.intersectionsWithShape({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 4 + 0.05, z: (a.z + b.z) / 2 }, q, new RAPIER.Cuboid(0.08, (a.y + b.y) / 4, len / 2), (c) => {
+          if (c.handle !== groundHandle && !ownCollider(c)) set.add(c.handle);
+          return true;
+        });
+      }
+      out.set(rail.name, set);
+    }
+    return out;
+  }
+  /** Every collider back on (after a solo run). */
+  let soloed = false;
+  function unsolo(): void {
+    if (!soloed) return;
+    world.forEachCollider((c) => c.setEnabled(true));
+    soloed = false;
+  }
+  /**
+   * An ollie beside a rail with the stick held at it, as a player goes for a grind: the board rolls in `side` metres to
+   * the rail's right (looking from its first point to its last; negative: its left), along it (`dir` 1) or back (-1),
+   * regular or fakie, at `speed`; it crouches for 0.5 s and pops so it comes down a little past the rail's middle; from
+   * just after the pop the stick points straight at the rail (in the world, whatever the camera is doing). `solo`
+   * (default) switches every other collider off for the run (the yard's flat bar has the long ledge 0.2 m off its
+   * right side, and fences stand in the way of a fast run-up); they come back on with the next place or run, or 3 s on.
+   */
+  function railJump(name: string, o: { side?: number; dir?: number; fakie?: boolean; speed?: number; solo?: boolean } = {}): void {
+    const rail = rails.find((r) => r.name === name);
+    if (!rail) throw new Error(`no rail ${name}`);
+    const side = o.side ?? 0.6, dir = o.dir ?? 1, speed = o.speed ?? 6;
+    const a = rail.points[0], b = rail.points[rail.points.length - 1];
+    const along = new THREE.Vector3(b.x - a.x, 0, b.z - a.z);
+    const len = along.length();
+    along.divideScalar(len);
+    const right = new THREE.Vector3(-along.z, 0, along.x);
+    const travel = along.clone().multiplyScalar(dir);
+    const HOLD = 0.5, AIR = 0.6;
+    const touch = (dir > 0 ? a : b).clone().addScaledVector(travel, 0.55 * len);
+    const start = touch.addScaledVector(travel, -speed * (AIR + HOLD)).addScaledVector(right, side);
+    unsolo();
+    pieces ??= findPieces();
+    if (o.solo ?? true) {
+      const keep = pieces.get(name) ?? new Set<number>();
+      world.forEachCollider((c) => {
+        if (!ownCollider(c) && c.handle !== groundHandle) c.setEnabled(keep.has(c.handle));
+      });
+      soloed = true;
+    }
+    const board = rig.board as unknown as { state: { isGrinding: boolean }; grind: { endGrind(launch: boolean): void } };
+    if (board.state.isGrinding) board.grind.endGrind(false);
+    const yaw = Math.atan2(travel.x, travel.z) + (o.fakie ? Math.PI : 0);
+    rig.place({ x: start.x, y: 0, z: start.z }, yaw);
+    rig.board.chassis.setLinearVelocity(travel.clone().multiplyScalar(speed));
+    let t = 0;
+    scripted = (dt) => {
+      t += dt;
+      if (t > 3) {
+        scripted = null;
+        unsolo();
+      }
+      let x = 0, y = 0;
+      // Not at the release itself: a stick then would be a flip gesture.
+      if (t > HOLD + 0.05 && t < HOLD + 1.6) {
+        const p = rig.board.chassis.position;
+        const across = Math.sign((a.x - p.x) * right.x + (a.z - p.z) * right.z);
+        const { f, r } = cam.groundBasis();
+        x = across * (r.x * right.x + r.z * right.z);
+        y = across * (f.x * right.x + f.z * right.z);
+      }
+      return { move: { x, y }, action: t <= HOLD };
+    };
+  }
+
   window.__game = {
     state,
     input: scriptedInput(input),
     /** Put the board somewhere still (x, z on the ground, yaw in radians). */
-    place: (x: number, z: number, yaw = 0) => rig.place({ x, y: 0, z }, yaw),
+    place: (x: number, z: number, yaw = 0) => {
+      scripted = null;
+      unsolo();
+      rig.place({ x, y: 0, z }, yaw);
+    },
     /** Put the board somewhere already rolling at `speed` m/s along `yaw` (a test's run-up to a rail). */
     launch: (x: number, z: number, yaw: number, speed: number) => {
+      scripted = null;
+      unsolo();
       rig.place({ x, y: 0, z }, yaw);
       rig.board.chassis.setLinearVelocity(new THREE.Vector3(Math.sin(yaw) * speed, 0, Math.cos(yaw) * speed));
+    },
+    railJump,
+    /** The grind jump assist on or off (Featherless's GrindJumpAssist, GRIND.jumpAssist). */
+    jumpAssist: (on: boolean) => {
+      (GRIND as { jumpAssist: boolean }).jumpAssist = on;
     },
     /** Stop the clock (true) or run it again; the page keeps drawing. */
     pause: (on: boolean) => {

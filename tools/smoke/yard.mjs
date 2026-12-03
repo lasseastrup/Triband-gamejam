@@ -310,6 +310,38 @@ export default {
       if (locked && !locked.detail) c.pass('a locked heelflip pops as a plain ollie');
       else c.fail(`the locked heelflip: ${locked ? `ollie (${locked.detail})` : 'no ollie'}`);
 
+      // ---- The grind jump assist from either side of the flat bar: an ollie 0.6 m off it with the stick held at it
+      // comes down in a grind, from the right and from the left, regular and fakie; without the assist, it does not. The
+      // flat bar rides solo (the ledge stands 0.2 m off its right side) --------------------------------------------------
+      const jumps = [
+        { side: 0.6, dir: 1, fakie: false, on: true },
+        { side: -0.6, dir: 1, fakie: false, on: true },
+        { side: 0.6, dir: -1, fakie: true, on: true },
+        { side: -0.6, dir: -1, fakie: true, on: true },
+        { side: 0.6, dir: 1, fakie: false, on: false },
+        { side: -0.6, dir: 1, fakie: false, on: false },
+      ];
+      for (const j of jumps) {
+        t0 = (await state(page)).time;
+        await page.evaluate((o) => {
+          window.__game.jumpAssist(o.on);
+          window.__game.railJump('FlatBar', { side: o.side, dir: o.dir, fakie: o.fakie, speed: 6 });
+        }, j);
+        s = await runGameTime(page, 2.2);
+        // Only a grind the ollie comes down in counts (not riding into the bar after landing beside it).
+        const after = s.events.filter((e) => e.t > t0);
+        const pop = after.findIndex((e) => e.type === 'ollie');
+        const down = after.findIndex((e, i) => i > pop && (e.type === 'land' || e.type === 'grindStart'));
+        const grind = pop >= 0 && down >= 0 && after[down].type === 'grindStart' ? after[down].detail || 'grind' : null;
+        const what = `ollie 0.6 m to the flat bar's ${j.side > 0 ? 'right' : 'left'}, ${j.fakie ? 'fakie' : 'regular'}, ${j.dir > 0 ? 'along' : 'back along'} it, stick at it, assist ${j.on ? 'on' : 'off'}`;
+        if (pop < 0) c.fail(`${what}: no ollie`);
+        else ((j.on ? !!grind : !grind) ? c.pass : c.fail)(`${what}: ${grind ? `grinds (${grind})` : 'no grind'}`);
+      }
+      await page.evaluate(() => {
+        window.__game.jumpAssist(true);
+        window.__game.place(-1.2, 8.6, 0);
+      });
+
       s = await state(page);
       if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
 
