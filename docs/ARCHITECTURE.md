@@ -29,8 +29,8 @@ Everything else is new and written in TypeScript.
 
 ```
 index.html            the game
-dev/                  development pages (yard.html: the skateboard on flat ground, for regression; hud.html: every
-                      state of the interface)
+dev/                  development pages (yard.html: the skateboard on flat ground, for regression; planet.html: one
+                      skater on a round's world; hud.html: every state of the interface)
 src/
   core/ planet/ render/ app/    Tinyplanet (generator, renderer, render loop)
   skate/                        the vendored skateboard (JS) and its UPSTREAM.md
@@ -43,8 +43,9 @@ src/
     room/                       the authoritative room simulation (Room), transport-agnostic
     world/                      what a world is: seed -> params, radius in metres, spawn points, skate spots layout
   net/                          the client's side: Connection (WebSocket or in-page loopback), Session, snapshots
-  world/                        the planet as a skate world on the client: colliders, frame, spots, water
-                                (starts from Tinyplanet's flight game: Surface, PropField)
+  world/                        the planet as a skate world on the client: PlanetWorld (colliders, spots), LocalSkater
+                                (the rolling frame, camera, sun, water), FrameGroup
+                                (Surface and PropField are Tinyplanet's flight game's, unused by the skate world)
   rider/                        the bear, the skater rig (board + rider + camera + audio), remote skaters
   game/                         composition root: states, local player, round flow, input
   gameplay/                     drawing the shared state: enemies, pickups, blasts, damage numbers
@@ -104,15 +105,20 @@ physics step costs about 0.3 ms, and the body stays on the surface for a full la
 
 Consequences every part must respect:
 
-- **The local Rapier world is the local skater's flat frame.** It holds one kinematic "planet" body carrying every
-  static collider (terrain trimesh, props, skate spots), defined in PM as that body's local coordinates and posed at
-  `(q, c)`, plus the local board's chassis. Nothing else simulates.
+- **The local Rapier world is the local skater's flat frame** (`world/PlanetWorld.ts`). It holds one "planet" body
+  carrying every static collider (terrain trimesh, props, skate spots), defined in PM as that body's local
+  coordinates and posed at `(q, c)` after every tick, plus the local board's chassis. Nothing else simulates. The
+  body is fixed, not kinematic: a fixed body always reports zero velocity, and the board's contacts and impact events
+  must see ground that is at rest.
+- **Rapier steps at the board's tick**, `PHYSICS_DT` = 0.02 s (Featherless's 50 Hz, which every tuning number is
+  for). Upstream's web port left Rapier at its default 1/60 s, so its board travelled 5/6 of what its speed said.
 - **Anything the skate code remembers about static geometry across ticks must be stored in PM and converted on use**
   (a rail's knots, a transition's top edge). A world position kept in F goes stale at `speed / R` radians per second.
-  Values re-read every tick (probe hits) are fine.
+  Values re-read every tick (probe hits) are fine. `world/PlanetPark.ts` does this for the vendored code: its rails
+  and surfaces keep PM and answer in the current frame on every call.
 - **A remote skater is drawn in the sender's flat frame.** The sender ships its frame `(q, c)` with its board pack
-  (in its own F). The receiver parents the ghost board and rider under a group built from that frame. The rider and
-  board code runs unchanged for remote skaters too.
+  (in its own F). The receiver parents the ghost board and rider under a `world/FrameGroup` set to that frame. The
+  rider and board code runs unchanged for remote skaters too.
 - **Things bound to the ground travel as directions.** Enemies, pickups and spawn points are unit vectors from the
   planet's centre; whoever needs a height seats them on the terrain. Players travel as full PM positions because
   they jump.
@@ -123,9 +129,20 @@ Consequences every part must respect:
 
 ## One world for everyone
 
-The world a round is played on is a pure function of its seed (`shared/world`): the planet's parameters, its radius
-in metres, the terrain mesh, the props and the skate spots. Every client and the room build the same one, because a
-rail has to be in the same place on every screen.
+The world a round is played on is a pure function of its seed (`shared/world`, `GameWorld`): the planet's
+parameters, its radius in metres, the terrain mesh, the props, the sea's surface and the skate spots. Every client
+and the room build the same one, because a rail has to be in the same place on every screen.
+
+- **Skate spots** (`shared/world/spots.ts`) are laid out from the seed: single pieces and lines of up to three along
+  a great circle on flat mainland, and a funbox with one big piece in each village. Each spot is a pad fitted to the
+  ground, and the trees and rocks that stood on it are taken out of the world's props before anyone draws or collides
+  with them. Spawn points keep clear of spots.
+- **The renderer does not make a world of its own.** The game creates the `App` with `externalWorld` and hands it
+  the GameWorld's terrain and props with `app.showWorld`; only the moons still come from the App's generator.
+- **What is solid** (`world/propColliders.ts`): the terrain, rocks, cacti, houses and towers (their hulls), the foot
+  of every tree's trunk and the middle of a conifer. Leaves and bushes are not: a wood is a slalom, not a wall.
+- **The sea is out of bounds**: a board that goes under the water bails and is put back on the nearest shore
+  (`world/LocalSkater.ts`, which also catches falling through the world and flying off it).
 
 So the terrain's mesh frequency and the prop budget are constants (`shared/world/constants.ts`), **not** render
 quality settings. Quality only changes shading: pixel ratio, MSAA, shadows, clouds, atmosphere steps.
@@ -248,6 +265,9 @@ has the calls in the order a game makes them.
     test can ride, ollie and grind without a human.
 - `dev/yard.html` rides the board on flat ground with the upstream park pieces. If skating feels different on the
   planet than in the yard, the planet is wrong. Its `__game` also has `place(x, z, yaw)` and `debug`.
+- `dev/planet.html` (`?seed=`, `?quality=`) is one skater on a round's world with nothing else: the pattern for
+  composing App + GameWorld + PlanetWorld + LocalSkater. Its smoke module holds the planet to the yard's top speed
+  and ollie, rides a full lap, grinds every kind of rail, and rides into the sea, a house and trees.
 - The `__game` types and the scripted input live in `src/game/testing.ts`.
 
 ## Conventions

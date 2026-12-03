@@ -1,0 +1,111 @@
+import * as THREE from 'three';
+import type { PlanetView } from '../render/PlanetView';
+import { SHADOW_LAYER } from '../render/SunShadow';
+
+/**
+ * Light for the things that are not the planet (the board, the bear, the spots' pieces, later enemies), which use
+ * ordinary three.js materials (the toon look). The planet's own shaders take their light from its uniforms and set up
+ * no three.js lights, so these follow the planet's sun: a directional sun along `uSunDir` in the colour the planet's
+ * shaders give sunlight at the ground (uSunColor through the atmosphere), and a sky / ground fill from `uSkyLight`.
+ *
+ * three.js divides diffuse light by π (its physically based Lambert), the planet's shaders do not: hence the π, so a
+ * white thing on the planet is about as bright as a white house wall beside it. MATCH is the measured remainder.
+ */
+const MATCH = { sun: 1, sky: 1 };
+
+const _p = new THREE.Vector3();
+const _c = new THREE.Color();
+
+export class PlanetLight {
+  readonly sun = new THREE.DirectionalLight(0xffffff, 1);
+  readonly sky = new THREE.HemisphereLight(0xffffff, 0x000000, 1);
+  /** The sunlight reaching the ground at the last point lit (linear RGB, the planet shaders' units). */
+  readonly sunAtGround = new THREE.Color();
+
+  constructor(private readonly planet: PlanetView, scene: THREE.Object3D) {
+    this.sun.name = 'PlanetSun';
+    this.sky.name = 'PlanetSky';
+    scene.add(this.sun, this.sun.target, this.sky);
+  }
+
+  /**
+   * Lights a neighbourhood around `at` (world space) whose ground faces `up` (world space). Call every frame after the
+   * planet's sun direction is set.
+   */
+  update(at: THREE.Vector3, up: THREE.Vector3): void {
+    const u = this.planet.uniforms;
+    const sunDir = u.uSunDir.value;
+    sunTransmittance(this.planet, at, sunDir, this.sunAtGround).multiply(u.uSunColor.value);
+    // The planet fades the sun out over the terminator; so does this, by the sun's height over the local horizon.
+    const sunDot = sunDir.dot(up);
+    const day = THREE.MathUtils.smoothstep(sunDot, -0.07, 0.12);
+    this.sun.color.copy(this.sunAtGround).multiplyScalar(Math.PI * MATCH.sun * day);
+    this.sun.intensity = 1;
+    this.sun.target.position.copy(at);
+    this.sun.position.copy(at).addScaledVector(sunDir, 0.1);
+    this.sun.target.updateMatrixWorld();
+
+    // skyLight(N, up) = uSkyLight · day · (0.55 + 0.45 N·up), plus the ambient term, as the props shader lights.
+    const skyDay = THREE.MathUtils.smoothstep(sunDot, -0.18, 0.3);
+    const ambient = u.uAmbient.value;
+    this.sky.color.copy(u.uSkyLight.value).multiplyScalar(skyDay).add(ambient).multiplyScalar(Math.PI * MATCH.sky);
+    this.sky.groundColor.copy(_c.copy(u.uSkyLight.value).multiplyScalar(0.1 * skyDay)).add(ambient).multiplyScalar(Math.PI * MATCH.sky);
+    this.sky.intensity = 1;
+    this.sky.position.copy(up);
+  }
+
+  dispose(): void {
+    this.sun.removeFromParent();
+    this.sun.target.removeFromParent();
+    this.sky.removeFromParent();
+    this.sun.dispose();
+    this.sky.dispose();
+  }
+}
+
+/**
+ * The planet shaders' `sunTransmittance(p)` (render/shaders/common.ts) on the CPU: the sun's colour filter after the
+ * atmosphere, at world point `p`.
+ */
+export function sunTransmittance(planet: PlanetView, p: THREE.Vector3, sunDir: THREE.Vector3, out: THREE.Color): THREE.Color {
+  const u = planet.uniforms;
+  out.setRGB(1, 1, 1);
+  if (u.uAtmoOn.value < 0.5) return out;
+  const centre = u.uPlanetCenter.value;
+  const outer = u.uAtmoOuter.value;
+  // Ray p + t·sunDir against the atmosphere's outer sphere.
+  const ocx = p.x - centre.x;
+  const ocy = p.y - centre.y;
+  const ocz = p.z - centre.z;
+  const b = ocx * sunDir.x + ocy * sunDir.y + ocz * sunDir.z;
+  const cc = ocx * ocx + ocy * ocy + ocz * ocz - outer * outer;
+  const h = b * b - cc;
+  if (h < 0) return out;
+  const t0 = Math.max(-b - Math.sqrt(h), 0);
+  const t1 = -b + Math.sqrt(h);
+  if (t1 <= t0) return out;
+  const steps = 8;
+  const len = (t1 - t0) / steps;
+  let odR = 0;
+  let odM = 0;
+  for (let i = 0; i < steps; i++) {
+    _p.copy(p).addScaledVector(sunDir, t0 + len * (i + 0.5));
+    const hgt = Math.max(_p.distanceTo(centre) - u.uAtmoInner.value, 0);
+    odR += Math.exp(-hgt / u.uScaleR.value);
+    odM += Math.exp(-hgt / u.uScaleM.value);
+  }
+  const bR = u.uBetaR.value;
+  const bM = u.uBetaM.value;
+  return out.setRGB(
+    Math.exp(-(bR.x * odR + bM.x * 1.1 * odM) * len),
+    Math.exp(-(bR.y * odR + bM.y * 1.1 * odM) * len),
+    Math.exp(-(bR.z * odR + bM.z * 1.1 * odM) * len),
+  );
+}
+
+/** Makes every mesh under `root` cast sun shadows onto the planet (the planet's own shadow pass). */
+export function castPlanetShadows(root: THREE.Object3D): void {
+  root.traverse((o) => {
+    if ((o as THREE.Mesh).isMesh) o.layers.enable(SHADOW_LAYER);
+  });
+}

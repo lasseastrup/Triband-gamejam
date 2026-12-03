@@ -30,12 +30,18 @@ A frame is `{ q, c }` with `x_F = q · x_PM + c`.
   while the main landmass is under 40 % of the planet or under 80 % of the land. If you know the attempt (the room
   sends it), `new GameWorld(worldSpec(seed, attempt))` skips the rejected ones.
 - `GameWorld`: `radius` (R, metres), `terrain` (the generator's `TerrainResult`: draw and collide with
-  `terrain.mesh`), `props` (`placeProps` output), `seaLevel`, `villages` (`dir`, `radius` in metres), `spawnPoints`
-  (unit dirs: flat mainland clear of props), `ground(dir)` (`radius` m, `height`, `normal`, `land`),
+  `terrain.mesh`), `props` (`placeProps` output, minus the trees and rocks that stood on a spot), `seaLevel`,
+  `waterRadius` (the sea's surface, metres from the centre), `villages` (`dir`, `radius` in metres), `spots`,
+  `spawnPoints` (unit dirs: flat mainland clear of props and spots), `ground(dir)` (`radius` m, `height`,
+  `normal`, `land`),
   `groundRadius(dir)`, `isLand(dir)`, `slope(dir)`, `onMainland(dir)`, `nearestVertex(dir, hint)`, `mainland`
   (per vertex), `randomDrySpot(rng, avoid, minMetres)`, `farthestSpawn(rng, avoid, goodEnough)`,
   `nearestShore(dir)` (`{ dir, heading }`, a little inland, heading away from the water).
-- Skate spots are not here yet; when they are, spawn points should keep clear of them.
+- Skate spots (`spots.ts`): `layoutSpots(world, seed)` gives `{ spots, cleared }`, which GameWorld applies. A
+  `Spot` is a `kind` (`SPOT_SHAPES`: its pad's half width and length), a unit `dir`, the pad's `origin` (planet
+  metres), `up` and `heading` (`spotAxes` gives the three axes), its `village` (-1 for none) and its `line` (spots laid
+  out as one line share a number). The client builds the pieces from the same list (`src/world/spotPieces.ts`); the
+  room only needs to keep things off the pads.
 
 ## Rules (`rules/`)
 

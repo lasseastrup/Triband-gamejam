@@ -1,0 +1,11 @@
+/* The planet page: the yard's page styles (debug readout, help line, trick HUD) plus the App's viewport. */
+#viewport {
+  position: fixed;
+  inset: 0;
+  touch-action: none;
+}
+#viewport canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}

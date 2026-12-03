@@ -1,11 +1,20 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Planet · Shred Planet</title>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="theme-color" content="#262626" />
+    <link rel="icon" type="image/svg+xml" href="../favicon.svg" />
+    <title>Shred Planet · Planet</title>
   </head>
   <body>
-    <!-- Placeholder: the planet phase replaces this page (the skateboard on the planet, no rules). -->
+    <div id="viewport"></div>
+    <div id="loading">Rolling out the planet…</div>
+    <pre id="debug"></pre>
+    <div id="help">
+      <span class="keys">WASD or arrows push and steer · hold Space to crouch, let go to ollie · R respawns · ?seed=&lt;n&gt; ?quality=low|medium|high</span>
+      <span class="touch-help">Drag on the left to push and steer · hold the button to crouch, let go to ollie</span>
+    </div>
+    <script type="module" src="./planet.ts"></script>
   </body>
 </html>

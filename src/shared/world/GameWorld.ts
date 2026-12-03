@@ -6,12 +6,13 @@
 import { Rng, mixSeed } from '../../core/rng';
 import { generateTerrain, type TerrainResult } from '../../planet/generator';
 import { buildNeighbors } from '../../planet/icosphere';
-import { shapeParamsOf } from '../../planet/params';
-import { placeProps, sampleSurface, type PropPlacement, type SurfaceHit } from '../../planet/props';
+import { effectiveHeightScale, shapeParamsOf } from '../../planet/params';
+import { placeProps, sampleSurface, type PropPlacement, type PropSet, type SurfaceHit } from '../../planet/props';
 import { arcMetres, dot, normalize, tangentToward, type Vec3 } from '../math';
 import { anyTangent } from '../frame';
 import { MAX_PROPS, TERRAIN_FREQUENCY } from './constants';
 import { worldSpec, type WorldSpec } from './spec';
+import { layoutSpots, SPOT_SHAPES, SPOT_SKIRT, type Spot } from './spots';
 
 /** The sea is out of bounds, so play happens on one connected landmass; these say when it is big enough. */
 export const LANDMASS = {
@@ -30,6 +31,8 @@ const SPAWN = {
   maxSlope: 0.2,
   clearOfProps: 3,
   clearOfHouses: 6,
+  /** Metres beyond a spot's pad and skirt. */
+  clearOfSpots: 3,
   tries: 1500,
 };
 
@@ -74,6 +77,10 @@ export class GameWorld {
   readonly mainlandShare: number;
   readonly spawnPoints: readonly Vec3[];
   readonly villages: readonly Village[];
+  /** The skate spots (spots.ts); spawn points keep clear of them. */
+  readonly spots: readonly Spot[];
+  /** The sea's surface: its distance from the centre in metres (where the renderer draws the ocean). */
+  readonly waterRadius: number;
   /** Milliseconds the terrain and props took to build. */
   readonly buildMs: number;
 
@@ -135,6 +142,13 @@ export class GameWorld {
     }
 
     this.villages = this.props.villages.map((v) => ({ dir: normalize(v.dir), radius: v.radius * this.radius }));
+    // The mesh's radius is 1 + height · relief (generator.ts); the renderer draws the sea at the sea level's radius.
+    const relief = effectiveHeightScale(shapeParamsOf(spec.params, TERRAIN_FREQUENCY));
+    this.waterRadius = this.radius * (1 + this.seaLevel * relief);
+    const layout = layoutSpots(this, spec.params.seed);
+    this.spots = layout.spots;
+    // The trees and rocks that stood where the spots are go, before anyone draws or collides with them.
+    for (const [si, gone] of layout.cleared) removeProps(this.props.sets[si], gone);
     this.spawnPoints = this.findSpawnPoints();
   }
 
@@ -305,6 +319,11 @@ export class GameWorld {
         solid.push({ dir: normalize([set.positions[i * 3], set.positions[i * 3 + 1], set.positions[i * 3 + 2]]), clear });
       }
     }
+    // Nobody spawns on a pad or in front of a ramp.
+    for (const s of this.spots) {
+      const shape = SPOT_SHAPES[s.kind];
+      solid.push({ dir: s.dir, clear: Math.hypot(shape.halfWidth, shape.halfLength) + SPOT_SKIRT + SPAWN.clearOfSpots });
+    }
     const points: Vec3[] = [];
     for (let i = 0; i < SPAWN.tries && points.length < SPAWN.count; i++) {
       const d = this.vertexDir(this.mainlandVerts[Math.floor(rng.next() * this.mainlandVerts.length)]);
@@ -386,4 +405,25 @@ function cellOf(x: number, y: number, z: number): number {
   const i = Math.min(CELLS - 1, Math.floor(((u + 1) / 2) * CELLS));
   const j = Math.min(CELLS - 1, Math.floor(((v + 1) / 2) * CELLS));
   return (face * CELLS + i) * CELLS + j;
+}
+
+/** Removes instances from a prop set in place (the arrays keep their length; `count` shrinks). */
+function removeProps(set: PropSet, indices: readonly number[]): void {
+  const gone = new Set(indices);
+  const per: Array<[Float32Array | Uint8Array, number]> = [
+    [set.positions, 3],
+    [set.ups, 3],
+    [set.forwards, 3],
+    [set.scales, 1],
+    [set.colors, 3],
+    [set.colors2, 3],
+    [set.variants, 1],
+  ];
+  let n = 0;
+  for (let i = 0; i < set.count; i++) {
+    if (gone.has(i)) continue;
+    if (n !== i) for (const [a, k] of per) a.copyWithin(n * k, i * k, i * k + k);
+    n++;
+  }
+  set.count = n;
 }

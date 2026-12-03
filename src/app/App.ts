@@ -37,6 +37,16 @@ export interface CameraRig {
 
 const FOV = 35;
 
+/** Shred Planet: how the App gets its world. */
+export interface AppOptions {
+  /**
+   * The game builds the round's world itself (src/shared/world: the same terrain and props for every player and the
+   * room) and hands it over with `showWorld`; the App then never generates terrain or places props of its own, so
+   * there is one world, not a second, different one. Moons are still generated here: they are only scenery.
+   */
+  externalWorld?: boolean;
+}
+
 export class App {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -79,6 +89,7 @@ export class App {
     private readonly container: HTMLElement,
     initial: PlanetParams,
     level: QualityLevel,
+    private readonly options: AppOptions = {},
   ) {
     this.params = sanitizeParams(initial);
     this.quality = qualitySettings(level);
@@ -133,7 +144,7 @@ export class App {
     this.planet.applyParams(this.params);
     this.applyLook();
     this.space.build(this.renderer, this.scene, this.params.seed);
-    this.regenerate({ terrain: true, moons: true }, true);
+    this.regenerate({ terrain: !options.externalWorld, moons: true }, true);
 
     window.addEventListener('resize', this.onResize);
     // Phones can fire 'resize' for a rotation before the new layout is in place, and not again
@@ -335,6 +346,12 @@ export class App {
   }
 
   private regenerate(what: { terrain: boolean; moons: boolean }, preview: boolean): void {
+    // Shred Planet: with an external world, only the moons come from the generator.
+    if (this.options.externalWorld) {
+      if (!what.moons) return;
+      what = { terrain: false, moons: true };
+      preview = false;
+    }
     const shape = shapeParamsOf(this.params, this.quality.maxFrequency);
     if (preview && what.terrain && !shape.lowPoly) {
       this.generator.request(shape, what, true);
@@ -350,6 +367,7 @@ export class App {
   }
 
   private scheduleFull(what: { terrain: boolean; moons: boolean }, delay: number): void {
+    if (this.options.externalWorld) return;
     window.clearTimeout(this.fullTimer);
     this.fullPending = true;
     this.fullTimer = window.setTimeout(() => {
@@ -363,8 +381,30 @@ export class App {
     this.propTimer = window.setTimeout(() => this.updateProps(), delay);
   }
 
+  /**
+   * Shred Planet: shows a world built elsewhere (its parameters, its terrain and its props, as GameWorld holds them).
+   * Needs `externalWorld`.
+   */
+  showWorld(params: PlanetParams, terrain: TerrainResult, props: PropPlacement): void {
+    const next = sanitizeParams(params, this.params);
+    const seedChanged = next.seed !== this.params.seed;
+    this.params = next;
+    this.planet.applyParams(next);
+    this.applyLook();
+    if (seedChanged) this.space.build(this.renderer, this.scene, next.seed);
+    const shape = shapeParamsOf(next, this.quality.maxFrequency);
+    this.planet.setTerrain(terrain, effectiveHeightScale(shape), shape.lowPoly);
+    this.planet.setProps(props);
+    this.regenerate({ terrain: false, moons: true }, false);
+    this.hasTerrain = true;
+    this.frameCamera(false);
+    this.events.generated?.(terrain);
+    this.events.props?.(props);
+  }
+
   /** (Re)place trees, rocks and houses on the current terrain mesh. */
   private updateProps(): void {
+    if (this.options.externalWorld) return;
     window.clearTimeout(this.propTimer);
     const g = this.planet.terrain.geometry;
     const pos = g.getAttribute('position') as THREE.BufferAttribute | undefined;
