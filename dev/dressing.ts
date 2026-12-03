@@ -12,7 +12,7 @@ import { PlanetLight } from '../src/world/PlanetLight';
 import { PlanetWorld } from '../src/world/PlanetWorld';
 import { makePieceTemplates } from '../src/world/spotPieces';
 import { Dressing, bakeItems } from '../src/dressing/Dressing';
-import { DRESSING_KINDS, KIND_INFO, RAIL_CLEAR, SPAWN_CLEAR, inSpotLane, layoutDressing, type DressingItem } from '../src/dressing/layout';
+import { DRESSING_KINDS, KIND_INFO, RAIL_CLEAR, SPAWN_CLEAR, SPAWN_RUN, SPAWN_RUN_HALF, inSpotLane, layoutDressing, type DressingItem } from '../src/dressing/layout';
 import { createDressingMaterials } from '../src/dressing/material';
 import { TEAM_PAIRS } from '../src/dressing/palette';
 
@@ -23,7 +23,8 @@ import { TEAM_PAIRS } from '../src/dressing/palette';
  * times, and the same layout twice.
  *
  * Query options: `?seed=<n>` (default 1234), `?quality=low|medium|high`, `?kit`, `?view=village|spot|orbit-day|orbit-night|monument`,
- * `?cold` (no Dressing.prewarm while loading: the first build pays for the models).
+ * `?cold` (no Dressing.prewarm while loading: the first build pays for the models), `?terraform=1|0` (the poured planet
+ * on or off, whatever the shared world's TERRAFORM switch says).
  */
 
 const params = new URLSearchParams(location.search);
@@ -58,7 +59,8 @@ async function planetPage(): Promise<void> {
   const seed = params.get('seed') && Number.isInteger(Number(params.get('seed'))) ? Number(params.get('seed')) >>> 0 : 1234;
   const quality = qualityFrom(params.get('quality'));
   await RAPIER.init();
-  const world: GameWorld = buildGameWorld(seed);
+  // `?terraform=1` (or 0) overrides the shared world's switch (TERRAFORM) for this page.
+  const world: GameWorld = buildGameWorld(seed, params.has('terraform') ? { terraform: params.get('terraform') !== '0' } : {});
   // The game would prewarm while the round loads (the kit, and the layout of its world); `?cold` shows the first
   // build without it.
   const prewarmMs = params.has('cold') ? 0 : Dressing.prewarm(world);
@@ -135,6 +137,14 @@ async function planetPage(): Promise<void> {
     const at = normalize(add(firstMast.pos, scale(firstMast.forward, 4.5)));
     places.push({ name: `lamp (${firstMast.at})`, target: at, side: firstMast.forward, yaw: -1.05, pitch: 0.5, dist: 16 });
   }
+  // On a poured planet: a plaza (the one with a stall), a bowl, and the Loop under one of its masts.
+  for (const kind of ['plaza', 'bowl'] as const) {
+    const lfs = world.landforms.filter((lf) => lf.kind === kind);
+    const lf = lfs.find((l) => items().some((it) => it.at === `${kind} ${l.id}` && (it.kind === 'shop' || it.kind === 'bleachers'))) ?? lfs[0];
+    if (lf) places.push({ name: `${kind} ${lf.id}`, target: lf.centre, side: tangent(lf.centre), yaw: 0.5, pitch: 0.5, dist: 34 });
+  }
+  const loopMast = items().find((it) => it.kind === 'floodlight' && it.at === 'loop');
+  if (loopMast) places.push({ name: 'loop', target: normalize(add(loopMast.pos, scale(loopMast.forward, 6))), side: loopMast.forward, yaw: -1.3, pitch: 0.32, dist: 22 });
   if (!places.length) places.push({ name: 'spawn', target: world.spawnPoints[0], side: tangent(world.spawnPoints[0]), yaw: 0, pitch: 0.4, dist: 20 });
 
   // ---- The camera and the sun -----------------------------------------------------------------------------------
@@ -193,6 +203,11 @@ async function planetPage(): Promise<void> {
       const i = places.findIndex((p) => p.name === 'monument');
       go(i >= 0 ? i : 0);
       cam.night = false;
+    } else if (name === 'plaza' || name === 'bowl' || name === 'loop-night' || name === 'plaza-night') {
+      const want = name.split('-')[0];
+      const i = places.findIndex((p) => p.name.startsWith(want));
+      go(i >= 0 ? i : 0);
+      cam.night = name.endsWith('night');
     } else if (name === 'orbit-day' || name === 'orbit-night') {
       cam.mode = 'orbit';
       cam.night = name === 'orbit-night';
@@ -345,7 +360,7 @@ async function planetPage(): Promise<void> {
   function debugText(): string {
     const s = dressing.stats;
     return [
-      `seed ${seed} · R ${R.toFixed(1)} m · ${quality} · ${fps.toFixed(0)} fps · ${frameMs.toFixed(2)} ms rig`,
+      `seed ${seed}${world.landforms.length ? ' (poured)' : ''} · R ${R.toFixed(1)} m · ${quality} · ${fps.toFixed(0)} fps · ${frameMs.toFixed(2)} ms rig`,
       `${cam.mode === 'orbit' ? 'orbit' : places[cam.place]?.name} · ${cam.night ? 'night' : 'day'}`,
       `dressing: ${s.drawn}/${s.items} items · ${s.triangles.total} triangles · ${calls.lastMain} + ${calls.lastShadow} draws`,
       `built in ${s.ms.total.toFixed(1)} ms (layout ${s.ms.layout.toFixed(1)}, bake ${s.ms.bake.toFixed(1)}) · ${colliders.length} colliders`,
@@ -358,6 +373,15 @@ async function planetPage(): Promise<void> {
     return {
       mode: 'planet',
       seed,
+      /** A poured planet (landforms), and how many of them of each kind. */
+      poured: world.landforms.length > 0,
+      landforms: world.landforms.reduce<Record<string, number>>((m, lf) => ((m[lf.kind] = (m[lf.kind] ?? 0) + 1), m), {}),
+      /** What stands by the landforms: per kind, round the plazas, the bowls, along the Loop. */
+      byLandform: items().reduce<Record<string, number>>((m, it) => {
+        const k = /^(plaza|bowl|loop)/.exec(it.at)?.[1];
+        if (k) m[`${k} ${it.kind}`] = (m[`${k} ${it.kind}`] ?? 0) + 1;
+        return m;
+      }, {}),
       quality,
       radius: round(R),
       fps: round(fps, 10),
@@ -368,6 +392,8 @@ async function planetPage(): Promise<void> {
       drawn: s.drawn,
       byKind: s.byKind,
       solids: s.solids,
+      /** Items low quality always draws (not detail: everything solid, signs). */
+      kept: items().filter((it) => !KIND_INFO[it.kind].detail).length,
       triangles: s.triangles,
       meshes: s.drawCalls,
       drawCalls: { main: calls.lastMain, shadow: calls.lastShadow },
@@ -387,6 +413,11 @@ async function planetPage(): Promise<void> {
     let minRail = Infinity;
     let minSpawn = Infinity;
     let checked = 0;
+    // The runs ahead of the spawn points (a poured planet hands headings), a point a metre.
+    const runs: Vec3[] = world.spawnHeadings.flatMap((h, i) => {
+      const d = normalize(world.spawnPoints[i]);
+      return Array.from({ length: SPAWN_RUN + 1 }, (_, m) => normalize(add(scale(d, Math.cos(m / R)), scale(h, Math.sin(m / R)))));
+    });
     for (const it of items()) {
       const pts = checkPoints(it);
       for (const { p, r } of pts) {
@@ -408,6 +439,15 @@ async function planetPage(): Promise<void> {
           if (arcMetres(spot.dir, dir, R) < 40 && inSpotLane(spot, p, r)) problems.push(`${it.kind} ${it.id} (${it.at}) is in the lane of spot ${spot.id}`);
         }
         if (!world.isLand(dir) || world.groundRadius(dir) <= world.waterRadius) problems.push(`${it.kind} ${it.id} (${it.at}) is in the sea`);
+        // A poured planet: off its concrete (the item's middle), out of the spawn points' runs.
+        if (world.field && !Number.isNaN(world.field.surface(dir))) problems.push(`${it.kind} ${it.id} (${it.at}) stands on poured ground`);
+        for (const q of runs) {
+          const m = arcMetres(dir, q, R) - r;
+          if (m < SPAWN_RUN_HALF - 0.6) {
+            problems.push(`${it.kind} ${it.id} (${it.at}) is in a spawn point's run (${m.toFixed(2)} m)`);
+            break;
+          }
+        }
       }
     }
     // The meshes: every number a number.

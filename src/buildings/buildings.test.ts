@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { cross, normalize, type Vec3 } from '../shared/math';
-import { lotAxes, lotLocal, type Lot, type LotUse } from '../shared/world/lots';
+import { lotAxes, lotLocal, lotRow, type Lot, type LotUse } from '../shared/world/lots';
 import { bakeBuildings } from './Buildings';
 import { checkRow, finiteMesh, longestGroundEdge } from './checks';
 import { FOUNDATION, buildingHeight, designBuilding, storeysFor } from './design';
 import { buildBuildingGeometry, exposedPieces } from './geometry';
-import { lotRow } from './provisionalLots';
 
 const R = 78;
 
@@ -26,12 +25,11 @@ const USES: [LotUse, number[]][] = [
 function terrace(uses: LotUse[], storeys: number[], level = R + 1.5): Lot[] {
   const dir = normalize([0.3, 0.8, -0.52]);
   const front = normalize(cross(dir, [0, 0, 1]));
+  const widths = uses.map((_, i) => [8, 7, 10, 8.5, 12, 9][i % 6]);
   return lotRow({
-    dir,
-    front,
-    level,
-    depth: 11,
-    lots: uses.map((use, i) => ({ width: [8, 7, 10, 8.5, 12, 9][i % 6], use, storeys: storeys[i] })),
+    frame: { dir, front, radius: level },
+    start: -widths.reduce((t, w) => t + w, 0) / 2,
+    lots: uses.map((use, i) => ({ width: widths[i], depth: 11, level, use, storeys: storeys[i] })),
     district: 1,
     firstId: 0,
     seed: 99,
@@ -185,11 +183,9 @@ describe('a planet of buildings', () => {
       const dir = normalize([Math.cos(r * 0.9), 0.4 + 0.05 * r, Math.sin(r * 0.9)]);
       const front = normalize(cross(dir, [0, 1, 0]));
       const row = lotRow({
-        dir,
-        front,
-        level: R,
-        depth: 11,
-        lots: uses.map((use, i) => ({ width: 7 + ((i * 3 + r) % 5), use, storeys: [2, 3, 5, 1, 2, 1][(i + r) % 6] })),
+        frame: { dir, front, radius: R },
+        start: -24,
+        lots: uses.map((use, i) => ({ width: 7 + ((i * 3 + r) % 5), depth: 11, level: R, use, storeys: [2, 3, 5, 1, 2, 1][(i + r) % 6] })),
         district: r % 6,
         firstId: lots.length,
         seed: r,
@@ -210,11 +206,9 @@ describe('a terrace on a slope', () => {
     const front = normalize(cross(dir, [0, 0, 1]));
     const levels = [R + 1.5, R + 2.4, R + 3.9, R + 3.1, R + 0.8, R + 1.2];
     const row = lotRow({
-      dir,
-      front,
-      level: R,
-      depth: 11,
-      lots: (['home', 'shop', 'flats', 'home', 'works', 'shop'] as LotUse[]).map((use, i) => ({ width: [8, 7, 10, 8.5, 12, 9][i], use, storeys: [2, 3, 4, 1, 1, 2][i], level: levels[i] })),
+      frame: { dir, front, radius: R },
+      start: -27.25,
+      lots: (['home', 'shop', 'flats', 'home', 'works', 'shop'] as LotUse[]).map((use, i) => ({ width: [8, 7, 10, 8.5, 12, 9][i], depth: 11, use, storeys: [2, 3, 4, 1, 1, 2][i], level: levels[i] })),
       district: 4,
       firstId: 0,
       seed: 5,

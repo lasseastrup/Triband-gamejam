@@ -8,7 +8,7 @@ import { detectDefaultQuality, type QualityLevel } from '../src/render/quality';
 import { collectErrors } from '../src/game/testing';
 import { add, cross, normalize, scale, sub, type Vec3 } from '../src/shared/math';
 import { buildGameWorld, type GameWorld } from '../src/shared/world';
-import { lotAxes, lotContains, lotLocal, lotPoint, type Lot, type LotAxes, type LotUse } from '../src/shared/world/lots';
+import { lotAxes, lotContains, lotLocal, lotPoint, lotRow, type Lot, type LotAxes, type LotUse } from '../src/shared/world/lots';
 import { PlanetLight } from '../src/world/PlanetLight';
 import { PlanetWorld } from '../src/world/PlanetWorld';
 import { makePieceTemplates } from '../src/world/spotPieces';
@@ -17,7 +17,7 @@ import { checkRow, finiteMesh } from '../src/buildings/checks';
 import { designBuilding, storeysFor } from '../src/buildings/design';
 import { roofAt } from '../src/buildings/geometry';
 import { createBuildingMaterial } from '../src/buildings/material';
-import { lotRow, provisionalLots } from '../src/buildings/provisionalLots';
+import { provisionalLots } from '../src/buildings/provisionalLots';
 
 /**
  * The buildings (src/buildings): every use at every height on turntables with a terrace row in front (`?kit`), and a
@@ -27,7 +27,8 @@ import { lotRow, provisionalLots } from '../src/buildings/provisionalLots';
  * TEMPORARY: until the world lays out streets (`world.lots`), the planet's lots are the provisional rows of
  * src/buildings/provisionalLots.ts.
  *
- * Query options: `?seed=<n>` (default 1234), `?quality=low|medium|high`, `?kit`, `?view=street-day|street-night|ride|town|orbit-day|orbit-night`.
+ * Query options: `?seed=<n>` (default 1234), `?quality=low|medium|high`, `?kit`, `?view=street-day|street-night|ride|town|orbit-day|orbit-night`,
+ * `?terraform=1|0` (the poured planet on or off, whatever the shared world's TERRAFORM switch says).
  */
 
 const params = new URLSearchParams(location.search);
@@ -84,7 +85,8 @@ async function planetPage(): Promise<void> {
   const seed = params.get('seed') && Number.isInteger(Number(params.get('seed'))) ? Number(params.get('seed')) >>> 0 : 1234;
   const quality = qualityFrom(params.get('quality'));
   await RAPIER.init();
-  const world: GameWorld = buildGameWorld(seed);
+  // `?terraform=1` (or 0) overrides the shared world's switch (TERRAFORM) for this page.
+  const world: GameWorld = buildGameWorld(seed, params.has('terraform') ? { terraform: params.get('terraform') !== '0' } : {});
   // TEMPORARY: the world has no lots yet; rows round the villages stand in for them.
   const fromWorld = worldLots(world);
   const lots = fromWorld.length ? fromWorld : provisionalLots(world, seed);
@@ -359,6 +361,9 @@ async function planetPage(): Promise<void> {
       camera: cam.mode,
       night: cam.night,
       provisional: !fromWorld.length,
+      /** A poured planet, and how many lots stand on its concrete (their middle or a corner): none, wanted. */
+      poured: world.landforms.length > 0,
+      onPoured: world.field ? lots.filter((l) => { const ax = lotAxes(l); return [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]].some(([sx, sz]) => !Number.isNaN(world.field!.surface(normalize(lotPoint(ax, (sx * l.width) / 2, 0, (sz * l.depth) / 2))))); }).length : 0,
       rows: rows.map((r) => r.lots.length),
       stats: s,
       drawCalls: { main: calls.lastMain, shadow: calls.lastShadow },
@@ -569,12 +574,11 @@ function rowsOfSix(n: number, R: number): Lot[] {
     const a = r * 2.399963;
     const dir = normalize([Math.sqrt(1 - z * z) * Math.cos(a), z, Math.sqrt(1 - z * z) * Math.sin(a)]);
     const front = normalize(cross(dir, Math.abs(dir[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0]));
+    const widths = uses.map((_, i) => 7 + ((i * 3 + r) % 5));
     const row = lotRow({
-      dir,
-      front,
-      level: R,
-      depth: 11,
-      lots: uses.map((use, i) => ({ width: 7 + ((i * 3 + r) % 5), use, storeys: storeysFor({ use, storeys: [2, 3, 5, 1, 3, 2][(i + r) % 6] }) })),
+      frame: { dir, front, radius: R },
+      start: -widths.reduce((t, w) => t + w, 0) / 2,
+      lots: uses.map((use, i) => ({ width: widths[i], depth: 11, level: R, use, storeys: storeysFor({ use, storeys: [2, 3, 5, 1, 3, 2][(i + r) % 6] }) })),
       district: r % 6,
       firstId: lots.length,
       seed: 4000 + r,
@@ -668,18 +672,20 @@ async function kitPage(): Promise<void> {
   });
   // A terrace row of six in front: shop, homes, flats, a works, wall to wall.
   const row = lotRow({
-    dir: at,
-    front: [0, 0, 1],
-    level: KIT_R,
-    depth: 11,
-    lots: [
-      { width: 8, use: 'shop', storeys: 3 },
-      { width: 7.5, use: 'home', storeys: 2 },
-      { width: 7, use: 'home', storeys: 1 },
-      { width: 11, use: 'flats', storeys: 5 },
-      { width: 9, use: 'shop', storeys: 1 },
-      { width: 12, use: 'works', storeys: 1 },
-    ],
+    // The first lot's middle on `at`, as the page places it.
+    frame: { dir: at, front: [0, 0, 1], radius: KIT_R },
+    start: -4,
+    frontZ: 5.5,
+    lots: (
+      [
+        [8, 'shop', 3],
+        [7.5, 'home', 2],
+        [7, 'home', 1],
+        [11, 'flats', 5],
+        [9, 'shop', 1],
+        [12, 'works', 1],
+      ] as [number, LotUse, number][]
+    ).map(([width, use, storeys]) => ({ width, depth: 11, level: KIT_R, use, storeys })),
     district: 3,
     firstId: 100,
     seed: 77,

@@ -8,6 +8,10 @@
 //
 // TEMPORARY: the planet's lots are the provisional rows round its villages until the world lays out `world.lots`.
 //
+// The planet runs ask for their planet (`?terraform=1|0`, whatever the shared switch says): the classic planet 1234
+// on medium and 7 on low, and poured planets 1234, 22 (mostly sea) and 52 (the big one) on medium, whose lots keep
+// off the concrete. Poured screenshots: poured-<seed>-{street-day,street-night,town,orbit-day,orbit-night}.png.
+//
 // Run it alone: `node tools/smoke.mjs --only=buildings`.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -26,7 +30,11 @@ const BUDGET = {
   rayOff: 0.05,
   cornerGap: 0.02,
 };
-const SEEDS = [1234, 7];
+const CLASSIC = [
+  [1234, 'medium'],
+  [7, 'low'],
+];
+const POURED = [1234, 22, 52];
 const DIR = join(OUT, 'buildings');
 const st = (page) => page.evaluate(() => window.__buildings.state());
 /** A lit window or a glowing sign on screen: bright and warm. */
@@ -76,9 +84,9 @@ async function kit(browser, base, c) {
   }
 }
 
-async function planet(browser, base, c, seed, quality, shots) {
-  const url = `${base}dev/buildings.html?seed=${seed}&quality=${quality}`;
-  const { context, page, problems } = await open(browser, url, `buildings: seed ${seed}, ${quality}`);
+async function planet(browser, base, c, seed, quality, shots, poured = false) {
+  const url = `${base}dev/buildings.html?seed=${seed}&quality=${quality}&terraform=${poured ? 1 : 0}`;
+  const { context, page, problems } = await open(browser, url, `buildings: ${poured ? 'poured' : 'classic'} planet ${seed}, ${quality}`);
   try {
     if (!(await waitFor(page, () => window.__buildings?.ready, null, 120000))) return c.fail('the planet page never came up');
     await page.waitForTimeout(400);
@@ -121,7 +129,7 @@ async function planet(browser, base, c, seed, quality, shots) {
     }
 
     // Windows by day and by night: the same street at a skater's eye height.
-    const prefix = shots ? 'buildings/' : `buildings/s${seed}-${quality}-`;
+    const prefix = poured ? `buildings/poured-${seed}-` : shots ? 'buildings/' : `buildings/s${seed}-${quality}-`;
     const counts = {};
     // What the windows add: pixels brighter with the windows' light on than with it off (the same frame).
     for (const v of ['street-day', 'street-night', 'town', 'orbit-day', 'orbit-night']) {
@@ -153,7 +161,12 @@ async function planet(browser, base, c, seed, quality, shots) {
     else c.pass(`windows lit on the night side (${night} warm pixels at best; the street shot ${counts['street-night']}), dark by day (${day} at most)`);
     if (counts['orbit-night'] < 20) c.fail(`from orbit at night the towns do not show (${counts['orbit-night']} warm pixels)`);
     else c.pass(`from orbit by night the towns show by their windows (${counts['orbit-night']} warm pixels, ${counts['orbit-day']} by day)`);
-    if (shots) {
+    if (s.poured !== poured) c.fail(`seed ${seed}: asked for a ${poured ? 'poured' : 'classic'} planet, got the other`);
+    if (poured) {
+      if (s.onPoured) c.fail(`seed ${seed}: ${s.onPoured} lots stand on poured ground`);
+      else c.pass(`seed ${seed}, poured: no lot on the concrete (${s.stats.lots} lots)`);
+    }
+    if (shots && !poured) {
       await page.evaluate(() => window.__buildings.view('ride'));
       await page.evaluate(() => window.__buildings.along(4));
       await page.waitForTimeout(700);
@@ -178,7 +191,7 @@ export default {
     mkdirSync(DIR, { recursive: true });
     const c = checks('buildings');
     await kit(browser, base, c);
-    await planet(browser, base, c, SEEDS[0], 'medium', true);
-    await planet(browser, base, c, SEEDS[1], 'low', false);
+    for (const [seed, quality] of CLASSIC) await planet(browser, base, c, seed, quality, seed === CLASSIC[0][0]);
+    for (const seed of POURED) await planet(browser, base, c, seed, 'medium', true, true);
   },
 };

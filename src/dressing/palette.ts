@@ -30,6 +30,12 @@ export const MATERIAL = {
   canvas: 0xf1e4cb,
 } as const;
 
+/**
+ * The districts' colours by paint slot (District.colour): the same as src/world/landformMeshes.ts paints a district's
+ * lines and coping with, so a plaza's flags and benches match its concrete.
+ */
+export const DISTRICT_PAINT: readonly number[] = [0xff3d8b, 0x22c3ff, 0xffd21e, 0x9b6bff, 0xff7a1a, 0x21e6a8];
+
 /** Team colours for flags, bunting, barrels and decks: the HUD's paint, in pairs that read from far away. */
 export const TEAM_PAIRS: readonly (readonly [number, number])[] = [
   [PAINT.pink, PAINT.yellow],

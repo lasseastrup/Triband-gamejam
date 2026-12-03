@@ -17,7 +17,7 @@
 import { Rng, mixSeed } from '../core/rng';
 import { add, arcMetres, cross, dot, length, normalize, scale, sub, tangentToward, turnTangent, type Vec3 } from '../shared/math';
 import { SPOT_SHAPES, SPOT_SKIRT, spotAxes, type Spot, type SpotKind } from '../shared/world/spots';
-import { PAINT, TEAM_PAIRS } from './palette';
+import { DISTRICT_PAINT, PAINT, TEAM_PAIRS } from './palette';
 
 export type DressingKind =
   | 'floodlight'
@@ -34,11 +34,13 @@ export type DressingKind =
   | 'barrel'
   | 'deckLean'
   | 'arrowSign'
-  | 'wallBoard';
+  | 'wallBoard'
+  | 'planter'
+  | 'vending';
 
 export const DRESSING_KINDS: readonly DressingKind[] = [
   'floodlight', 'flagpole', 'bunting', 'shop', 'monument', 'bleachers', 'barrier', 'speaker',
-  'bench', 'picnicTable', 'cone', 'barrel', 'deckLean', 'arrowSign', 'wallBoard',
+  'bench', 'picnicTable', 'cone', 'barrel', 'deckLean', 'arrowSign', 'wallBoard', 'planter', 'vending',
 ];
 
 export interface KindInfo {
@@ -70,6 +72,8 @@ export const KIND_INFO: Readonly<Record<DressingKind, KindInfo>> = {
   deckLean: { radius: 0.6, solid: false, maxSlope: 0.6, detail: true, variants: 1 },
   arrowSign: { radius: 1.0, solid: false, maxSlope: 0.45, detail: false, variants: 2 },
   wallBoard: { radius: 0.3, solid: false, maxSlope: Math.PI, detail: true, variants: 3 },
+  planter: { radius: 1.05, solid: true, maxSlope: 0.25, detail: false, variants: 1 },
+  vending: { radius: 0.6, solid: true, maxSlope: 0.25, detail: false, variants: 1 },
 };
 
 /** Floodlight and flagpole heights (metres): bunting is strung at BUNTING_HEIGHT on both. */
@@ -122,10 +126,31 @@ export interface DressingWorld {
   ground(dir: Vec3): { radius: number; land: boolean; normal: Vec3 };
   isLand(dir: Vec3): boolean;
   slope(dir: Vec3): number;
-  /** The terraformed planet's landforms: their rails are kept clear of, their rim points carry masts. */
-  readonly landforms?: readonly { readonly id: number; readonly centre: Vec3; readonly rim: readonly Vec3[]; readonly rails: readonly { points: Vec3[]; closed: boolean }[] }[];
+  /** The terraformed planet's landforms: their rails are kept clear of, their rims carry masts and furniture. */
+  readonly landforms?: readonly DressingLandform[];
   /** Where ground is poured (NaN where not). */
   readonly field?: { mayBePoured(dir: Vec3): boolean; surface(dir: Vec3): number } | null;
+  /** The Loop's centre line (knots about evenly spaced) and its width, for masts along it. */
+  readonly loop?: { readonly n: number; readonly halfWidth: number; pointAt(i: number, t: number): Vec3 } | null;
+  /** Per spawn point, the way a skater sets off (a unit tangent), on a poured planet: the run ahead is kept clear. */
+  readonly spawnHeadings?: readonly Vec3[];
+  /** The districts' paint slots (the landforms' lines and coping), by a landform's `district`. */
+  readonly districts?: readonly { readonly colour: number }[];
+}
+
+/** What the dressing reads of a landform (shared/world/landforms' Landform has it all). */
+export interface DressingLandform {
+  readonly id: number;
+  /** 'loop', 'link', 'plaza', 'bowl', ... */
+  readonly kind: string;
+  readonly district: number;
+  readonly centre: Vec3;
+  /** Angular radius holding all it pours and grades. */
+  readonly reach: number;
+  readonly rim: readonly Vec3[];
+  readonly rails: readonly { points: Vec3[]; closed: boolean }[];
+  /** Metres outside its poured edge (`out.d`), or false beyond what it grades. */
+  edge(dir: Vec3, out: { d: number; r: number; surface: number; sink: number }): boolean;
 }
 
 export interface DressingOptions {
@@ -148,6 +173,14 @@ export interface DressingLayout {
 export const RAIL_CLEAR = 2;
 /** Metres an item's footprint keeps from a spawn point. */
 export const SPAWN_CLEAR = 3;
+/** On a poured planet, the run ahead of a spawn point (metres along its heading) kept clear, and its half width. */
+export const SPAWN_RUN = 24;
+export const SPAWN_RUN_HALF = 2.5;
+/** The width of the lip round poured ground (the landforms' EDGE.featherWidth): a footprint may lap over it. */
+const FEATHER = 1.2;
+/** Lines out from a landform's centre its furniture is put along, and the step its edge is sampled at (metres). */
+const RING_ANGLES = 32;
+const RING_STEP = 1.5;
 /** Metres between two items' footprints. */
 const ITEM_GAP = 0.4;
 /** The lane is the pad and skirt widened to this on each side (at least RAIL_CLEAR off the flat top). */
@@ -321,17 +354,47 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
         const steps = Math.max(1, Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) / 0.5));
         for (let k = 0; k < steps; k++) {
           const q = add(scale(a, 1 - k / steps), scale(b, k / steps));
-          landformRails.add(q, q);
+          const g = scale(normalize(q), R);
+          landformRails.add(g, g);
         }
       }
-      if (!rail.closed && n) landformRails.add(rail.points[n - 1], rail.points[n - 1]);
+      if (!rail.closed && n) {
+        const g = scale(normalize(rail.points[n - 1]), R);
+        landformRails.add(g, g);
+      }
     }
   }
+  // The runs ahead of the spawn points (a poured planet hands a heading for each), as points two metres apart.
+  const spawnRuns = new Grid<Vec3>();
+  (world.spawnHeadings ?? []).forEach((h, i) => {
+    const d = normalize(world.spawnPoints[i]);
+    for (let m = 0; m <= SPAWN_RUN; m += 2) {
+      const q = scale(normalize(add(scale(d, Math.cos(m / R)), scale(h, Math.sin(m / R)))), R);
+      spawnRuns.add(q, q);
+    }
+  });
   const near = (p: Vec3, x: number, y: number, z: number, d: number): boolean => {
     const dx = p[0] - x;
     const dy = p[1] - y;
     const dz = p[2] - z;
     return dx * dx + dy * dy + dz * dz < d * d;
+  };
+
+  /**
+   * Does a circle of `r` metres round `dir` reach poured ground a board rides? The surface the field answers with
+   * includes the feather (the lip that drops to the grass round the edge): the middle stays off that too, the rest
+   * of the footprint may lap over it (eight points FEATHER in from the circle).
+   */
+  const onPoured = (dir: Vec3, r: number): boolean => {
+    const f = world.field;
+    if (!f) return false;
+    const poured = (d: Vec3) => f.mayBePoured(d) && !Number.isNaN(f.surface(d));
+    if (poured(dir)) return true;
+    const inner = r - FEATHER;
+    if (inner < 0.1) return false;
+    const t = tangentOf(dir, [0, 1, 0]);
+    for (let k = 0; k < 8; k++) if (poured(add(dir, scale(turnTangent(dir, t, (k / 8) * Math.PI * 2), inner / R)))) return true;
+    return false;
   };
 
   /** Is a circle of `r` metres round the direction `dir` free of lanes, spawn points, items, props and keepClear? */
@@ -349,8 +412,9 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
     }
     // Poured ground (the landforms: the Loop, plazas, bowls, links) is skated over; their rails are kept clear of
     // as the pieces' are.
-    if (world.field?.mayBePoured(dir) && !Number.isNaN(world.field.surface(dir))) return false;
+    if (onPoured(dir, r)) return false;
     if (landformRails.some(p, (q) => near(p, q[0], q[1], q[2], r + RAIL_CLEAR))) return false;
+    if (spawnRuns.some(p, (q) => near(p, q[0], q[1], q[2], r + SPAWN_RUN_HALF))) return false;
     if (opts.items !== false) {
       if (footed.some(p, (f) => near(p, f.x, f.y, f.z, r + f.r + ITEM_GAP))) return false;
     }
@@ -432,8 +496,10 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
   const trackClear = (a: Vec3, b: Vec3, spots: readonly Spot[]): boolean => {
     for (let k = 1; k < 8; k++) {
       const q = normalize(add(scale(a, 1 - k / 8), scale(b, k / 8)));
-      // Never over water: graded ground can dip a pond between two masts.
+      // Never over water (graded ground can dip a pond between two masts), nor over poured ground: strung at 4 m it
+      // would be in the way of a skater in the air.
       if (!world.isLand(q)) return false;
+      if (onPoured(q, 0)) return false;
       for (const spot of spots) {
         // Near enough to matter (a chord of 30 m), then the lane itself.
         const dx = spot.dir[0] - q[0];
@@ -653,21 +719,126 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
     }
   });
 
-  // ---- Landforms: floodlights and flags on the rim points a plaza or a bowl leaves for them -------------------
+  // ---- Landforms: masts and flags on their rims, furniture where skaters gather, masts along the Loop -----------
+  const hit = { d: 0, r: 0, surface: 0, sink: 0 };
+  /**
+   * Points `offset` metres outside a landform's poured edge, `count` of them round its centre (from `phase`), each
+   * with the way back to the centre: where a bench faces the bowl or a planter lines the plaza.
+   */
+  const ring = (lf: DressingLandform, offset: number, count: number, phase = 0): [Vec3, Vec3][] => {
+    const prof = profileOf(lf);
+    const out: [Vec3, Vec3][] = [];
+    for (let k = 0; k < count; k++) {
+      const a = phase + (k / count) * Math.PI * 2;
+      const j = ((Math.round((a / (Math.PI * 2)) * RING_ANGLES) % RING_ANGLES) + RING_ANGLES) % RING_ANGLES;
+      const d = prof.d[j];
+      // The first step out past the offset, then back to where it crossed it.
+      for (let m = 1; m < d.length; m++) {
+        if (d[m] < offset) continue;
+        const back = Math.min(1, (d[m] - offset) / Math.max(1e-3, d[m] - d[m - 1]));
+        const at = (m - back) * RING_STEP;
+        const t = prof.t[j];
+        const q = normalize(add(scale(lf.centre, Math.cos(at / R)), scale(t, Math.sin(at / R))));
+        out.push([q, tangentToward(q, lf.centre) ?? t]);
+        break;
+      }
+    }
+    return out;
+  };
+  /**
+   * Per landform, once: on RING_ANGLES lines out from its centre, the distance outside its poured edge every RING_STEP
+   * metres (from RING_STEP out), until past the furthest anything is put or beyond what it grades.
+   */
+  const profiles = new Map<number, { t: Vec3[]; d: Float32Array[] }>();
+  const profileOf = (lf: DressingLandform) => {
+    let prof = profiles.get(lf.id);
+    if (prof) return prof;
+    const c = lf.centre;
+    const t0 = tangentOf(c, [0, 1, 0]);
+    const far = Math.min(lf.reach * R, 80);
+    prof = { t: [], d: [] };
+    for (let j = 0; j < RING_ANGLES; j++) {
+      const t = turnTangent(c, t0, (j / RING_ANGLES) * Math.PI * 2);
+      const d: number[] = [-Infinity];
+      for (let m = RING_STEP; m < far; m += RING_STEP) {
+        const q = normalize(add(scale(c, Math.cos(m / R)), scale(t, Math.sin(m / R))));
+        if (!lf.edge(q, hit)) break;
+        d.push(hit.d);
+        // Far enough out for anything (bleachers past the bank).
+        if (hit.d > 14) break;
+      }
+      prof.t.push(t);
+      prof.d.push(Float32Array.from(d));
+    }
+    profiles.set(lf.id, prof);
+    return prof;
+  };
+  /** How far out from a poured edge a kind's middle stands: past the feather, its footprint lapping over it at most. */
+  const off = (kind: DressingKind): number => Math.max(FEATHER, KIND_INFO[kind].radius) + 0.35;
+  /** A landform's paint: its district's colour (as its lines and coping are painted) and white. */
+  const districtPair = (lf: DressingLandform): readonly [number, number] => {
+    const slot = lf.district >= 0 ? world.districts?.[lf.district]?.colour : undefined;
+    return slot === undefined ? team() : [DISTRICT_PAINT[slot % DISTRICT_PAINT.length], PAINT.white];
+  };
   for (const lf of world.landforms ?? []) {
     const n = lf.rim.length;
-    if (!n) continue;
-    const at = `landform ${lf.id}`;
-    const pair = team();
-    // Masts on every other of up to eight points spread round the rim, flags between, bunting from each mast on.
+    if (!n || (lf.kind !== 'plaza' && lf.kind !== 'bowl')) continue;
+    const at = `${lf.kind} ${lf.id}`;
+    const pair = districtPair(lf);
+    const phase = rng.next() * Math.PI * 2;
+    /** Up to `want` of a big thing round it: on its edge's ring first, then further out past the graded bank. */
+    const big = (kind: DressingKind, want: number, count: number, ph: number, extra: Partial<Want> = {}): number => {
+      let got = 0;
+      for (const more of [0, 1.5, 3, 5]) {
+        for (const [d, face] of ring(lf, off(kind) + more, count, ph)) {
+          if (got < want && put(kind, d, face, { at, colours: pair, ...extra })) got++;
+        }
+        if (got >= want) break;
+      }
+      return got;
+    };
+    // The big things first, while there is room: bleachers facing a bowl from beyond its deck, a stall by a plaza.
+    if (lf.kind === 'bowl') big('bleachers', 2, 8, phase, { sink: 0.2 });
+    else big('shop', 1, 16, phase + 0.4, { variant: lf.id % 2, sink: 0.25 });
+    // Masts on every other of up to eight points spread round the rim, the district's flags between, bunting from
+    // each mast to the next flag.
     const picks = Math.min(8, n);
     let last: DressingItem | null = null;
     for (let k = 0; k < picks; k++) {
-      const p = scale(lf.rim[Math.floor((k * n) / picks)], R);
-      const face = tangentToward(normalize(p), lf.centre) ?? [0, 1, 0];
-      const it = k % 2 === 0 ? put('floodlight', p, face, { at }) : put('flagpole', p, face, { at, colours: pair, variant: 1 });
+      const q = lf.rim[Math.floor((k * n) / picks)];
+      const face = tangentToward(q, lf.centre) ?? [0, 1, 0];
+      // The rim point, or a step or two further out where it lies on the feather or by a rail.
+      const cands: [Vec3, Vec3][] = [0, 1, 2].map((m) => [normalize(add(q, scale(face, -m / R))), face]);
+      const it = k % 2 === 0 ? putFirst('floodlight', cands, { at }) : putFirst('flagpole', cands, { at, colours: pair, variant: 1 });
       if (k % 2 === 1) string(last, it, at);
       last = it;
+    }
+    if (lf.kind === 'bowl') {
+      for (const [d, face] of ring(lf, off('bench'), 12, phase + 0.2)) put('bench', d, face, { at, colours: pair });
+    } else {
+      // Benches and planters in turn along its sides (where a link arrives the ground is poured, and nothing stands
+      // there), a vending machine or two, a barrel or two.
+      let k = 0;
+      for (const [d, face] of ring(lf, off('planter'), 16, phase)) {
+        if (k++ % 2 === 0) put('bench', d, face, { at, colours: pair });
+        else put('planter', d, face, { at, colours: pair });
+      }
+      big('vending', 2, 8, phase + 1.1);
+      for (const [d, face] of ring(lf, off('barrel'), 6, phase + 2.3)) if (rng.next() < 0.5) put('barrel', d, face, { at, colours: pair });
+    }
+  }
+  // Along the Loop: a mast about every 40 m, on alternate sides, just off its edge, shining across it.
+  const loop = world.loop;
+  if (loop && loop.n > 2) {
+    // The knots' spacing, from the first two.
+    const spacing = Math.max(0.1, arcMetres(loop.pointAt(0, 0), loop.pointAt(1, 0), R));
+    const every = Math.max(1, Math.round(40 / spacing));
+    for (let i = 0, side = 1; i < loop.n; i += every, side = -side) {
+      for (const extra of [2.6, 3.6, 5]) {
+        const p = loop.pointAt(i, side * (loop.halfWidth + extra));
+        const face = tangentToward(p, loop.pointAt(i, 0)) ?? [0, 1, 0];
+        if (put('floodlight', p, face, { at: 'loop' })) break;
+      }
     }
   }
 

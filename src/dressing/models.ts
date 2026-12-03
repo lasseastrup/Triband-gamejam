@@ -754,6 +754,51 @@ function wallBoard(variant: number): Template {
   return { solid: m.part, cloth: null, glows: [], colliders: [] };
 }
 
+function planter(): Template {
+  const m = new Mesher(151);
+  // A long concrete box along x, a ledge as high as a bench seat, its top rim painted, shrubs in it.
+  m.ao = (p) => 0.6 + 0.4 * smooth(-0.1, 0.5, p[1]);
+  m.colour(MATERIAL.concrete);
+  m.block(-0.95, 0.95, -0.15, 0.48, -0.36, 0.36);
+  m.colour('A');
+  m.box(-0.97, 0.97, 0.48, 0.53, -0.38, 0.38);
+  m.ao = () => 0.9;
+  m.colour(MATERIAL.wood);
+  m.box(-0.85, 0.85, 0.53, 0.56, -0.27, 0.27);
+  m.ao = (p) => 0.7 + 0.3 * smooth(0.5, 1.3, p[1]);
+  m.colour(PAINT.green);
+  m.facet = 0.12;
+  for (const [x, h, r] of [
+    [-0.55, 1.05, 0.32],
+    [0.05, 1.25, 0.36],
+    [0.6, 0.95, 0.3],
+  ] as const) {
+    m.cyl([x, 0.5, 0], [x, 0.5 + h * 0.45, 0], r * 0.6, r, 6, false, x);
+    m.cyl([x, 0.5 + h * 0.45, 0], [x, 0.5 + h, 0], r, 0, 6, false, x);
+  }
+  return { solid: m.part, cloth: null, glows: [], colliders: [{ type: 'box', centre: [0, 0.26, 0], half: [0.97, 0.3, 0.38] }] };
+}
+
+function vending(): Template {
+  const m = new Mesher(161);
+  // A drinks machine facing +z: its body in the item's colour, a lit front, a dark slot at the foot.
+  m.ao = (p) => 0.65 + 0.35 * smooth(0, 1.6, p[1]);
+  m.colour('A');
+  m.block(-0.45, 0.45, -0.1, 1.9, -0.36, 0.36);
+  m.colour('B');
+  m.box(-0.46, 0.46, 1.78, 1.92, -0.37, 0.37);
+  m.colour(PAINT.ink);
+  m.box(-0.3, 0.3, 0.18, 0.4, 0.36, 0.38);
+  m.ao = () => 1;
+  m.colour(MATERIAL.lens);
+  m.emissive = 0.8;
+  m.box(-0.36, 0.2, 0.6, 1.68, 0.36, 0.375);
+  m.emissive = 0;
+  m.colour(PAINT.ink);
+  for (let k = 0; k < 4; k++) m.box(0.26, 0.38, 0.95 + k * 0.16, 1.05 + k * 0.16, 0.36, 0.38);
+  return { solid: m.part, cloth: null, glows: [], colliders: [{ type: 'box', centre: [0, 0.9, 0], half: [0.45, 1.0, 0.36] }] };
+}
+
 const cache = new Map<string, Template>();
 
 /** The template of a kind and variant, built once per page. */
@@ -803,6 +848,12 @@ export function template(kind: DressingKind, variant: number): Template {
       break;
     case 'wallBoard':
       t = wallBoard(variant);
+      break;
+    case 'planter':
+      t = planter();
+      break;
+    case 'vending':
+      t = vending();
       break;
     case 'bunting':
       // Bunting is made per item (Dressing bakes its string between the two poles): no template.

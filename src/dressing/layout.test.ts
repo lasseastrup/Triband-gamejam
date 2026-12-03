@@ -3,11 +3,21 @@ import { describe, expect, it } from 'vitest';
 import { arcMetres, length, normalize, type Vec3 } from '../shared/math';
 import { buildGameWorld, type GameWorld } from '../shared/world';
 import { Dressing, bakeItems, itemsToDraw } from './Dressing';
-import { DRESSING_KINDS, KIND_INFO, RAIL_CLEAR, SPAWN_CLEAR, inSpotLane, layoutDressing, padDistance, type DressingItem } from './layout';
+import { DRESSING_KINDS, KIND_INFO, RAIL_CLEAR, SPAWN_CLEAR, SPAWN_RUN, SPAWN_RUN_HALF, inSpotLane, layoutDressing, padDistance, type DressingItem } from './layout';
 import { template } from './models';
 
-const SEEDS = [1234, 7, 99];
-const worlds = new Map<number, GameWorld>(SEEDS.map((s) => [s, buildGameWorld(s)]));
+/** Each planet says which it is: the classic one (no landforms) or the poured one (terraformed), whatever the switch. */
+const PLANETS: { seed: number; poured: boolean }[] = [
+  { seed: 1234, poured: false },
+  { seed: 7, poured: false },
+  { seed: 99, poured: false },
+  { seed: 1234, poured: true },
+  { seed: 22, poured: true },
+  { seed: 52, poured: true },
+];
+const nameOf = (p: { seed: number; poured: boolean }) => `${p.poured ? 'poured' : 'classic'} planet ${p.seed}`;
+const worlds = new Map<string, GameWorld>(PLANETS.map((p) => [nameOf(p), buildGameWorld(p.seed, { terraform: p.poured })]));
+const classic1234 = () => worlds.get('classic planet 1234')!;
 
 /** The points of an item the rules are checked at: its foot, or for bunting the string's ground track. */
 function checkPoints(it: DressingItem): { p: Vec3; r: number }[] {
@@ -21,25 +31,28 @@ function checkPoints(it: DressingItem): { p: Vec3; r: number }[] {
 }
 
 describe('the dressing layout', () => {
-  for (const seed of SEEDS) {
-    const world = worlds.get(seed)!;
+  for (const planet of PLANETS) {
+    const { seed, poured } = planet;
+    const name = nameOf(planet);
+    const world = worlds.get(name)!;
     const layout = layoutDressing(world, seed);
     const R = world.radius;
 
-    it(`seed ${seed}: is laid out, the same every time`, () => {
+    it(`${name}: is laid out, the same every time`, () => {
       const byKind: Record<string, number> = {};
       for (const it of layout.items) byKind[it.kind] = (byKind[it.kind] ?? 0) + 1;
       console.log(`seed ${seed}: ${layout.items.length} items in ${layout.ms.toFixed(1)} ms ${JSON.stringify(byKind)}`);
       expect(layoutDressing(world, seed).items).toEqual(layout.items);
-      // Fewer on a terraformed planet: its concrete takes ground the dressing used to stand on.
-      expect(layout.items.length).toBeGreaterThan(80);
+      // Fewer on a poured planet: its concrete takes ground the dressing used to stand on.
+      expect(layout.items.length).toBeGreaterThan(poured ? 80 : 100);
+      expect(world.landforms.length > 0).toBe(poured);
       expect(byKind.monument).toBe(1);
       expect(byKind.shop).toBeGreaterThanOrEqual(1);
       expect(byKind.floodlight).toBeGreaterThan(10);
       expect(byKind.bunting).toBeGreaterThan(3);
     });
 
-    it(`seed ${seed}: nothing in a lane, near a rail, on a spawn point or in the sea`, () => {
+    it(`${name}: nothing in a lane, near a rail, on a spawn point or in the sea`, () => {
       for (const it of layout.items) {
         expect([...it.pos, ...it.up, ...it.forward, it.scale].every(Number.isFinite)).toBe(true);
         expect(Math.abs(length(it.up) - 1)).toBeLessThan(1e-6);
@@ -58,7 +71,7 @@ describe('the dressing layout', () => {
       }
     });
 
-    it(`seed ${seed}: items stand on the ground and do not overlap`, () => {
+    it(`${name}: items stand on the ground and do not overlap`, () => {
       const footed = layout.items.filter((it) => it.kind !== 'bunting' && it.kind !== 'wallBoard');
       for (const it of footed) {
         const g = world.groundRadius(normalize(it.pos));
@@ -75,7 +88,35 @@ describe('the dressing layout', () => {
       }
     });
 
-    it(`seed ${seed}: low quality draws about half, and every solid`, () => {
+    if (poured) {
+      it(`${name}: nothing on poured ground, near a landform's rail, or in a spawn point's run; furniture by the plazas and bowls`, () => {
+        const field = world.field!;
+        const rails = world.landforms.flatMap((lf) => lf.rails.flatMap((r) => r.points));
+        const runs = world.spawnHeadings.flatMap((h, i) => {
+          const d = normalize(world.spawnPoints[i]);
+          const out: Vec3[] = [];
+          for (let m = 0; m <= SPAWN_RUN; m += 1) out.push(normalize([d[0] * Math.cos(m / R) + h[0] * Math.sin(m / R), d[1] * Math.cos(m / R) + h[1] * Math.sin(m / R), d[2] * Math.cos(m / R) + h[2] * Math.sin(m / R)]));
+          return out;
+        });
+        for (const it of layout.items) {
+          for (const { p, r } of checkPoints(it)) {
+            const dir = normalize(p);
+            expect(Number.isNaN(field.surface(dir)), `${it.kind} ${it.id} (${it.at}) on poured ground`).toBe(true);
+            for (const q of rails) if (KIND_INFO[it.kind].solid) expect(arcMetres(dir, normalize(q), R) - r).toBeGreaterThanOrEqual(RAIL_CLEAR - 1e-6);
+            for (const q of runs) expect(arcMetres(dir, q, R) - r, `${it.kind} ${it.id} (${it.at}) in a spawn run`).toBeGreaterThanOrEqual(SPAWN_RUN_HALF - 0.6);
+          }
+        }
+        // Where the world has plazas and bowls, people sit by them.
+        const by = (kind: string) => layout.items.filter((it) => it.at.startsWith(kind + ' ') && ['bench', 'planter', 'bleachers', 'vending', 'shop'].includes(it.kind)).length;
+        const plazas = world.landforms.filter((lf) => lf.kind === 'plaza').length;
+        const bowls = world.landforms.filter((lf) => lf.kind === 'bowl').length;
+        console.log(`${name}: ${plazas} plazas with ${by('plaza')} pieces of furniture, ${bowls} bowls with ${by('bowl')}`);
+        if (plazas) expect(by('plaza')).toBeGreaterThanOrEqual(plazas);
+        if (bowls) expect(by('bowl')).toBeGreaterThanOrEqual(bowls);
+      });
+    }
+
+    it(`${name}: low quality draws about half, and every solid`, () => {
       const low = itemsToDraw(layout.items, 'low');
       const kept = layout.items.filter((it) => !KIND_INFO[it.kind].detail).length;
       expect(low.length).toBeLessThanOrEqual(Math.max(Math.ceil(layout.items.length / 2), kept));
@@ -84,8 +125,8 @@ describe('the dressing layout', () => {
     });
   }
 
-  it('keeps off what keepClear forbids', () => {
-    const world = worlds.get(1234)!;
+  it('keeps off what keepClear forbids (classic planet 1234)', () => {
+    const world = classic1234();
     // Forbid one half of the planet.
     const layout = layoutDressing(world, 1234, { keepClear: (pm, r) => pm[0] > -r });
     expect(layout.items.length).toBeGreaterThan(20);
@@ -96,7 +137,9 @@ describe('the dressing layout', () => {
   });
 
   it('bunting hangs between two poles, or from a pole to a post on a shop roof', () => {
-    for (const [seed, world] of worlds) {
+    for (const planet of PLANETS) {
+      const seed = planet.seed;
+      const world = worlds.get(nameOf(planet))!;
       const layout = layoutDressing(world, seed);
       const poles = layout.items.filter((it) => it.kind === 'floodlight' || it.kind === 'flagpole');
       const shops = layout.items.filter((it) => it.kind === 'shop');
@@ -106,11 +149,16 @@ describe('the dressing layout', () => {
         expect(poles.some((p) => p.pos === b.pos)).toBe(true);
         expect(poles.some((p) => p.pos === b.to) || onShop(b.to!)).toBe(true);
       }
-      // Every village with room for its flags is strung: at least two strings, round its flags or to its shop.
+      // Every village with room for its flags is strung: at least two strings, round its flags or to its shop. On a
+      // poured planet a village's square is often concrete, which no string crosses: there, the planet as a whole.
+      if (planet.poured) {
+        expect(layout.items.filter((it) => it.kind === 'bunting').length, nameOf(planet)).toBeGreaterThanOrEqual(4);
+        continue;
+      }
       for (let v = 0; v < world.villages.length; v++) {
         const here = layout.items.filter((it) => it.at === `village ${v}`);
         if (here.filter((it) => it.kind === 'flagpole').length < 2) continue;
-        expect(here.filter((it) => it.kind === 'bunting').length, `seed ${seed} village ${v}`).toBeGreaterThanOrEqual(2);
+        expect(here.filter((it) => it.kind === 'bunting').length, `${nameOf(planet)} village ${v}`).toBeGreaterThanOrEqual(2);
       }
     }
   });
@@ -134,23 +182,24 @@ describe('the dressing models', () => {
     }
   });
 
-  it('bakes a planet with no NaN, inside the triangle budget', () => {
-    const world = worlds.get(1234)!;
-    const layout = layoutDressing(world, 1234);
-    const t0 = performance.now();
-    const baked = bakeItems(layout.items, world);
-    const ms = performance.now() - t0;
-    const tris = (['solid', 'cloth', 'glow'] as const).map((k) => baked[k].getAttribute('position').count / 3);
-    console.log(`bake: ${tris.join(' + ')} triangles in ${ms.toFixed(1)} ms`);
-    expect(tris[0] + tris[1] + tris[2]).toBeLessThan(60000);
-    for (const k of ['solid', 'cloth', 'glow'] as const) {
-      const a = baked[k].getAttribute('position').array as Float32Array;
-      expect(a.every(Number.isFinite)).toBe(true);
+  it('bakes a planet with no NaN, inside the triangle budget (classic and poured planet 1234)', () => {
+    for (const world of [classic1234(), worlds.get('poured planet 1234')!]) {
+      const layout = layoutDressing(world, 1234);
+      const t0 = performance.now();
+      const baked = bakeItems(layout.items, world);
+      const ms = performance.now() - t0;
+      const tris = (['solid', 'cloth', 'glow'] as const).map((k) => baked[k].getAttribute('position').count / 3);
+      console.log(`bake: ${tris.join(' + ')} triangles in ${ms.toFixed(1)} ms`);
+      expect(tris[0] + tris[1] + tris[2]).toBeLessThan(60000);
+      for (const k of ['solid', 'cloth', 'glow'] as const) {
+        const a = baked[k].getAttribute('position').array as Float32Array;
+        expect(a.every(Number.isFinite)).toBe(true);
+      }
     }
   });
 
-  it('point lights follow the nearest lamps at night: a fixed number, faded in and out, dark by day', () => {
-    const world = worlds.get(1234)!;
+  it('point lights follow the nearest lamps at night: a fixed number, faded in and out, dark by day (classic planet 1234)', () => {
+    const world = classic1234();
     const d = new Dressing({ world, quality: 'medium' });
     const lights = () => d.lights.map((l) => l.intensity);
     expect(d.lights.length).toBe(3);

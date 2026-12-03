@@ -6,6 +6,11 @@
 // cost a frame. Screenshots in tmp/smoke/dressing/: the turntable by day and night, a village by day, a spot by night,
 // toon stand-ins under a mast at night, the planet from orbit on its day and its night side, and the monument.
 //
+// The planet runs ask for their planet (`?terraform=1|0`, whatever the shared switch says): one classic planet, and
+// poured planets for seeds 1234, 22 (mostly sea) and 52 (the big one). On those, nothing stands on the concrete, by a
+// landform's rail or in a spawn point's run, and the plazas and bowls have their furniture; screenshots
+// poured-<seed>-{orbit-day,orbit-night,plaza,bowl,loop-night}.png.
+//
 // Run it alone: `node tools/smoke.mjs --only=dressing`.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,7 +25,9 @@ const BUDGET = {
   /** Milliseconds to lay out and build it (the best of up to three builds: four agents share this machine). */
   buildMs: 30,
 };
-const SEEDS = [1234, 7, 99];
+/** The classic planet's seed, and the poured planets'. */
+const CLASSIC = 1234;
+const POURED = [1234, 22, 52];
 const DIR = join(OUT, 'dressing');
 const st = (page) => page.evaluate(() => window.__dressing.state());
 /** A lamp's light on screen: bright and warm. */
@@ -61,10 +68,10 @@ async function kit(browser, base, c) {
 }
 
 /** The first build in a fresh page, the kit prewarmed: opened again (up to twice) while over the bound. */
-async function coldBuild(browser, base, seed, first) {
+async function coldBuild(browser, base, seed, first, poured) {
   const tries = [first];
   for (let k = 0; k < 2 && Math.min(...tries) > BUDGET.buildMs; k++) {
-    const { context, page } = await open(browser, `${base}dev/dressing.html?seed=${seed}&quality=medium`, `dressing: seed ${seed}, a fresh page`);
+    const { context, page } = await open(browser, `${base}dev/dressing.html?seed=${seed}&quality=medium&terraform=${poured ? 1 : 0}`, `dressing: seed ${seed}, a fresh page`);
     try {
       if (await waitFor(page, () => window.__dressing?.ready, null, 120000)) tries.push((await st(page)).ms.first.total);
     } finally {
@@ -74,14 +81,23 @@ async function coldBuild(browser, base, seed, first) {
   return tries;
 }
 
-async function planet(browser, base, c, seed, quality, shots, cold = false) {
-  const url = `${base}dev/dressing.html?seed=${seed}&quality=${quality}${cold ? '&cold' : ''}`;
-  const { context, page, problems } = await open(browser, url, `dressing: seed ${seed}, ${quality}${cold ? ', cold' : ''}`);
+async function planet(browser, base, c, seed, quality, shots, cold = false, poured = false) {
+  const url = `${base}dev/dressing.html?seed=${seed}&quality=${quality}&terraform=${poured ? 1 : 0}${cold ? '&cold' : ''}`;
+  const { context, page, problems } = await open(browser, url, `dressing: ${poured ? 'poured' : 'classic'} planet ${seed}, ${quality}${cold ? ', cold' : ''}`);
   try {
     if (!(await waitFor(page, () => window.__dressing?.ready, null, 120000))) return c.fail(`seed ${seed}: the page never came up`);
     await page.waitForTimeout(600);
     let s = await st(page);
     log(`  seed ${seed}: R ${s.radius} m, ${s.items} items (${s.drawn} drawn), ${JSON.stringify(s.byKind)}`);
+    if (s.poured !== poured) c.fail(`seed ${seed}: asked for a ${poured ? 'poured' : 'classic'} planet, got the other`);
+    if (poured) {
+      log(`  landforms ${JSON.stringify(s.landforms)}; by them: ${JSON.stringify(s.byLandform)}`);
+      const n = (k) => s.byLandform[k] ?? 0;
+      const seats = (k) => n(`${k} bench`) + n(`${k} planter`) + n(`${k} bleachers`) + n(`${k} vending`) + n(`${k} shop`);
+      const missing = ['plaza', 'bowl'].filter((k) => (s.landforms[k] ?? 0) > 0 && seats(k) < s.landforms[k]);
+      if (missing.length) c.fail(`seed ${seed}: too little furniture by the ${missing.join(' and ')}s: ${JSON.stringify(s.byLandform)}`);
+      else c.pass(`seed ${seed}: furniture by ${s.landforms.plaza ?? 0} plazas (${seats('plaza')} pieces) and ${s.landforms.bowl ?? 0} bowls (${seats('bowl')}), ${n('loop floodlight')} masts along the Loop`);
+    }
 
     const rules = await page.evaluate(() => window.__dressing.check());
     if (rules.count) c.fail(`seed ${seed}: ${rules.count} rule breaks: ${rules.problems.slice(0, 6).join('; ')}`);
@@ -91,7 +107,8 @@ async function planet(browser, base, c, seed, quality, shots, cold = false) {
     if (!s.monument) c.fail(`seed ${seed}: no monument`);
 
     if (quality === 'low') {
-      if (s.drawn * 2 <= s.items + 1) c.pass(`low: ${s.drawn} of ${s.items} items drawn`);
+      // Half, or everything that is not detail when that is more (solids are always drawn: physics is the same).
+      if (s.drawn * 2 <= s.items + 1 || s.drawn <= s.kept) c.pass(`low: ${s.drawn} of ${s.items} items drawn (${s.kept} not detail)`);
       else c.fail(`low draws ${s.drawn} of ${s.items} items (wanted half)`);
     } else {
       if (s.triangles.total <= BUDGET.triangles) c.pass(`seed ${seed}: ${s.triangles.total} triangles (solid ${s.triangles.solid}, cloth ${s.triangles.cloth}, light ${s.triangles.glow})`);
@@ -108,7 +125,7 @@ async function planet(browser, base, c, seed, quality, shots, cold = false) {
       // Without the prewarm: what the first build costs when the game does not call it (no bound, for the report).
       log(`  seed ${seed}, cold (no prewarm): first build ${s.ms.first.total.toFixed(1)} ms (layout ${s.ms.first.layout.toFixed(1)}, bake ${s.ms.first.bake.toFixed(1)})`);
     } else {
-      const tries = await coldBuild(browser, base, seed, s.ms.first.total);
+      const tries = await coldBuild(browser, base, seed, s.ms.first.total, poured);
       const line = `seed ${seed}: the first build in a page, prewarmed (kit and layout, ${s.ms.prewarm.toFixed(1)} ms while loading): ${Math.min(...tries).toFixed(1)} ms (tries ${tries.map((t) => t.toFixed(1)).join(', ')})`;
       if (Math.min(...tries) <= BUDGET.buildMs) c.pass(line);
       else c.fail(`${line}: over ${BUDGET.buildMs} ms`);
@@ -129,7 +146,18 @@ async function planet(browser, base, c, seed, quality, shots, cold = false) {
     s = await st(page);
     log(`  update() ${s.updateMs} ms per frame`);
 
-    if (shots) {
+    if (shots && poured) {
+      for (const view of ['orbit-day', 'orbit-night', 'plaza', 'bowl', 'loop-night']) {
+        await page.evaluate((v) => window.__dressing.view(v), view);
+        await page.waitForTimeout(1400);
+        const place = (await st(page)).place;
+        const png = await shoot(page, `dressing/poured-${seed}-${view}.png`);
+        const stats = pixelStats(png, [0, 0, 1, 1]);
+        log(`  poured-${seed}-${view}.png: ${place}, ${stats.colours} colours, ${countPixels(png, warm)} warm pixels`);
+        if (stats.colours < 40) c.fail(`poured ${seed} ${view}: the view looks blank`);
+      }
+      c.pass(`seed ${seed} views: tmp/smoke/dressing/poured-${seed}-{orbit-day,orbit-night,plaza,bowl,loop-night}.png`);
+    } else if (shots) {
       for (const [view, file] of [['village', 'village-day'], ['spot', 'spot-night'], ['lamp', 'lamp-night'], ['monument', 'monument'], ['orbit-day', 'orbit-day'], ['orbit-night', 'orbit-night']]) {
         await page.evaluate((v) => window.__dressing.view(v), view);
         await page.waitForTimeout(1600);
@@ -253,7 +281,8 @@ export default {
     await planetPageMoon(browser, base, c);
     if (process.argv.includes('--moon-only')) return;
     await kit(browser, base, c);
-    for (const seed of SEEDS) await planet(browser, base, c, seed, 'medium', seed === SEEDS[0]);
-    await planet(browser, base, c, SEEDS[0], 'low', false, true);
+    await planet(browser, base, c, CLASSIC, 'medium', true, false, false);
+    for (const seed of POURED) await planet(browser, base, c, seed, 'medium', true, false, true);
+    await planet(browser, base, c, POURED[0], 'low', false, true, true);
   },
 };
