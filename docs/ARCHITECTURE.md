@@ -170,7 +170,9 @@ and the room build the same one, because a rail has to be in the same place on e
   town's streets and on the wild Loop, facing along (`world.spawnHeading`), and `levelDesign()` measures coverage,
   reach, overlaps and wet concrete. `world.walkable(dir)` is the one rule for where something can stand: never on
   a lot, anywhere on poured ground, otherwise on dry natural ground of the city's landmass. `world.streets` names
-  the streets. `dev/planet.html` shows it all. A world is poured exactly when its spec says so
+  the streets, and `world.openGround` lists the open paved ground (every square, pocket plaza and open cell: its
+  centre, the largest circle that fits, its kind, outline and mouths onto the streets). `dev/planet.html` shows it
+  all. A world is poured exactly when its spec says so
   (`WorldSpec.terraform`), and `world.fingerprint` hashes what was planned to the millimetre, so two machines can
   tell whether they built the same planet. Planning must come out the same on a phone and on the server, whose
   maths differ in the last bit: no choice in it may rest on a float landing exactly on a boundary (`plan.test.ts`

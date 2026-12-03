@@ -16,6 +16,7 @@ import { CityGround, Fingerprint, KERB, LandformField, planLandforms, type Distr
 import { lotAxes, lotContains, lotPoint, type Lot, type LotAxes } from './lots';
 import { cubeCell } from './landforms/field';
 import { worldSpec, type WorldSpec } from './spec';
+import { openGroundOf, type OpenGround } from './landforms/openGround';
 import { layoutSpots, SPOT_SHAPES, SPOT_SKIRT, type Spot } from './spots';
 
 /** The sea is out of bounds, so play happens on one connected landmass; these say when it is big enough. */
@@ -212,6 +213,12 @@ export class GameWorld {
   /** The plots buildings stand on (the city's), and milliseconds the city's plan took. */
   readonly lots: readonly Lot[] = [];
   readonly cityMs: number = 0;
+  /**
+   * The city's open paved ground (landforms/openGround.ts): every square, pocket plaza and open cell (the middle plaza,
+   * the big plaza, the market, the park, the quays), with its centre, largest circle, area, kind, block, cell,
+   * district, long axis and mouths. Empty without a city.
+   */
+  readonly openGround: readonly OpenGround[] = [];
   /** Per lot, its axes; and a cube-map index of the lots (cells of LOT_CELLS per face edge). */
   private lotAxesList: LotAxes[] = [];
   private lotStart: Int32Array = new Int32Array(1);
@@ -275,6 +282,7 @@ export class GameWorld {
         this.cityIndex = new CityIndex(city);
         this.lots = city.lots;
         this.indexLots();
+        this.openGround = openGroundOf(city);
       }
       const plan = planLandforms({ ...this.planWorld(), city }, spec.params.seed);
       this.landforms = plan.landforms;
