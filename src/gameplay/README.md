@@ -12,7 +12,7 @@ planet with a panel that triggers every effect. Checked by `tools/smoke/actors.m
 ## In the game loop
 
 ```ts
-import { GameplayLayer } from '../gameplay';
+import { GameplayLayer, Sfx } from '../gameplay';
 
 const layer = new GameplayLayer({
   world,                                   // the round's GameWorld (anything with radius + groundRadius)
@@ -20,12 +20,20 @@ const layer = new GameplayLayer({
 });
 planetGroup.add(layer.group);              // under the planet, like the terrain (it is in metres)
 const stop = layer.attach(session);        // listens to wave, hits, arcs, took, death, saved, spawn, phase, welcome
+const sfx = new Sfx({ places: layer });    // the sounds; positions of hits and players come from the layer
+sfx.attach(session);                       // wave, hits, took, death, saved, spawn, phase, offer, picked, banked, me
+sfx.muteWith(rig.audio);                   // one mute for the board's sounds too
+rig.onEvent((e) => layer.boardEvent(session.you!, e));            // skate juice for you...
+remote.onEvent((e) => layer.boardEvent(remoteId, e));             // ...and for everyone else
+tricks.on('trick', (d) => sfx.trick(d.combo.mult));               // what only the game knows
+tricks.on('bail', () => { sfx.bail(slammed); layer.skate(session.you!, slammed ? 'slam' : 'bail'); });
 
 function frame(dt: number) {
   session.update(dt);
   const view = session.sample();
   layer.setLocal(session.you, mySkater.position, mySkater.grinding); // effects on you follow your own physics
   layer.update(dt, view, session.roomTime());
+  sfx.frame(mySkater.position, cameraRight);   // ears and the camera's right, both in the layer's space
   // HUD: where to put a marker (no allocation; false when the thing is not drawn)
   if (layer.enemyPosition(bossId, tmp)) hud.mark(tmp);
   if (layer.playerPosition(otherId, tmp)) hud.name(otherId, tmp);
@@ -50,6 +58,30 @@ function frame(dt: number) {
   page or a test can drive the layer. `wave(at, radius, damage, after, deck)` draws a wave with an explicit deck.
 - `stats(): LayerStats`: what is drawn, the layer's draw calls and triangles.
 - `deckOf(board)`: the wave look of a board card (`b-fire`, `b-ice`, anything else plain).
+
+## Sounds (`Sfx`)
+
+Synthesised with WebAudio on the engine's one context (`@engine/audio/synth.js`: the board's sounds use it too, so one
+touch unlocks both). `new Sfx({ places?, radius?, volume? })`, then:
+
+- `attach(session): () => void` / `detach()`: everything the room says.
+- `frame(ears: Vector3, right: Vector3)`: once a frame; the local skater (planet metres) and the camera's right (unit).
+  Sounds that happen somewhere are quieter with distance, panned by `right`, and not played past their range.
+- The only direct calls: `trick(multiplier)` for a trick landed in a combo, `bail(slam)`.
+- `setMuted(on)`, `muted`, `setVolume(0..1)`, `muteWith(audio)` (anything with a `muted` flag, the board's
+  `SkateAudio`), `setPlaces(layer)`, `stats()`, `meter()`, `play(name, at?, strength?)` (`SOUND_NAMES`, for panels).
+- The old flight game's `pop()`, `splash()`, `impact()`, `shoot()`, `warp()`, `engine()` still work (mapped to an enemy
+  popping, a splash, a hit, a tick, the respawn sweep, nothing).
+- A voice cap (40 at once, 26 of them for the world) and rate gates (14 hits and 10 deaths a second) keep a swarm from
+  clipping or stuttering; the bus ends in a compressor and a soft clipper.
+
+## Skate juice
+
+Dust, sparks and stars for every skater, cosmetic only. Board events: `layer.skate(id, kind, at?, strength?)` with
+`kind` one of `land` (strength: the fall), `push`, `carve`, `ollie`, `grindStart`, `bump`, `bail`, `slam`; or
+`layer.boardEvent(id, e, at?)` with the board's own event (`skateFxOf` maps it). `at` null: where the layer has the
+player. Speed (a dust trail and air streaming past from 7.5 m/s, full at 12.5), hard carves and grind contact sparks
+are read off each skater's motion: no call. Counted in `stats().skateEvents` and `stats().skateFx`.
 
 ## Choices
 

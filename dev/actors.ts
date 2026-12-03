@@ -24,7 +24,7 @@ import { PLAYER_STATUS, REPORT_FLAGS, statusCards, statusOrbitBoards, statusSpar
 import { ENEMY_STATUS } from '../src/shared/protocol';
 import { ENEMY_KINDS, ORBS, SPITTER, trickDef } from '../src/shared/rules';
 import { buildGameWorld, type GameWorld } from '../src/shared/world';
-import { GameplayLayer } from '../src/gameplay';
+import { GameplayLayer, SOUND_NAMES, Sfx, type SkateFx, type SoundName } from '../src/gameplay';
 import { PLAYER_LOOK } from '../src/gameplay/looks';
 
 const params = new URLSearchParams(location.search);
@@ -58,6 +58,18 @@ class Rider {
   dir: Vec3 | null = null;
   heading: Vec3 | null = null;
   grindUntil = 0;
+  /** Board height over the ground now (a hop's arc), and a steady turn (rad/s) for carving. */
+  hop = 0;
+  carve = 0;
+  /** The board's events, as a real skater's `onEvent` would give them (the page shows them through the layer). */
+  onSkate: ((kind: SkateFx, strength: number) => void) | null = null;
+  /** Each trick of a combo it sends, with the combo's multiplier so far (the page plays the tick for the chased one). */
+  onTrick: ((multiplier: number) => void) | null = null;
+  private hopT0 = -1;
+  private hopDur = 0;
+  private hopPeak = 0;
+  private nextHop: number;
+  private nextPush: number;
   private nextGrind: number;
   private nextCombo = 0;
   private pickAt: number | null = null;
@@ -66,10 +78,12 @@ class Rider {
   constructor(
     readonly session: Session,
     readonly index: number,
-    readonly speed: number,
+    public speed: number,
   ) {
     this.rng = new Rng(SEED * 31 + index * 7919);
     this.nextGrind = 3 + index;
+    this.nextHop = 2 + index * 0.7;
+    this.nextPush = 1 + index * 0.3;
     session.on('spawn', (s) => {
       if (s.id !== session.you) return;
       this.dir = s.dir;
@@ -88,13 +102,34 @@ class Rider {
     const now = s.roomTime();
     const alive = s.me?.alive ?? false;
     if (alive) this.ride(world, dt);
-    const p = scale(this.dir, world.groundRadius(this.dir) + 0.3);
+    // Hops (an ollie, a landing sized by the fall) and pushes, the board events a real skater sends.
+    const grinding = now < this.grindUntil;
+    if (alive && this.hopT0 < 0 && !grinding && now >= this.nextHop) {
+      this.hopT0 = now;
+      this.hopPeak = this.rng.range(0.4, 1.6);
+      this.hopDur = 2 * Math.sqrt((2 * this.hopPeak) / 9.8);
+      this.nextHop = now + this.rng.range(4, 8);
+      this.onSkate?.('ollie', this.hopPeak / 1.6);
+    }
+    if (this.hopT0 >= 0) {
+      const k = (now - this.hopT0) / this.hopDur;
+      if (k >= 1) {
+        this.hopT0 = -1;
+        this.hop = 0;
+        this.onSkate?.('land', this.hopDur / 1.2);
+      } else this.hop = 4 * this.hopPeak * k * (1 - k);
+    }
+    if (alive && this.hopT0 < 0 && !grinding && now >= this.nextPush) {
+      this.nextPush = now + this.rng.range(1.8, 3.2);
+      this.onSkate?.('push', 0.6);
+    }
+    const p = scale(this.dir, world.groundRadius(this.dir) + 0.3 + this.hop);
     const f = spawnFrame(this.dir, this.heading, world.radius);
     if (now >= this.nextGrind) {
       this.grindUntil = now + this.rng.range(1, 2);
       this.nextGrind = now + this.rng.range(7, 12);
     }
-    const flags = REPORT_FLAGS.grounded | (now < this.grindUntil ? REPORT_FLAGS.grinding : 0);
+    const flags = (this.hop > 0.05 ? REPORT_FLAGS.airborne : REPORT_FLAGS.grounded) | (grinding ? REPORT_FLAGS.grinding : 0);
     const report: Report = [p[0], p[1], p[2], alive ? this.speed : 0, ...f.q, ...f.c, flags];
     s.report(report, []);
     if (s.offer && this.pickAt !== null && now >= this.pickAt) {
@@ -106,14 +141,16 @@ class Rider {
     }
     if (now >= this.nextCombo && alive && s.round.phase === 'playing') {
       this.nextCombo = now + this.rng.range(3, 7);
-      s.combo(this.makeCombo());
+      const combo = this.makeCombo();
+      s.combo(combo);
+      combo.forEach((_, i) => setTimeout(() => this.onTrick?.(i + 1), (i * 350) / speed));
     }
   }
 
   private ride(world: GameWorld, dt: number): void {
     let dir = this.dir!;
     let t = tangentToward(dir, add(dir, this.heading!)) ?? this.heading!;
-    t = turnTangent(dir, t, this.rng.range(-0.7, 0.7) * dt);
+    t = turnTangent(dir, t, (this.carve || this.rng.range(-0.7, 0.7)) * dt);
     const a = (this.speed * dt) / world.radius;
     const next = moveAlong(dir, t, a);
     if (world.onMainland(next)) {
@@ -236,10 +273,15 @@ async function main(): Promise<void> {
   const riders: Rider[] = [];
   for (let i = 0; i < PLAYERS; i++) {
     const s = new Session({ name: `Rider ${i + 1}`, connect: () => room.connect(), now: () => simTime, reconnect: false });
-    riders.push(new Rider(s, i, [6.2, 5.0, 7.2, 5.6, 6.8, 4.6][i % 6]));
+    // A spread of speeds: the slow ones get caught, the fast ones show the speed juice (dust trail, air streaming past).
+    riders.push(new Rider(s, i, [6.2, 5.0, 11.5, 5.6, 9.0, 4.6, 12.5, 7.0][i % 8]));
   }
   const me = riders[0];
   const session = me.session;
+  // The sounds, on the engine's audio context (it starts on the first click or key, as in the game).
+  const sfx = new Sfx();
+  sfx.attach(session);
+  me.onTrick = (m) => sfx.trick(m);
 
   let world: GameWorld | null = null;
   let layer: GameplayLayer | null = null;
@@ -262,6 +304,9 @@ async function main(): Promise<void> {
     if (!layer) {
       layer = new GameplayLayer({ world: w, colourOf });
       layer.attach(session);
+      sfx.setPlaces(layer);
+      // Every rider's board events, as the game hands RemoteSkater.onEvent (and the local rig's) to the layer.
+      for (const r of riders) r.onSkate = (kind, strength) => r.session.you && layer?.skate(r.session.you, kind, null, strength);
     } else layer.setWorld(w);
     planet.add(layer.group);
     counts.rounds++;
@@ -290,7 +335,7 @@ async function main(): Promise<void> {
   // ---- Demo overrides: the panel's effects on top of the real stream -------------------------------------------
 
   // orbit / sparkler: -1 leaves the real status alone, 0..3 writes that many cards into your status.
-  const fx = { shield: false, slow: false, stun: false, burn: false, stress: false, orbit: -1, sparkler: -1 };
+  const fx = { shield: false, slow: false, stun: false, burn: false, stress: false, orbit: -1, sparkler: -1, fast: false, carving: false, mute: false };
   interface FakeShot {
     id: number;
     from: THREE.Vector3;
@@ -305,6 +350,9 @@ async function main(): Promise<void> {
   const hurt = new Map<number, number>();
   /** Enemies in the sample the layer drew last frame (the stress mode's included), for the page's state. */
   let drawnSample = 0;
+  /** Orbs in the session's table when the layer drew them (same frame), for the page's state. */
+  let orbsGiven = 0;
+  const shotsShown: ShotSample[] = [];
   const stressEnemies: EnemySample[] = Array.from({ length: 120 }, (_, i) => ({ id: -100000 - i, kind: i % 3, dir: [0, 1, 0] as Vec3, hp: 1, status: 0 }));
   const stressOrbIds: number[] = [];
 
@@ -420,26 +468,70 @@ async function main(): Promise<void> {
       }
     },
     'camera': () => (view = view === 'chase' ? 'orbit' : 'chase'),
+    // Skate juice on the chased skater (the riders' own pushes, hops and landings show it all the time).
+    'push': () => layer?.skate(session.you ?? '', 'push', null, 1),
+    'ollie': () => layer?.skate(session.you ?? '', 'ollie', null, 1),
+    'land': () => layer?.skate(session.you ?? '', 'land', null, 0.3),
+    'land big': () => layer?.skate(session.you ?? '', 'land', null, 1),
+    'carve': () => layer?.skate(session.you ?? '', 'carve', null, 1),
+    'bump': () => layer?.skate(session.you ?? '', 'bump', null, 1),
+    'bail': () => {
+      layer?.skate(session.you ?? '', 'bail', null, 1);
+      sfx.bail(false);
+    },
+    'slam': () => {
+      layer?.skate(session.you ?? '', 'slam', null, 1);
+      sfx.bail(true);
+    },
+    'grind': () => (me.grindUntil = session.roomTime() + 3),
+    'fast': () => {
+      fx.fast = !fx.fast;
+      me.speed = fx.fast ? 12.5 : 6.2;
+    },
+    'carving': () => {
+      fx.carving = !fx.carving;
+      me.carve = fx.carving ? 1.8 : 0;
+    },
+    'mute': () => {
+      sfx.setMuted(!sfx.muted);
+      fx.mute = sfx.muted;
+    },
+    '20 at once': () => {
+      for (let i = 0; i < 20; i++) playSound(SOUND_NAMES[i % SOUND_NAMES.length]);
+    },
   };
+  /** A sound from the panel: the ones that happen somewhere play 6 m to the chased skater's right, to hear the pan. */
+  const PLACED = new Set<SoundName>(['wave', 'wave big', 'aftershock', 'wave fire', 'wave ice', 'enemy hit', 'enemy dies', 'splash', 'other dies', 'blob incoming']);
+  function playSound(name: SoundName): void {
+    let at: THREE.Vector3 | null = null;
+    if (PLACED.has(name) && me.dir && world) {
+      const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+      at = ears.clone().addScaledVector(right, 6);
+    }
+    sfx.play(name, at);
+  }
+  for (const name of SOUND_NAMES) actions[`sound: ${name}`] = () => playSound(name);
   const panel = document.getElementById('panel')!;
   const groups: Array<[string, string[]]> = [
     ['Waves', ['wave', 'wave big', 'wave fire', 'wave ice', 'aftershock']],
     ['Field', ['fire ground', 'arcs', 'blob', 'orbs', 'take orbs', 'expire orbs']],
     ['Enemies', ['hit', 'slow', 'stun', 'burn', 'stress']],
     ['Players', ['shield', 'orbit boards', 'sparks', 'second wind', 'death', 'spawn']],
+    ['Skate', ['push', 'ollie', 'land', 'land big', 'carve', 'bump', 'bail', 'slam', 'grind', 'fast', 'carving']],
+    ['Sound', ['mute', '20 at once', ...SOUND_NAMES.map((n) => `sound: ${n}`)]],
     ['View', ['camera']],
   ];
-  const toggles = new Set(['slow', 'stun', 'burn', 'shield', 'stress']);
+  const toggles = new Set(['slow', 'stun', 'burn', 'shield', 'stress', 'fast', 'carving', 'mute']);
   for (const [title, names] of groups) {
     const h = document.createElement('h3');
     h.textContent = title;
     panel.appendChild(h);
     for (const name of names) {
       const b = document.createElement('button');
-      b.textContent = name;
+      b.textContent = name.startsWith('sound: ') ? name.slice(7) : name;
       b.onclick = () => {
         actions[name]();
-        if (toggles.has(name)) b.classList.toggle('on', (fx as unknown as Record<string, boolean>)[name]);
+        if (toggles.has(name)) b.classList.toggle('on', !!(fx as unknown as Record<string, boolean>)[name]);
       };
       panel.appendChild(b);
     }
@@ -485,6 +577,8 @@ async function main(): Promise<void> {
   // ---- Frame ---------------------------------------------------------------------------------------------------
 
   let last = performance.now();
+  const ears = new THREE.Vector3();
+  const earsRight = new THREE.Vector3();
   let frameMs = 0;
   let layerMs = 0;
   let fps = 60;
@@ -543,6 +637,7 @@ async function main(): Promise<void> {
         for (const [id, until] of hurt) if (until <= simTime) hurt.delete(id);
       }
       drawnSample = sample.enemies.length;
+      orbsGiven = session.orbs.size;
       for (const p of sample.players) {
         if (p.id !== session.you) continue;
         if (fx.shield) p.status |= PLAYER_STATUS.shielded;
@@ -551,6 +646,11 @@ async function main(): Promise<void> {
         const sparkler = fx.sparkler >= 0 ? fx.sparkler : statusSparkler(p.status);
         if (fx.orbit >= 0 || fx.sparkler >= 0) p.status = (p.status & 15) | statusCards(orbit, sparkler);
       }
+      // The panel's blobs join the room's in an array of the page's own: the session reuses its rows and arrays by
+      // index every frame, so nothing of ours may go into them.
+      shotsShown.length = 0;
+      for (const sh of sample.shots) shotsShown.push(sh);
+      sample.shots = shotsShown;
       for (let i = fakeShots.length - 1; i >= 0; i--) {
         const f = fakeShots[i];
         const k = (simTime - f.t0) / f.dur;
@@ -561,11 +661,12 @@ async function main(): Promise<void> {
         const dd = new THREE.Vector3().copy(f.from).lerp(f.to, k).normalize();
         f.sample.dir = [dd.x, dd.y, dd.z];
         f.sample.height = 4 * SPITTER.shotArc * k * (1 - k);
-        sample.shots.push(f.sample);
+        shotsShown.push(f.sample);
       }
       if (me.dir && world) {
-        const p = new THREE.Vector3(...me.dir).multiplyScalar(world.groundRadius(me.dir) + 0.3);
+        const p = new THREE.Vector3(...me.dir).multiplyScalar(world.groundRadius(me.dir) + 0.3 + me.hop);
         layer.setLocal(session.you, p);
+        ears.copy(p);
       }
       layer.update(simDt, sample, session.roomTime());
     }
@@ -601,6 +702,8 @@ async function main(): Promise<void> {
       controls.update();
       chaseReady = false;
     }
+    // The sounds hear from the chased skater, panned by the camera's right (the same in planet metres: uniform scale).
+    if (me.dir) sfx.frame(ears, earsRight.set(1, 0, 0).applyQuaternion(camera.quaternion));
     camera.near = view === 'orbit' && !shot ? 0.01 : 0.0005;
     camera.far = 20;
     camera.updateProjectionMatrix();
@@ -735,6 +838,7 @@ async function main(): Promise<void> {
         you: session.you,
         enemies: sample.enemies.length,
         drawnSample,
+        orbsGiven,
         byKind: { grub: byKind[0], brute: byKind[1], spitter: byKind[2] },
         orbs: session.orbs.size,
         shots: sample.shots.length,
@@ -761,6 +865,36 @@ async function main(): Promise<void> {
       actions[name]();
     },
     actions: Object.keys(actions),
+    /** The sounds: their names, one by name, the bus's state, and the loudest level heard over `ms`. */
+    sounds: [...SOUND_NAMES],
+    sound(name: SoundName) {
+      playSound(name);
+    },
+    /** On: the sounds stop listening to the round (so one sound can be heard alone); off: they listen again. */
+    soundSolo(on: boolean) {
+      if (on) {
+        sfx.detach();
+        me.onTrick = null;
+      } else {
+        sfx.attach(session);
+        me.onTrick = (m) => sfx.trick(m);
+      }
+    },
+    soundState() {
+      return { ...sfx.stats(), muted: sfx.muted };
+    },
+    async listen(ms: number) {
+      let peak = 0;
+      let rms = 0;
+      const end = performance.now() + ms;
+      while (performance.now() < end) {
+        const m = sfx.meter();
+        peak = Math.max(peak, m.peak);
+        rms = Math.max(rms, m.rms);
+        await new Promise((r) => setTimeout(r, 8));
+      }
+      return { peak, rms };
+    },
     setView(vw: 'orbit' | 'chase') {
       view = vw;
       shot = null;

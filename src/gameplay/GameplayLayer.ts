@@ -22,15 +22,17 @@ import type {
   TookMsg,
   WaveMsg,
 } from '../shared/protocol';
+import { SPITTER } from '../shared/rules';
 import { PointBatch, RibbonBatch } from './batches';
 import { Effects, type WaveDeck } from './Effects';
 import { Enemies } from './Enemies';
 import { Ground, type GroundWorld } from './ground';
 import { CAPACITY, PLAYER_LOOK } from './looks';
+import { skateFxOf, type SkateFx } from './Juice';
 import { Orbs } from './Orbs';
 import { Players } from './Players';
 import { Shadows } from './Shadows';
-import { hashString01 } from './util';
+import { arcMetres, hashString01 } from './util';
 
 /** What the layer reads from the session each frame and listens to: `Session` is one. */
 export interface LayerSource {
@@ -60,6 +62,9 @@ export interface LayerStats {
   orbitBoards: number;
   bars: number;
   particles: number;
+  /** Skate juice: board events shown so far, and skaters showing speed, carve, grind or bail juice this frame. */
+  skateEvents: number;
+  skateFx: number;
   /** Draws the layer issues this frame (each instanced or batched object drawn counts one). */
   drawCalls: number;
   /** Triangles of the meshes (points and ribbons counted as their triangles/points). */
@@ -86,12 +91,17 @@ export class GameplayLayer {
   private readonly ribbons = new RibbonBatch(CAPACITY.ribbonVerts, false);
   private readonly brightRibbons = new RibbonBatch(CAPACITY.ribbonVerts / 2, true);
   private readonly glow = new PointBatch(CAPACITY.particles, true);
-  private readonly dust = new PointBatch(CAPACITY.particles, false, 64);
+  private readonly dust = new PointBatch(CAPACITY.particles, false, 128);
   private source: LayerSource | null = null;
   private unsubscribe: Array<() => void> = [];
   /** The layer's own clock (seconds of `update` dt): drives every animation, independent of the room's. */
   private clock = 0;
   private lastStats: LayerStats | null = null;
+  /**
+   * A spitter's blob just appeared at `from`, aimed at `target` (unit directions), landing in `flight` seconds. One
+   * listener (the sounds set it); the objects are the layer's, valid during the call.
+   */
+  onBlob: ((from: THREE.Vector3, target: THREE.Vector3, flight: number) => void) | null = null;
 
   constructor(options: GameplayLayerOptions) {
     this.ground = new Ground(options.world);
@@ -100,7 +110,10 @@ export class GameplayLayer {
     this.enemies = new Enemies(this.ground, this.glow, this.dust, this.shadows);
     this.orbs = new Orbs(this.ground, this.glow, this.shadows, (id, out) => this.players.position(id, out, 1.0));
     this.players = new Players(this.ground, this.glow, this.dust, this.shadows, this.effects, colourOf);
-    this.effects.onShot = (dir) => this.enemies.noteShot(dir, this.clock);
+    this.effects.onShot = (dir, target) => {
+      this.enemies.noteShot(dir, this.clock);
+      if (target && this.onBlob) this.onBlob(dir, target, (arcMetres(dir, target, this.ground.R) / SPITTER.shotSpeed));
+    };
     this.group.name = 'gameplay';
     this.group.add(
       this.shadows.mesh,
@@ -113,6 +126,11 @@ export class GameplayLayer {
       this.dust.object,
       this.glow.object,
     );
+  }
+
+  /** The planet's radius in metres (the world's). */
+  get radius(): number {
+    return this.ground.R;
   }
 
   /** A new round's world: everything on the old one is cleared. */
@@ -256,6 +274,26 @@ export class GameplayLayer {
     this.clear();
   }
 
+  // --- Skate juice (cosmetic: dust, sparks and stars for every skater) ------------------------------------------
+
+  /**
+   * A board event for player `id`: `land` (strength: the fall, 0..1), `push`, `carve`, `ollie`, `grindStart`, `bump`,
+   * `bail` or `slam`. `at` is the board in planet metres (the layer's space); null: where the layer has the player.
+   * Speed, carving and grinding juice need no call: the layer reads them off each skater's motion.
+   */
+  skate(id: string, kind: SkateFx, at: THREE.Vector3 | null = null, strength = 1): void {
+    this.players.skate(id, kind, at, strength, this.clock);
+  }
+
+  /**
+   * A board's own event (`SkaterRig.onEvent`, `RemoteSkater.onEvent`): shown as `skateFxOf` maps it (land, push, ollie,
+   * grindStart, impact...); events with no look are ignored.
+   */
+  boardEvent(id: string, e: { type: string; [key: string]: unknown }, at: THREE.Vector3 | null = null): void {
+    const fx = skateFxOf(e);
+    if (fx) this.players.skate(id, fx.kind, at, fx.strength, this.clock);
+  }
+
   // --- Where things are ------------------------------------------------------------------------------------------
 
   /** An enemy's head (planet metres, in `group`'s space) into `out`; false when it is not drawn. */
@@ -290,6 +328,8 @@ export class GameplayLayer {
       orbitBoards: p.orbitBoards,
       bars: e.bars,
       particles: this.glow.count + this.dust.count,
+      skateEvents: this.players.juice.events,
+      skateFx: this.players.juice.active + this.players.juice.starBursts,
       drawCalls: e.drawCalls + o.drawCalls + p.drawCalls + (f.blobs ? 1 : 0) + (this.shadows.count ? 1 : 0) + pointCalls + ribbonCalls,
       triangles: e.triangles + o.triangles + p.triangles + f.triangles + this.shadows.count * 2 + ribbonTris,
     };

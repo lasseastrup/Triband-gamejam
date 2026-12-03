@@ -15,10 +15,11 @@ import type { Ground } from './ground';
 import { CAPACITY, PLAYER_LOOK } from './looks';
 import { bubbleMaterial, glowBodyMaterial, paintedMaterial } from './materials';
 import { beaconGeometry, bubbleGeometry, miniBoardGeometry, standInGeometry, triangles } from './shapes';
+import { Juice, type SkateFx, type SkaterMotion } from './Juice';
 import type { Shadows } from './Shadows';
 import { KeyedPool, Slots, circlePoint, clamp01, easeOutCubic, hashString01, standMatrix, standMatrixTilted, tangentFrom } from './util';
 
-interface PlayerState {
+interface PlayerState extends SkaterMotion {
   id: string;
   /** Feet (the board), planet metres, and the unit direction under it. */
   pos: THREE.Vector3;
@@ -40,6 +41,8 @@ interface PlayerState {
   /** Orbit boards and Sparkler Rails level, as the snapshot's status carries them. */
   orbitCards: number;
   sparklerCards: number;
+  /** The facing a frame ago, for the turn rate. */
+  prevFacing: THREE.Vector3;
 }
 
 type BurstKind = 'death' | 'saved' | 'spawn';
@@ -132,6 +135,16 @@ export class Players {
     sparkAt: 0,
     orbitCards: 0,
     sparklerCards: 0,
+    feet: new THREE.Vector3(),
+    up: new THREE.Vector3(),
+    speed: 0,
+    turn: 0,
+    height: 0,
+    dustOwed: 0,
+    airOwed: 0,
+    carveOwed: 0,
+    contactOwed: 0,
+    prevFacing: new THREE.Vector3(),
   }));
   private readonly colours = new Map<string, string>();
   private readonly bursts = new Slots<Burst>(24, () => ({
@@ -147,6 +160,14 @@ export class Players {
   private localId: string | null = null;
   private readonly localPos = new THREE.Vector3();
   private localGrinding: boolean | null = null;
+  /** Every skater's dust, sparks and stars. */
+  readonly juice: Juice;
+  private readonly feetOf = (id: string, out: THREE.Vector3): boolean => {
+    const s = this.pool.peek(id);
+    if (!s) return false;
+    this.feet(s, out);
+    return true;
+  };
 
   constructor(
     private ground: Ground,
@@ -156,6 +177,7 @@ export class Players {
     private readonly effects: Effects,
     private readonly colourOf: (id: string) => string,
   ) {
+    this.juice = new Juice(glow, dust);
     const fg = standInGeometry();
     const bg = beaconGeometry();
     const ob = miniBoardGeometry();
@@ -180,6 +202,7 @@ export class Players {
   clear(): void {
     this.pool.clear();
     this.bursts.clear();
+    this.juice.clear();
     this.aliveCount = 0;
     for (const m of [this.figures, this.beacons, this.boards, this.bubbles]) finish(m, 0);
   }
@@ -274,6 +297,21 @@ export class Players {
     b.t0 = clock;
   }
 
+  /**
+   * A board event for player `id` at `at` (feet, planet metres; null: where the layer has the player), strength 0..1.
+   * Ignored for a player the layer does not know when no place is given.
+   */
+  skate(id: string, kind: SkateFx, at: THREE.Vector3 | null, strength: number, clock: number): void {
+    const s = this.pool.peek(id);
+    if (at) _p.copy(at);
+    else if (s) this.feet(s, _p);
+    else return;
+    _u.copy(_p).normalize();
+    if (s && s.facing.lengthSq() > 0.5) tangentFrom(_u, s.facing, _t1);
+    else tangentFrom(_u, _q.set(0.3, 0.5, 0.8), _t1);
+    this.juice.event(id, kind, _p, _u, _t1, strength, clock);
+  }
+
   /** Where a player's head is (planet metres), for numbers and orb flights; false when unknown. */
   position(id: string, out: THREE.Vector3, height = 1.9): boolean {
     const s = this.pool.peek(id);
@@ -307,6 +345,8 @@ export class Players {
         s.colour.set(this.colours.get(p.id) ?? this.colourOf(p.id));
         s.colourSet = true;
         s.facing.set(0, 0, 0);
+        s.speed = s.turn = 0;
+        s.dustOwed = s.airOwed = s.carveOwed = s.contactOwed = 0;
       }
       s.prevPos.copy(s.pos);
       s.pos.set(p.pos[0], p.pos[1], p.pos[2]);
@@ -330,6 +370,18 @@ export class Players {
       }
       if (s.facing.lengthSq() < 0.5) tangentFrom(s.dir, _u.set(0.3, 0.5, 0.8), s.facing);
       tangentFrom(s.dir, s.facing, s.facing);
+      // Motion for the juice: ground speed and turn rate (smoothed), height over the ground. A jump of more than
+      // 40 m/s is a respawn, not speed.
+      if (dt > 0 && !fresh) {
+        const v = s.pos.distanceTo(s.prevPos) / dt;
+        if (v < 40) s.speed += (v - s.speed) * Math.min(1, dt * 6);
+        _u.crossVectors(s.prevFacing, s.facing);
+        const w = Math.atan2(_u.dot(s.dir), s.prevFacing.dot(s.facing)) / dt;
+        s.turn += (w - s.turn) * Math.min(1, dt * 8);
+      }
+      s.prevFacing.copy(s.facing);
+      s.up.copy(s.dir);
+      s.height = s.pos.length() - this.ground.radius(s.dir.x, s.dir.y, s.dir.z);
       if (s.status & PLAYER_STATUS.alive && this.aliveCount < this.dirs.length) this.dirs[this.aliveCount++].copy(s.dir);
     }
     this.gone.length = 0;
@@ -338,8 +390,10 @@ export class Players {
 
     const n = this.n;
     n.figure = n.beacon = n.board = n.bubble = 0;
+    this.juice.begin();
     for (const s of this.pool.live.values()) this.draw(s, time, dt, clock, R);
     for (const b of this.bursts.items) if (b.alive) this.drawBurst(b, clock);
+    this.juice.drawStars(clock, this.feetOf);
     finish(this.figures, n.figure);
     finish(this.beacons, n.beacon);
     finish(this.boards, n.board);
@@ -353,6 +407,8 @@ export class Players {
     const L = PLAYER_LOOK;
     this.feet(s, _p);
     const n = this.n;
+    s.feet.copy(_p);
+    this.juice.motion(s, dt);
 
     if (s.standIn && n.figure < CAPACITY.players) {
       // A little figure on a board, swaying into its carve, flashing white when hit.

@@ -38,6 +38,8 @@ async function run({ browser, base }) {
   try {
     if (!(await waitFor(page, () => window.__actors?.ready, null, 90000))) return c.fail('the page never came up');
     c.pass('the page came up with a round on the planet');
+    // A real click: the browser's rule for starting audio (the engine's one context, the sounds' and the board's).
+    await page.mouse.click(420, 420);
 
     // ---- A sped-up round until the swarm is big and orbs have changed hands ------------------------------------
     const grown = await waitFor(
@@ -57,7 +59,9 @@ async function run({ browser, base }) {
     else c.fail(`the swarm reached ${s.enemies} enemies ${JSON.stringify(s.byKind)} (wanted ${BOUNDS.enemies} of all kinds), orbs dropped ${s.counts.orbsDropped}, taken ${s.counts.orbsTaken}`);
     // Against the sample the layer was given (the session's own count can be a snapshot ahead between frames).
     if (s.layer.enemies < s.drawnSample) c.fail(`the layer draws ${s.layer.enemies} of the ${s.drawnSample} enemies it was given`);
-    if (s.layer.orbs < s.orbs) c.fail(`the layer draws ${s.layer.orbs} of ${s.orbs} orbs`);
+    // Orbs the same way: against the session's table in the frame the layer drew (kills keep dropping orbs at six
+    // times speed, so the table now can be ahead of the last frame). The layer also draws orbs still flying or popping.
+    if (s.layer.orbs < s.orbsGiven) c.fail(`the layer draws ${s.layer.orbs} of the ${s.orbsGiven} orbs it was given`);
     if (s.counts.waves === 0) c.fail('no shockwave went off in the round');
 
     // Real time from here (the layer's clock follows the sim, so a quick effect would be over between frames).
@@ -143,6 +147,69 @@ async function run({ browser, base }) {
     await g(page, () => window.__actors.clearShot());
     await pause(page, 1500);
 
+    // ---- Skate juice: every board event shows, and speed, carving and grinding show without one ----------------
+    // Seen through the game's own chase camera.
+    await g(page, () => {
+      window.__actors.clearShot();
+      window.__actors.setView('chase');
+    });
+    for (const [name, picture] of [['push', null], ['ollie', null], ['land', null], ['land big', 'juice-land'], ['carve', null], ['bump', null], ['bail', 'juice-bail'], ['slam', 'juice-slam']]) {
+      const before = (await st(page)).layer.skateEvents;
+      await trigger(page, name);
+      await pause(page, picture ? 180 : 60);
+      const x = await st(page);
+      if (x.layer.skateEvents > before && x.layer.particles > 0) c.pass(`skate "${name}" shows`);
+      else c.fail(`skate "${name}" did not show (events ${before} -> ${x.layer.skateEvents})`);
+      if (picture) await shot(page, picture);
+    }
+    if ((await st(page)).layer.skateFx > 0) c.pass('stars circle over the bailed skater');
+    else c.fail('no stars after a bail');
+    for (const [toggle, picture] of [['fast', 'juice-fast'], ['carving', 'juice-carve'], ['grind', 'juice-grind']]) {
+      await trigger(page, toggle);
+      await pause(page, 1200);
+      const x = await st(page);
+      if (x.layer.skateFx > 0) c.pass(`"${toggle}" shows juice (${x.layer.skateFx} skaters)`);
+      else c.fail(`"${toggle}" showed no juice`);
+      await shot(page, picture);
+      if (toggle !== 'grind') await trigger(page, toggle);
+    }
+    s = await st(page);
+    if (s.layer.skateEvents > 30) c.pass(`${s.layer.skateEvents} board events shown (the riders' own pushes, hops and landings)`);
+    else c.fail(`only ${s.layer.skateEvents} board events shown`);
+
+    // ---- Sounds: each one heard alone on the bus's meter, none clipping, the mute working -------------------------
+    const audio = await waitFor(page, () => window.__actors.soundState().running, null, 8000);
+    if (!audio) c.fail('the audio context never ran (the click should have started it)');
+    else {
+      await g(page, () => window.__actors.soundSolo(true));
+      await pause(page, 1200);
+      const quiet = await g(page, () => window.__actors.listen(200));
+      if (quiet.peak > 0.02) c.fail(`the bus is not quiet with the round's sounds off (peak ${quiet.peak.toFixed(3)})`);
+      const names = await g(page, () => window.__actors.sounds);
+      const levels = [];
+      for (const name of names) {
+        await g(page, (n) => window.__actors.sound(n), name);
+        const m = await g(page, () => window.__actors.listen(name === 'blob incoming' || name === 'dead' || name === 'respawn' ? 1300 : 650));
+        levels.push(`${name} ${m.peak.toFixed(2)}`);
+        if (m.peak < 0.01) c.fail(`sound "${name}" is silent (peak ${m.peak.toFixed(4)})`);
+        if (m.peak >= 1) c.fail(`sound "${name}" clips (peak ${m.peak.toFixed(3)})`);
+        await pause(page, 150);
+      }
+      log(`  sound peaks: ${levels.join(', ')}`);
+      await trigger(page, '20 at once');
+      const many = await g(page, () => window.__actors.listen(1500));
+      if (many.peak > 0.01 && many.peak < 1) c.pass(`20 sounds at once: peak ${many.peak.toFixed(3)} (no clipping)`);
+      else c.fail(`20 sounds at once: peak ${many.peak.toFixed(3)}`);
+      await pause(page, 1500);
+      await trigger(page, 'mute');
+      await g(page, () => window.__actors.sound('wave big'));
+      const muted = await g(page, () => window.__actors.listen(500));
+      if (muted.peak < 0.002) c.pass('muted: silent');
+      else c.fail(`muted but the bus peaks at ${muted.peak.toFixed(3)}`);
+      await trigger(page, 'mute');
+      await g(page, () => window.__actors.soundSolo(false));
+    }
+
     // ---- Stand-ins: the loopback bots send no board pack -------------------------------------------------------
     s = await st(page);
     if (s.layer.standIns > 0) c.pass(`${s.layer.standIns} stand-in players`);
@@ -154,8 +221,25 @@ async function run({ browser, base }) {
 
     // ---- Stress: 120 enemies and 150 orbs ----------------------------------------------------------------------
     await trigger(page, 'stress');
-    await pause(page, 3500);
+    // The voice cap under a flood: 200 sounds from all around in half a second, on top of the round's own.
+    if (audio) {
+      await g(page, async () => {
+        for (let i = 0; i < 40; i++) {
+          for (const n of ['wave', 'enemy dies', 'enemy hit', 'splash', 'other dies']) window.__actors.sound(n);
+          await new Promise((r) => setTimeout(r, 12));
+        }
+      });
+    }
+    const flood = audio ? await g(page, () => window.__actors.listen(800)) : null;
+    await pause(page, 2700);
     s = await st(page);
+    if (audio) {
+      const v = await g(page, () => window.__actors.soundState());
+      log(`  sound: ${v.played} played, ${v.dropped} dropped, at most ${v.peakVoices} at once (cap ${v.cap}), flood peak ${flood.peak.toFixed(3)}`);
+      if (v.peakVoices <= v.cap && v.dropped > 0) c.pass(`the voice cap held (${v.peakVoices} of ${v.cap}, ${v.dropped} dropped)`);
+      else c.fail(`voice cap: ${v.peakVoices} at once (cap ${v.cap}), ${v.dropped} dropped`);
+      if (flood.peak >= 1) c.fail(`the flood clips (peak ${flood.peak.toFixed(3)})`);
+    }
     log(`  stress: ${s.layer.enemies} enemies, ${s.layer.orbs} orbs, ${s.drawCalls} draw calls (layer ${s.layer.drawCalls}), ${s.triangles} triangles (layer ${s.layer.triangles}), ${s.layer.particles} particles, frame ${s.frameMs.toFixed(2)} ms (worst ${s.worstFrameMs.toFixed(1)}), layer ${s.layerMs.toFixed(2)} ms (p95 ${s.layerMsP95.toFixed(2)}), ${s.fps.toFixed(0)} fps`);
     if (s.layer.enemies >= 120 && s.layer.orbs >= 150) c.pass('stress: 120 enemies and 150 orbs drawn');
     else c.fail(`stress drew ${s.layer.enemies} enemies and ${s.layer.orbs} orbs`);

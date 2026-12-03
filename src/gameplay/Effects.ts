@@ -172,7 +172,8 @@ export class Effects {
   private stamp = 0;
   private readonly gone: number[] = [];
   /** Called with a new blob's direction (the layer tells the spitter that shot it). */
-  onShot: ((dir: THREE.Vector3) => void) | null = null;
+  /** A new blob seen at `dir`, aimed at `target` (unit directions; null when no skater was in range). */
+  onShot: ((dir: THREE.Vector3, target: THREE.Vector3 | null) => void) | null = null;
 
   constructor(
     private ground: Ground,
@@ -301,7 +302,7 @@ export class Effects {
             s.hasTarget = true;
           }
         }
-        this.onShot?.(s.dir);
+        this.onShot?.(s.dir, s.hasTarget ? s.target : null);
       }
       s.dir.set(sh.dir[0], sh.dir[1], sh.dir[2]);
       s.prevHeight = s.height;

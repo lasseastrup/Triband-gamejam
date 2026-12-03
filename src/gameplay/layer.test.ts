@@ -141,4 +141,39 @@ describe('GameplayLayer', () => {
     for (let f = 0; f < 90; f++) layer.update(1 / 60, sample(f / 60, [], players), f / 60);
     expect(layer.stats().waves).toBe(0);
   });
+
+  it('shows skate juice: board events, and speed, carving and grinding off the motion alone', () => {
+    const layer = new GameplayLayer({ world });
+    const status = PLAYER_STATUS.alive;
+    const at = (a: number, h = 0) => {
+      const v = new THREE.Vector3(Math.sin(a), 0, Math.cos(a)).multiplyScalar(R + 0.3 + h);
+      return [v.x, v.y, v.z] as [number, number, number];
+    };
+    // A skater going round at 12 m/s, then turning hard, then grinding.
+    let a = 0;
+    const p = player('a', status);
+    const frame = (f: number, dt: number, grinding = false) => {
+      p.pos = at(a);
+      p.to[11] = grinding ? 4 : 1;
+      layer.update(dt, sample(f * dt, [], [p]), f * dt);
+    };
+    for (let f = 0; f < 60; f++) {
+      a += (12 / R) / 60;
+      frame(f, 1 / 60);
+    }
+    expect(layer.stats().skateFx).toBeGreaterThan(0);
+    expect(layer.stats().particles).toBeGreaterThan(0);
+    layer.skate('a', 'land', null, 1);
+    layer.skate('a', 'bail', null, 1);
+    layer.boardEvent('a', { type: 'push', kick: true });
+    layer.boardEvent('a', { type: 'flipLanded' });
+    // An unknown player with no place: nothing (and no throw).
+    layer.skate('nobody', 'slam');
+    layer.skate('nobody', 'slam', new THREE.Vector3(0, 0, R));
+    for (let f = 60; f < 90; f++) frame(f, 1 / 60, true);
+    const s = layer.stats();
+    expect(s.skateEvents).toBe(4);
+    expect(s.skateFx).toBeGreaterThan(0);
+    expect(hasNaN(layer)).toBe(false);
+  });
 });

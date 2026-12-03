@@ -183,3 +183,57 @@ export const PLAYER_LOOK = {
 export const SHADOW_LOOK = {
   opacity: 0.32,
 };
+
+/** Sounds: levels, ranges, caps and base notes (Sfx.ts). */
+export const SFX_LOOK = {
+  volume: 0.8,
+  /** Sounds at once in all, and how many of them the world (hits, deaths, other players) may use. */
+  voices: 40,
+  worldVoices: 26,
+  /** The most swarm hits and deaths a second that are played (the rest are only seen). */
+  hitsPerSecond: 14,
+  deathsPerSecond: 10,
+  /** Full loudness inside this many metres; silent beyond the far distance of each kind of sound. */
+  near: 6,
+  farSwarm: 34,
+  farWave: 70,
+  farOther: 60,
+  /** A blob is heard coming when it lands this close to you (metres). */
+  blobNear: 7,
+  /** Orbs taken within this many seconds of each other count as one streak. */
+  streakGap: 1.2,
+  trickBase: 523.25,
+  comboBase: 392,
+  orbBase: 1046.5,
+  levelBase: 523.25,
+};
+
+/** Skate juice (Juice.ts): every skater's dust, sparks and stars. Cosmetic only. */
+export const SKATE_LOOK = {
+  dust: '#d9cdb2',
+  poof: '#f2eee6',
+  contactSpark: '#ffe08a',
+  star: '#ffe14a',
+  air: '#ffffff',
+  /** A landing this long in the air (seconds) throws the biggest puff; particles in the smallest and biggest. */
+  bigAirTime: 1.2,
+  landMin: 6,
+  landMax: 22,
+  /** An impact this fast (m/s) bumps up a puff. */
+  bumpSpeed: 2.5,
+  bailPoof: 16,
+  slamPoof: 26,
+  starTime: 1.3,
+  /** Above this many metres over the ground a skater is in the air (no dust). */
+  airborneHeight: 0.35,
+  /** Speed juice: starts at this ground speed (m/s), full at the other; air flecks and trail grains a second at full. */
+  fastFrom: 7.5,
+  fastFull: 12.5,
+  airRate: 40,
+  trailRate: 28,
+  /** A carve sprays dust past this sideways acceleration (m/s²); grains a second at twice it. */
+  carveAccel: 9,
+  carveRate: 45,
+  /** Contact sparks a second while grinding (everyone; the Sparkler's damaging spray is on top). */
+  contactRate: 45,
+};
