@@ -94,7 +94,8 @@ async function labChecks(browser, base, c, problems) {
           if (stick === 'travel') {
             const v = ch.linearVelocity, h = Math.hypot(v.x, v.z);
             w = h > 0.2 ? [v.x / h, v.z / h] : [ch.forward.x, ch.forward.z];
-          } else if (stick) w = stick;
+          } else if (typeof stick === 'function') w = stick();
+          else if (stick) w = stick;
           if (!w) return { move: { x: 0, y: 0 }, action };
           const { f, r } = rig.cam.groundBasis();
           return { move: { x: r.x * w[0] + r.z * w[1], y: f.x * w[0] + f.z * w[1] }, action };
@@ -103,9 +104,7 @@ async function labChecks(browser, base, c, problems) {
       const run = (n, each) => {
         const e0 = ev.length;
         for (let i = 0; i < n; i++) {
-          rig.step(0.02);
-          D.world.step();
-          rig.afterWorldStep();
+          D.tick(); // the page's own tick (the board, the world, the combo tracker) and its frame (the rider pushes)
           tick++;
           if (each && each(i) === false) break;
         }
@@ -215,7 +214,107 @@ async function labChecks(browser, base, c, problems) {
         const e = run(400);
         quiet[`8 s in a half pipe (${e.filter((x) => x.type === 'vertPop').length} vert pops)`] = impacts(e).length;
       }
+      {
+        // A respawn: riding at 8 m/s, then put 1 m in front of a wall facing the old travel (the game's place after a
+        // bail): the speed it had is not a stop against that wall.
+        lab.clear();
+        lab.block({ at: [200, 1, 5], half: [6, 1, 0.5] });
+        launch(200, 0, -30, 0, 8);
+        run(30);
+        rig.place({ x: 200, y: 0, z: 3.5 }, 0);
+        quiet['placed 1 m before a wall after riding at it at 8 m/s (a respawn)'] = impacts(run(40)).length;
+      }
       out.quiet = quiet;
+
+      // The carve grind (grind.js tryCarveGrind): carving along a wall just under its coping locks onto it.
+      const carve = {};
+      const lockOf = (e) => e.find((x) => x.type === 'grindStart');
+      const along = (k) => [1 / Math.hypot(1, k), k / Math.hypot(1, k)];
+      const heading = (a) => Math.atan2(Math.cos(a * deg), Math.sin(a * deg));
+      {
+        // A straight quarter pipe (R 3, lip 75°), met 20° off its lip line at 6.5 m/s, the stick along it turned a little
+        // into the wall (0.2: harder rolls the board up over the coping into an ordinary grind); with
+        // only 50-50 and Boardslide unlocked; then the combo tracker's list.
+        lab.clear();
+        lab.quarterPipe({ at: [120, 0, 0], radius: 3, height: H, width: 80, deck: 3, coping: true });
+        bd.unlocked = new Set(['50-50', 'Boardslide']);
+        const before = G.state().trickLog.tracker.length;
+        launch(102, 0, -0.5, heading(20), 6.5, along(0.2));
+        const e = run(320);
+        const g = lockOf(e), end = g && e.find((x) => x.type === 'grindEnd' && x.tick > g.tick);
+        const seconds = end ? end.seconds : g && S.isGrinding ? (tick - g.tick) * 0.02 : null;
+        carve.quarter = { carve: !!g?.carve, style: g?.style ?? null, seconds: seconds === null ? null : Math.round(seconds * 100) / 100, tracker: G.state().trickLog.tracker.slice(before) };
+        bd.unlocked = null;
+      }
+      for (const exit of ['bowl', 'deck']) {
+        // Off it with an ollie, the stick into the pipe or onto the deck (the grind's own jump, turned to the stick).
+        lab.clear();
+        lab.quarterPipe({ at: [120, 0, 0], radius: 3, height: H, width: 80, deck: 3, coping: true });
+        launch(102, 0, -0.5, heading(20), 6.5, along(0.2));
+        let at = -1, endZ = null, maxY = 0, near = null;
+        const e = run(320, (i) => {
+          maxY = Math.max(maxY, ch.position.y);
+          const pr = bd.grind.carveProbe;
+          if (pr && (!near || pr.up < near.up)) near = { up: Math.round(pr.up * 100) / 100, off: Math.round(pr.off), flat: Math.round(pr.flat * 100) / 100, v: Math.round(pr.speed * 10) / 10 };
+          if (at < 0 && S.isGrinding) at = i;
+          if (at >= 0 && i === at + 15) stick = exit === 'bowl' ? [0.3, -1] : [0.3, 1];
+          if (at >= 0) action = i >= at + 25 && i < at + 28;
+          if (at >= 0 && i === at + 60) endZ = ch.position.z;
+        });
+        const g = lockOf(e), end = g && e.find((x) => x.type === 'grindEnd' && x.tick > g.tick);
+        carve[exit] = { jumped: !!end?.jumped, z: endZ === null ? null : Math.round(endZ * 100) / 100, maxY: Math.round(maxY * 100) / 100, near, types: [...new Set(e.map((x) => x.type))].join(',') };
+      }
+      {
+        // A miniramp (two R 2.5 m, 70° quarter pipes over 2 m of flat, coping on both).
+        lab.clear();
+        const Hm = 2.5 * (1 - Math.cos(70 * deg));
+        lab.quarterPipe({ at: [120, 0, 1], radius: 2.5, height: Hm, width: 80, deck: 3, coping: true });
+        lab.quarterPipe({ at: [120, 0, -1], yaw: Math.PI, radius: 2.5, height: Hm, width: 80, deck: 3, coping: true });
+        launch(102, 0, 0, heading(20), 7.5, along(0.3));
+        const g = lockOf(run(300));
+        carve.miniramp = { carve: !!g?.carve, style: g?.style ?? null };
+      }
+      {
+        // A closed coping (an 8 m bowl), carved round just inside the lip: round and round.
+        lab.clear();
+        const C = [200, 0, 0];
+        lab.bowl({ at: C, planRadius: 8, radius: 3, height: H, coping: true, deckOut: 4 });
+        launch(C[0] + 4.7, 0, C[2], Math.PI, 7, () => {
+          const dx = ch.position.x - C[0], dz = ch.position.z - C[2], r = Math.hypot(dx, dz) || 1;
+          const v = ch.linearVelocity, sgn = v.x * (dz / r) + v.z * (-dx / r) >= 0 ? 1 : -1;
+          const w = [(dz / r) * sgn - (dx / r) * 0.2, (-dx / r) * sgn - (dz / r) * 0.2], h = Math.hypot(w[0], w[1]);
+          return [w[0] / h, w[1] / h];
+        });
+        let last = Math.atan2(ch.position.z - C[2], ch.position.x - C[0]), swept = 0;
+        const g = lockOf(run(450, () => {
+          const a = Math.atan2(ch.position.z - C[2], ch.position.x - C[0]);
+          let d = a - last;
+          if (d > Math.PI) d -= 2 * Math.PI;
+          if (d < -Math.PI) d += 2 * Math.PI;
+          last = a;
+          if (S.isGrinding) swept += d;
+        }));
+        out.carveBowl = { carve: !!g?.carve, laps: Math.round((Math.abs(swept) / (2 * Math.PI)) * 100) / 100, grinding: S.isGrinding };
+      }
+      // Pumping (the stick along the travel) never locks on: in bowls of 6 and 8 m, square and oblique, and at a quarter
+      // pipe met from 30° off its lip line to square.
+      const pumps = [];
+      for (const Rp of [6, 8]) for (const yawOff of [0.5, 0]) {
+        lab.clear();
+        lab.bowl({ at: [200, 0, 0], planRadius: Rp, radius: 3, height: H, coping: true, deckOut: 4 });
+        launch(199, 0, 0, Math.PI / 2 + yawOff, 7, 'travel');
+        const g = run(500).filter((x) => x.type === 'grindStart' && x.carve);
+        pumps.push(`bowl ${Rp} m${yawOff ? ' oblique' : ''}: ${g.length}`);
+      }
+      for (const a of [30, 50, 70, 90]) {
+        lab.clear();
+        lab.quarterPipe({ at: [120, 0, 0], radius: 3, height: H, width: 80, deck: 3, coping: true });
+        launch(102, 0, -4, heading(a), 7.5, 'travel');
+        const g = run(300).filter((x) => x.type === 'grindStart' && x.carve);
+        pumps.push(`quarter pipe at ${a}°: ${g.length}`);
+      }
+      carve.pumps = pumps;
+      out.carve = carve;
       lab.clear();
       return out;
     });
@@ -229,6 +328,19 @@ async function labChecks(browser, base, c, problems) {
     if (r.wall.n === 1 && r.wall.sources[0] === 'stop' && r.wall.closing[0] >= 5.5 && r.wall.names) c.pass(`square into a wall at 8 m/s: one impact, source 'stop', closing ${r.wall.closing[0]} m/s (a slam), naming the wall`);
     else c.fail(`square into a wall at 8 m/s: ${JSON.stringify(r.wall)}`);
     for (const [what, n] of Object.entries(r.quiet)) (n === 0 && !what.includes('NO GRIND') ? c.pass : c.fail)(`${what}: ${n} impacts`);
+    const k = r.carve;
+    const open = ['50-50', 'Boardslide'];
+    if (k.quarter.carve && open.includes(k.quarter.style) && k.quarter.seconds >= 0.5 && k.quarter.tracker.some((x) => /50|slide|grind/i.test(x))) c.pass(`the carve grind on a quarter pipe's coping: ${k.quarter.style} (only ${open.join(', ')} unlocked), ${k.quarter.seconds} s, the combo tracker names ${k.quarter.tracker.join(', ')}`);
+    else c.fail(`the carve grind on a quarter pipe's coping: ${JSON.stringify(k.quarter)}`);
+    if (k.bowl.jumped && k.bowl.z !== null && k.bowl.z < 1.5) c.pass(`off the carve grind with an ollie into the pipe (at z ${k.bowl.z} a second later, the lip at 2.9)`);
+    else c.fail(`off the carve grind into the pipe: ${JSON.stringify(k.bowl)}`);
+    if (k.deck.jumped && k.deck.z !== null && k.deck.z > 3.2) c.pass(`off the carve grind with an ollie over the deck (at z ${k.deck.z} a second later, the lip at 2.9)`);
+    else c.fail(`off the carve grind over the deck: ${JSON.stringify(k.deck)}`);
+    if (k.miniramp.carve) c.pass(`the carve grind on a miniramp's coping: ${k.miniramp.style}`);
+    else c.fail(`the carve grind on a miniramp's coping: ${JSON.stringify(k.miniramp)}`);
+    if (r.carveBowl.carve && r.carveBowl.laps >= 1 && r.carveBowl.grinding) c.pass(`the carve grind on a closed coping (8 m bowl): ${r.carveBowl.laps} laps and still grinding`);
+    else c.fail(`the carve grind on a closed coping: ${JSON.stringify(r.carveBowl)}`);
+    (k.pumps.every((x) => x.endsWith(': 0')) ? c.pass : c.fail)(`pumping never carve-locks (${k.pumps.join('; ')})`);
   } finally {
     problems.push(...labProblems);
     await context.close();
@@ -352,25 +464,31 @@ export default {
       if (inOrder(ollieStates, ['Ollie Charge Up', 'Ollie Jump', ['Land Low', 'Land High'], ['Cruise', 'Push']])) c.pass(`the rider's ollie: ${ollieStates.join(' > ')}`);
       else c.fail(`the rider's states through the ollie are off: ${ollieStates.join(' > ')}`);
 
-      // ---- Kickflip: pushing off again, the stick left just before letting go (in slow motion, so the gesture's timing
-      // is exact), then the stick right in the air for a 180 ----------------------------------------------------------
+      // ---- Kickflip: pushing off again, the stick left just before letting go, then the stick right in the air for a
+      // 180. Stepped in game time with the clock stopped (__game.advance), so the run is the same however loaded the
+      // machine is (a wall-clock poll let the push run on for a frame or more, and the landing reached the fence) ----
+      const advance = (sec) => page.evaluate((x) => window.__game.advance(x), sec);
       await page.evaluate(() => window.__game.place(-1.2, 8.6, 0));
-      await runGameTime(page, 0.5);
-      await page.evaluate(() => window.__game.input.stick(0, 1, 1.6));
-      await runGameTime(page, 1.7);
-      await page.evaluate(() => window.__game.timeScale(0.25));
+      await advance(0.5);
+      // A short push: the yard is 17.6 m long, and a longer run-up met the north fence in the air (a slam, so no trick).
+      await page.evaluate(() => window.__game.input.stick(0, 1, 0.6));
+      await advance(0.9);
       t0 = (await state(page)).time;
       await page.evaluate(() => window.__game.input.hold('action', 0.6));
-      await runGameTime(page, 0.5);
+      await advance(0.5);
       await page.evaluate(() => window.__game.input.stick(-1, 0, 0.06));
       // The spin starts after the release (a stick right before it would draw a heelflip).
-      await runGameTime(page, 0.12);
+      await advance(0.12);
       await page.evaluate(() => window.__game.input.stick(1, 0, 0.6));
-      await runGameTime(page, 0.16);
-      await still(page, 'yard-kickflip.png', FRONT);
-      await page.evaluate(() => window.__game.timeScale(1));
-      s = await runGameTime(page, 1.4);
+      await advance(0.16);
+      await look(page, FRONT);
+      await shoot(page, 'yard-kickflip.png');
       await look(page, null);
+      await advance(0.9);
+      // Landed: put the board back before it rolls into the fence.
+      await page.evaluate(() => window.__game.place(-1.2, 8.6, 0));
+      s = await advance(0.5);
+      await resume(page);
       takeOff(c, 'kickflip', statesSince(s, t0));
       const flip = s.events.find((e) => e.t > t0 && e.type === 'ollie');
       const flipLanded = s.events.find((e) => e.t > t0 && e.type === 'flipLanded');
@@ -383,27 +501,25 @@ export default {
         const a = (deg * Math.PI) / 180;
         const dist = GRIND_SPEED * lead + 0.6;
         const from = [FLAT_BAR.x - Math.cos(a) * dist, FLAT_BAR.z - Math.sin(a) * dist, Math.atan2(Math.cos(a), Math.sin(a)), GRIND_SPEED];
+        // Game time too (__game.advance), so the run-up and the pop land at the same spot however loaded the machine is.
         await page.evaluate((f) => window.__game.launch(...f), from);
         t0 = (await state(page)).time;
-        await runGameTime(page, Math.max(0, lead - 0.3));
+        if (lead > 0.3) await advance(lead - 0.3);
         await page.evaluate(() => window.__game.input.hold('action', 0.3));
-        await pauseOn(page, 'grindStart');
-        const g = await untilPaused(page, 6000);
-        await pauseOn(page, null);
+        let g = null;
+        for (let i = 0; i < 60 && !g?.grinding; i++) g = await advance(0.04);
         if (g?.grinding) {
-          await resume(page);
-          await runGameTime(page, 0.1);
-          await page.evaluate(() => window.__game.pause(true));
+          await advance(0.1);
           await look(page, [0.4, 0.5, -2.8]);
           await shoot(page, 'yard-grind.png');
           await look(page, null);
+          s = await advance(1.5);
           await resume(page);
-          s = await runGameTime(page, 1.5);
           grind = { style: g.grindStyle, states: statesSince(s, t0) };
           break;
         }
+        await advance(1.0);
         await resume(page);
-        await runGameTime(page, 1.0);
       }
       if (grind && grind.states.some((x) => x.startsWith('Grind'))) c.pass(`grind: ${grind.style}; rider ${grind.states.join(' > ')}`);
       else c.fail(`no grind on the flat bar in ${GRIND_RUNS.length} run-ups${grind ? ` (rider ${grind.states.join(' > ')})` : ''}`);

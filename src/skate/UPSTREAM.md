@@ -19,16 +19,16 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 | `chassis.js` | `skateshop/src/skate/chassis.js` | none |
 | `drive.js` | `skateshop/src/skate/drive.js` | local change 11; Featherless changes, see below |
 | `flips.js` | `skateshop/src/skate/flips.js` | none |
-| `grind.js` | `skateshop/src/skate/grind.js` | Featherless changes, see below |
+| `grind.js` | `skateshop/src/skate/grind.js` | local changes 10, 14; Featherless changes, see below |
 | `look.js` | `skateshop/src/skate/look.js` | the board model (local change 3); Featherless changes, see below |
-| `ollie.js` | `skateshop/src/skate/ollie.js` | local change 12 |
+| `ollie.js` | `skateshop/src/skate/ollie.js` | local changes 12, 15 |
 | `park.js` | `skateshop/src/skate/park.js` | none |
 | `pump.js` | `skateshop/src/skate/pump.js` | none |
 | `rail.js` | `skateshop/src/skate/rail.js` | none |
 | `rider.js` | `skateshop/src/skate/rider.js` | Featherless changes, see below |
 | `riding.js` | `skateshop/src/skate/riding.js` | none (not used: see below) |
 | `stickers.js` | `skateshop/src/skate/stickers.js` | none |
-| `tuning.js` | `skateshop/src/skate/tuning.js` | Featherless changes, see below |
+| `tuning.js` | `skateshop/src/skate/tuning.js` | local changes 5, 6, 14; Featherless changes, see below |
 | `tricks.js` | `skatepark/src/tricks.js` | 2 import paths; Featherless changes, see below |
 | `mirror.js` | `skatepark/src/together/mirror.js` | 3 import paths |
 
@@ -79,10 +79,20 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
     vert air off a lip curved in plan (a bowl's corner) is turned toward the lip's centre by half the angle it flies
     round it, so it lands back in; the curvature is read from the wall's normal along the climb. `vert.followCurvedLip
     = false` is upstream's straight air. GEOMETRY.md section 3.
-13. `board.js` (`DEAD_STOP_*`, constructor, `step`, `afterWorldStep`, new `_noteStepStart`, `_detectDeadStop`;
+13. `board.js` (`DEAD_STOP_*`, constructor, `place`, `step`, `afterWorldStep`, new `_noteStepStart`, `_detectDeadStop`,
+    `_forgetMotion`;
     imports `raycast`, `SOLID_QUERY_GROUPS`): a dead stop against a wall that sent no impact (the deck stopping short
     of it, a steep face) is an `impact` with `source: 'stop'`, so the game's slam rule sees it. Guarded against
-    landings, the revert, brakes and grinds. GEOMETRY.md section 9.
+    landings, the revert, brakes and grinds. The window is a ring of preallocated entries (no allocation per tick).
+    `place()` (respawns, the only caller of `chassis.teleport`) calls `_forgetMotion`: the window, the step-start
+    speed, the touching list and the vert arming are cleared, so a respawn near a wall is not a slam; the window also
+    resets when the chassis moved further between ticks than its speed allows. GEOMETRY.md section 9.
+14. `grind.js` (`fixedStep`, new `tryCarveGrind`), `tuning.js` (`GRIND.carveGrind`, `carve*`): the carve grind.
+    Carving along a transition 0-0.4 m under a coping rail, wall 50° or steeper, within 30° of the rail, 3 m/s or
+    more and climbing at 1 m/s or less (the pump's guard), for 0.06 s, begins a grind on that rail through upstream's
+    own `beginGrind` (`grindStart` gets `carve: true`). `GRIND.carveGrind = false` is upstream. GEOMETRY.md section 4.
+15. `ollie.js` (`VERT_AFTER_GRIND`, `SkateVert.fixedStep`): no vert logic while grinding or for 0.15 s after a grind
+    ends; the carve grind armed the vert, and its pop took over the grind's own exit jump.
 
 That is all. Everything else the game needs is done from outside the vendored files:
 

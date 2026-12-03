@@ -215,6 +215,7 @@ const LIP_CURVE_MIN_ALONG = 0.6; // m of travel along the lip between curvature 
 const LIP_CURVE_KEEP = 0.75; // m: a new climb keeps the last centre if its contact is this near the same circle
 const LIP_CURVE_MAX_RADIUS = 40; // m: straighter than this counts as straight
 const LIP_CURVE_MAX_TURN = 1.0; // rad: the most an air is turned
+const VERT_AFTER_GRIND = 0.15; // PLANET: s after a grind ends with no vert pop (SkateVert.fixedStep)
 
 export class SkateVert {
 	constructor(board) {
@@ -246,6 +247,14 @@ export class SkateVert {
 			return;
 		}
 		S.ballisticPlainGravity = T.vertPlainGravityPop;
+		// PLANET: no vert pop on or just off a rail: a grind on a coping (the carve grind, grind.js tryCarveGrind) leaves the
+		// wall under its probes, and the pop would take over the grind's own exit (the jump turned to the stick, the end).
+		if (S.isGrinding || B.time - S.grindEndedTime < VERT_AFTER_GRIND) {
+			this.armed = false;
+			this.climbUpSpeedPeak = 0;
+			this.wasGrounded = S.anyProbeGrounded;
+			return;
+		}
 		const grounded = S.anyProbeGrounded;
 		const n = S.groundNormal;
 		const now = B.time;

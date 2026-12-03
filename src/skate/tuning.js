@@ -225,6 +225,17 @@ export const GRIND = defineTuning('skate-grind', {
 	assistMinSpeed: s('Jump assist: no help below this flat speed', 0, 10, 0.1, 2, 'm/s'),
 	assistEndMargin: s('Jump assist: no help this close to a rail end', 0, 2, 0.05, 0.3, 'm'),
 	assistDebugLog: b('Jump assist: log each decision (console)', false),
+	// PLANET: the carve grind (grind.js tryCarveGrind): carving along a transition's wall just under its coping locks
+	// the trucks onto it. GEOMETRY.md section 4.
+	carveGrind: b('Carve grind: lock onto a coping carved along just under it', true),
+	carveMinTilt: s('Carve grind: wall at least this steep', 0, 90, 1, 50, '°'),
+	carveBelowMax: s('Carve grind: coping at most this far above the chassis', 0, 1, 0.01, 0.4, 'm'),
+	carveBelowMin: s('Carve grind: coping at least this far above the chassis', -0.5, 0.5, 0.01, 0, 'm'),
+	carveFlatReach: s('Carve grind: coping at most this far out, flat', 0, 1.5, 0.01, 0.6, 'm'),
+	carveMaxAngle: s('Carve grind: travel at most this far off the coping', 0, 90, 1, 30, '°'),
+	carveMinSpeed: s('Carve grind: from this speed', 0, 10, 0.1, 3, 'm/s'),
+	carveMaxUpSpeed: s('Carve grind: rising or falling at most this fast (the top of the carve)', 0, 5, 0.1, 1, 'm/s'),
+	carveHoldTime: s('Carve grind: the line held this long first', 0, 0.5, 0.01, 0.06, 's'),
 });
 
 /** The skate camera: Cinemachine follow (CarCamera) + SkateFramingExtension + VehicleCameraDynamicsExtension. */

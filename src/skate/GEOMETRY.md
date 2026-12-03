@@ -11,7 +11,7 @@ The contract between the planet's poured and shaped ground (src/shared/world, sr
 | 1. Tagging (names, `_NN`, topY) | read from code |
 | 2. Transitions (radius, height, lip, pump, vert pop) | measured |
 | 3. Lips curved in plan (bowl corners) | measured, board fixed |
-| 4. Coping and curbs as rails | measured |
+| 4. Coping and curbs as rails | measured; the carve grind added |
 | 5. Berms and banks | measured |
 | 6. Rollers and pumping | measured (no pumping on rollers in the board) |
 | 7. Descents, kickers, gaps, drops | measured |
@@ -146,6 +146,44 @@ run lasted (12-18 s: 1.2 laps at Rp 20, 3.7 laps at Rp 4), with no bend exit at 
 - From inside the bowl, out of a vert air: **almost never** (1 of 12 runs, Rp 8, stick pushed out of the bowl). The vert
   pop aims back into the bowl, 0.4-0.7 m inside the coping, and upstream's grind jump assist is off during a vert air
   (grind.js `updateJumpAssist`, `S.ballisticLaunchActive`). See "Board changes".
+
+**The carve grind** (PLANET, grind.js `tryCarveGrind`, tuning.js `GRIND.carve*`). Carving along a transition just
+under its coping locks the board onto the coping in a grind, with no gesture but the steering. It is checked each
+tick when upstream's own rail sweep found nothing, and takes the coping only when all of these hold for
+`carveHoldTime` (0.06 s, 3 ticks) in a row:
+
+| Rule | Value | Why |
+|---|---|---|
+| on a transition (`S.currentTransition`), grounded, not in the air, no ollie, no grind cooldown | | |
+| the wall at the wheels | 50° or steeper (`carveMinTilt`) | a carve high on the wall, not a roll over the flat bottom |
+| the coping's centre over the board's chassis | 0 to 0.4 m (`carveBelowMin`, `carveBelowMax`) | just under the lip, not mid-wall |
+| the coping across the plan from the chassis | 0.6 m or less (`carveFlatReach`) | |
+| the travel off the coping's line | 30° or less (`carveMaxAngle`) | going along it, not up at it |
+| speed | 3 m/s or more (`carveMinSpeed`) | |
+| the climb speed | 1 m/s or less (`carveMaxUpSpeed`) | **the pump's guard**: a pumped climb still rises at the lip; a carve has levelled out at the top of its arc |
+
+The style is picked as for any grind (only `board.unlocked` styles), `grindStart` carries `carve: true`, and
+ComboTracker scores it as any grind. Off it: an ollie (the grind's own jump, turned toward the stick up to 60° off the
+rail: the stick into the pipe drops back in, the stick out goes over onto the deck) or the rail's end. While grinding
+and for 0.15 s after, the vert pop is off (ollie.js `VERT_AFTER_GRIND`): the carve arms it, and it took over the grind's
+jump.
+
+Measured in the lab (board 5.5-7.5 m/s; the stick along the lip turned into the wall by k, i.e. `(1, k)` normalised):
+- **Straight quarter pipe** (R 3, lip 75°), met 20-30° off the lip line: k = 0.2 locks on every run; k = 0.3 at the
+  lower speeds; from k = 0.4 the board rolls over the lip onto the deck, where upstream's ordinary grind takes the coping
+  (`carve: false`). It locks 0-0.4 m under the coping. Off it with an ollie into the pipe: back in (z -2.1 a second
+  later, the lip at 2.9); over the deck: z 7.9.
+- **Miniramp** (two R 2.5, 70° quarter pipes, 2 m flat): locks.
+- **Closed coping** (an 8 m bowl), the stick along the tangent turned 0.2 out: locks and goes round (1.1 laps in 9 s,
+  still grinding).
+- **Never locks:** pumping (the stick along the travel) at a quarter pipe met at 30°, 50°, 70° and 90° and in 6 and 8 m
+  bowls, square and oblique (before `carveMaxUpSpeed`, the 30° pump locked); carving a tall wall (R 4, lip 85°, the lip
+  3.65 m up) at mid-height, at any k.
+
+**Build to:** a transition the player should be able to carve-grind has a coping rail on its lip (section 1 tagging, the
+knots as above), lip 70° or steeper. **Skatepark.fbx's MiniRamp has no SPGRIND coping rail** (only `SP_MiniRampTrim`),
+so nothing on it grinds, carve or not (src/world/spotPieces.ts `miniramp`): the world needs to add a rail along both
+copings.
 
 **A 40 m rail** 0.5 m up, got on with an ollie from 0.9 m beside it: grinds to the end and rolls off it (3.8 s), the same
 with 2, 21 or 81 knots; a grind tick costs 0.15-0.21 ms in the page whatever the knot count. Knots every 1-2 m are fine.
@@ -376,7 +414,7 @@ the tick-by-tick trace shows the board climbing past them, slowing.)
 - Convex edges up to 20° are ridden over; 25° and more throw the board into a short air (fine on purpose, a lip).
 - Triangles 0.25-4 m on a riding surface, curved surfaces fine enough that neighbours differ by under 10°.
 
-## 9. Board changes for the planet (PLANET, src/skate/UPSTREAM.md local changes 11-13)
+## 9. Board changes for the planet (PLANET, src/skate/UPSTREAM.md local changes 11-15)
 
 - **`topYAt(point)`** (drive.js, the pump's `rideSurfaceTop`): a surface may give its lip height per point; the pump
   reads it at each probe's hit point instead of the collider's one `topY`. For a bowl on a small planet: give
@@ -384,6 +422,7 @@ the tick-by-tick trace shows the board climbing past them, slowing.)
   through `p`, in the board's frame). Smoke: a quarter pipe whose `topY` is 1.9 m too low airs 1.1 m over the lip
   with `topYAt`, 0 m without.
 - **Airs off a lip curved in plan** (ollie.js): section 3.
+- **The carve grind** (grind.js `tryCarveGrind`; ollie.js: no vert pop while grinding or 0.15 s after): section 4.
 - **The dead stop** (board.js `_noteStepStart`, `_detectDeadStop`): the board losing 4 m/s or more within 3 ticks
   (0.06 s), in all and on the flat both, with no other `impact` that tick, not grinding, about to grind or within
   0.25 s off a rail, and a wall (a face steeper than 60° from level) found along the lost travel, is an `impact`
@@ -399,11 +438,15 @@ the tick-by-tick trace shows the board climbing past them, slowing.)
   grind and off its end; 12 s in a half pipe and in a bowl (vert pops and landings); grinding a closed coping from the
   deck. A board that stops on its own wheels (a sideways landing) finds no wall and is not an impact.
   Not caught: a 50° face rising into a flight stops the board dead and is still no impact (a floor by the impact rule).
+  A respawn or teleport (`board.place`) forgets the board's motion (the stop window, the vert arming): placed 1 m
+  before a wall after riding at it at 8 m/s, facing the old travel, is no impact (smoke). The window also resets if the
+  chassis moved further than its speed allows between ticks.
 
 **What I could not make work:** getting onto a coping out of a vert air. The vert pop aims the board 0.3 m back inside
 the lip and upstream's grind jump assist is off in a vert air; aiming the pop at the coping when the stick pushes out
 (tried) puts the board down on the coping tube but the grind's deck-box sweep (grind.js `tryDetectRail`, top normal
 within 38° of up, the deck nearly vertical at a vert pop) does not take it, and the stick along the travel (the pump's
 own input) pushes out too, so every pumped air went for the coping. Taken out again. Get on a coping from the deck
-(rolling into it at 20° or an ollie) or from a kicker at the lip; do not build a line that needs a grind from an air.
+(rolling into it at 20° or an ollie), from a kicker at the lip, or by carving along under it (the carve grind, section
+4); do not build a line that needs a grind from an air.
 Rollers do not pump either (section 6): a pump track that gains speed needs a board change not made here.

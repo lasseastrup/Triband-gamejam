@@ -480,6 +480,21 @@ async function main(): Promise<void> {
     pauseOn: (what: string | null) => {
       pauseOn = what;
     },
+    /**
+     * Runs `seconds` of game time at once, tick by tick, each tick drawn (so the rider's animator steps too), whatever
+     * the machine's load: for tests that must not depend on when a wall-clock poll comes back. Stops the clock first and
+     * leaves it stopped; returns state().
+     */
+    advance: (seconds: number) => {
+      paused = true;
+      acc = 0;
+      const n = Math.round(seconds / DT);
+      for (let i = 0; i < n; i++) {
+        step(DT);
+        render(0, DT);
+      }
+      return state();
+    },
     /** Slow motion (0.25) or normal (1). */
     timeScale: (k: number) => {
       timeScale = Math.max(0, k);
@@ -505,6 +520,13 @@ async function main(): Promise<void> {
       ghosts: ghosts.map((g) => g.remote),
       /** The lab's shapes (?lab=1, dev/yardLab.ts), or null. */
       lab,
+      /** One fixed tick of the page's own step (the board, the world, the combo tracker) and its frame drawn (the rider's
+       * animator, which times the pushes), with the clock stopped. */
+      tick: () => {
+        paused = true;
+        step(DT);
+        render(0, DT);
+      },
       /** The combo tracker (src/game/skater/ComboTracker.ts). */
       tracker,
       /** Upgrade factors on the board (src/game/skater/boardStats.ts): the given ones change, the rest stay. */

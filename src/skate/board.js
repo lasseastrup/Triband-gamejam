@@ -103,7 +103,10 @@ export class Skateboard {
 		this._touching = new Set();
 		this._touchingNow = new Set();
 		this._vIntoStep = new THREE.Vector3();
-		this._stopWindow = []; // PLANET: the dead stop: { v, vh, dir } at the start of the last DEAD_STOP_TICKS ticks
+		// PLANET: the dead stop: the last DEAD_STOP_TICKS ticks' starts, a ring of preallocated entries (newest at _stopHead)
+		this._stopWindow = Array.from({ length: DEAD_STOP_TICKS }, () => ({ v: 0, vh: 0, dir: new THREE.Vector3(), vel: new THREE.Vector3(), pos: new THREE.Vector3() }));
+		this._stopCount = 0;
+		this._stopHead = 0;
 		this._stopCooldownUntil = -1;
 		this.chassis = new Chassis(RAPIER, world, { at: new THREE.Vector3(at.x, (at.y ?? 0) + 0.02, at.z), yaw, mass: DRIVE.mass, comY: DRIVE.comY });
 		this.chassis.setRiderCollider(false);
@@ -208,6 +211,7 @@ export class Skateboard {
 	place(at, yaw = 0) {
 		const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
 		this.chassis.teleport(new THREE.Vector3(at.x, (at.y ?? 0) + 0.02, at.z), q);
+		this._forgetMotion(); // PLANET: the dead stop (and the vert's lip) must not measure across a place
 		this.wake();
 	}
 
@@ -377,9 +381,26 @@ export class Skateboard {
 	// measured from here, so the backstop's cut and the solver's both count.
 	_noteStepStart() {
 		const v = this.chassis.linearVelocity;
-		const w = this._stopWindow;
-		w.push({ v: v.length(), vh: Math.hypot(v.x, v.z), dir: new THREE.Vector3(v.x, 0, v.z), vel: new THREE.Vector3(v.x, v.y, v.z) });
-		while (w.length > DEAD_STOP_TICKS) w.shift();
+		this._stopHead = (this._stopHead + 1) % DEAD_STOP_TICKS;
+		const e = this._stopWindow[this._stopHead];
+		e.v = v.length();
+		e.vh = Math.hypot(v.x, v.z);
+		e.dir.set(v.x, 0, v.z);
+		e.vel.copy(v);
+		e.pos.copy(this.chassis.position);
+		this._stopCount = Math.min(DEAD_STOP_TICKS, this._stopCount + 1);
+	}
+
+	// PLANET: new method. A place (a respawn, a reset) starts the motion afresh: the dead stop's window, and the vert's
+	// climb and lip, belonged to the old spot.
+	_forgetMotion() {
+		this._stopCount = 0;
+		this._stopCooldownUntil = -1;
+		this._vIntoStep.set(0, 0, 0);
+		this._touching.clear();
+		this.vert.armed = false;
+		this.vert.climbUpSpeedPeak = 0;
+		this.vert.lipCentre = null;
 	}
 
 	// PLANET: new method (the dead stop). The board stopped short with no impact event: a steep face or a crease that
@@ -390,17 +411,23 @@ export class Skateboard {
 	// (the rail authors the velocity), nor in a tick with any other impact; once per DEAD_STOP_COOLDOWN.
 	_detectDeadStop() {
 		const S = this.state, ch = this.chassis, w = this._stopWindow;
-		if (!w.length) return;
+		if (!this._stopCount) return;
 		const guarded = !this.riding || this.mounting || S.isGrinding || S.grindIncoming || this.time - S.grindEndedTime < IMPACT_RAIL_GRACE
 			|| this.events.some((e) => e.type === 'impact' || e.type === 'grindStart' || e.type === 'grindEnd');
 		if (guarded || this.time < this._stopCooldownUntil) {
-			if (guarded) w.length = 0;
+			if (guarded) this._stopCount = 0;
 			return;
 		}
 		const v = ch.linearVelocity;
 		const now = v.length(), nowH = Math.hypot(v.x, v.z);
 		let best = null, closing = 0;
-		for (const e of w) {
+		for (let k = 0; k < this._stopCount; k++) {
+			const e = w[(this._stopHead - k + DEAD_STOP_TICKS) % DEAD_STOP_TICKS];
+			// Moved further than the speed then explains (put somewhere by the game, not stopped): not a stop.
+			if (e.pos.distanceTo(ch.position) > e.v * (k + 1) * this.world.timestep + 0.5) {
+				this._stopCount = 0;
+				return;
+			}
 			const loss = Math.min(e.v - now, e.vh - nowH);
 			if (loss > closing) {
 				closing = loss;
@@ -423,8 +450,8 @@ export class Skateboard {
 		if (!hit || (this.park?.railOf?.(hit.collider) && this.time - S.grindEndedTime < IMPACT_RAIL_GRACE)) return;
 		closing = Math.max(0, -best.vel.dot(hit.normal)); // the speed into the wall along its normal, as the other impacts
 		this.events.push({ type: 'impact', speed: best.v, closing, source: 'stop', collider: hit.collider.handle,
-			point: hit.point.clone(), normal: hit.normal.clone(), velocity: best.vel });
-		w.length = 0;
+			point: hit.point.clone(), normal: hit.normal.clone(), velocity: best.vel.clone() });
+		this._stopCount = 0;
 		this._stopCooldownUntil = this.time + DEAD_STOP_COOLDOWN;
 	}
 

@@ -190,6 +190,7 @@ export class SkateGrind {
 			// FEATHERLESS 2026-11-27: OnFixedUpdate calls UpdateJumpAssist between the exit blend and the rail sweep.
 			this.updateJumpAssist(dt);
 			this.tryDetectRail();
+			if (!this.grinding) this.tryCarveGrind(dt); // PLANET: the carve grind
 			return;
 		}
 		const B = this.board, ch = B.chassis, T = GRIND;
@@ -306,6 +307,48 @@ export class SkateGrind {
 
 	approachAllowed(rail, position, velocity) {
 		return GRIND.maxApproachAngle >= 90 || this.approachAngle(rail, rail.closestT(position), velocity) <= GRIND.maxApproachAngle;
+	}
+
+	// PLANET: new method (the carve grind). Riding a transition's wall (marked, at least carveMinTilt steep), with a rail
+	// just above the board (carveBelowMin..carveBelowMax up, within carveFlatReach out, flat), travelling within
+	// carveMaxAngle of that rail at carveMinSpeed or more, at the top of the carve (rising or falling at most
+	// carveMaxUpSpeed), for carveHoldTime: the grind begins on it, as a landing on it
+	// would (the style from the unlocked ones, ComboTracker's grind). A pump goes up the wall, across the coping, so it
+	// never locks on; nor a carve lower down the wall. Not a rail just left (the grind's cooldowns).
+	tryCarveGrind(dt) {
+		const B = this.board, S = B.state, ch = B.chassis, T = GRIND;
+		this.carveProbe = null;
+		const fail = () => {
+			this.carveHeld = 0;
+		};
+		if (!T.carveGrind || !B.input.hasDriver || !S.anyProbeGrounded || !S.currentTransition || S.ballisticLaunchActive || S.ollieActive || this.cooldown > 0) return fail();
+		if (angle(S.groundNormal, UP) < T.carveMinTilt) return fail();
+		const v = ch.linearVelocity;
+		const speed = v.length();
+		if (speed < T.carveMinSpeed || Math.abs(v.y) > T.carveMaxUpSpeed) return fail();
+		const p = ch.position;
+		if (!this._carveBall) this._carveBall = new B.RAPIER.Ball(Math.max(T.carveFlatReach, T.carveBelowMax) + 0.2);
+		let best = null;
+		B.world.intersectionsWithShape({ x: p.x, y: p.y, z: p.z }, { x: 0, y: 0, z: 0, w: 1 }, this._carveBall, (collider) => {
+			const rail = B.railOf(collider);
+			if (!rail || (rail === this.lastRail && this.lastRailCooldown > 0)) return true;
+			const q = new THREE.Vector3(), tan = new THREE.Vector3();
+			const t = rail.closestT(p);
+			rail.sample(t, q, tan);
+			const up = q.y - p.y, flat = Math.hypot(q.x - p.x, q.z - p.z);
+			const off = Math.acos(Math.min(1, Math.abs(v.dot(tan)) / Math.max(1e-6, speed))) / DEG;
+			const probe = { rail: rail.name, up, flat, off, speed };
+			if (!best || flat < best.flat) best = { ...probe, rail, collider, q };
+			return true;
+		}, B.RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, RAIL_QUERY_GROUPS, undefined, ch.body);
+		this.carveProbe = best && { rail: best.rail.name, up: best.up, flat: best.flat, off: best.off, speed };
+		if (!best || best.up < T.carveBelowMin || best.up > T.carveBelowMax || best.flat > T.carveFlatReach || best.off > T.carveMaxAngle) return fail();
+		this.carveHeld = (this.carveHeld ?? 0) + dt;
+		if (this.carveHeld + 1e-6 < T.carveHoldTime) return;
+		this.carveHeld = 0;
+		this.beginGrind(best.rail, { point: best.q, normal: UP.clone(), collider: best.collider }, p.clone(), v.clone());
+		const started = B.events[B.events.length - 1];
+		if (started?.type === 'grindStart') started.carve = true; // the grindStart, marked: it began from a carve
 	}
 
 	/** "Sweeps a deck-sized box down and grinds the nearest rail it lands on top of." */
