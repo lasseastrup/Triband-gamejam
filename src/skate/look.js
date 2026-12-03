@@ -325,6 +325,19 @@ export function makeBoard(src, design = DEFAULT_DESIGN) {
 	deck.name = 'Deck';
 	roll.add(deck);
 	const wheelParts = model.getObjectByName('Trucks');
+	// FEATHERLESS 2026-11-09 (port gap; ActorVehicleSkateboardDeckRollModule on the prefab's Board): only the deck rolls
+	// into a carve; the trucks and wheels stay on the ground. They move to a twin of the model's node outside the roll,
+	// with the same transform (attach keeps the world pose), so they sit where they were.
+	if (wheelParts) {
+		const fixed = new THREE.Group();
+		fixed.name = 'TrucksFrame';
+		fixed.position.copy(model.position);
+		fixed.quaternion.copy(model.quaternion);
+		fixed.scale.copy(model.scale);
+		root.add(fixed);
+		root.updateMatrixWorld(true);
+		fixed.attach(wheelParts); // keeps its world transform, wherever it sits under the model
+	}
 	const state = { shape: null, meshes: null, sprayImage: null, sprayUrl: null };
 	function build(shape) {
 		if (state.shape === shape) return;

@@ -20,7 +20,7 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 | `drive.js` | `skateshop/src/skate/drive.js` | Featherless changes, see below |
 | `flips.js` | `skateshop/src/skate/flips.js` | none |
 | `grind.js` | `skateshop/src/skate/grind.js` | Featherless changes, see below |
-| `look.js` | `skateshop/src/skate/look.js` | none |
+| `look.js` | `skateshop/src/skate/look.js` | Featherless changes, see below |
 | `ollie.js` | `skateshop/src/skate/ollie.js` | none |
 | `park.js` | `skateshop/src/skate/park.js` | none |
 | `pump.js` | `skateshop/src/skate/pump.js` | none |
@@ -74,6 +74,7 @@ merging upstream, keep them unless upstream has made the same change.
 | `audio.js` (`_impact`, `event`), `tuning.js` (`AUDIO.impact*`, `AUDIO.cullAudio`) | Wall and prop bumps play the impact sound (floors and ceilings do not) | `ActorSkateboardAudioModule.TryPlayImpact`, 2026-11-06 |
 | `audio.js` (`update`), `tuning.js` (`AUDIO.rollLevel`, `chargeRollLevel`) | Roll levels 1 and 1 without the ×2 (the port had the blades' 0.55 and 0.9), grind effect eased by speed | `SkateboardAudioData.asset` (`_grindBySpeed`) |
 | `rider.js` (`TRANSITIONS`, `ANY`, `enter`, `_params`, `_poseLayers`, `render`, `setBoneWorldQuaternion`) | Animator details the port missed: 0.15 offset into the charge, 0.25 s blends into 5-0 / Nosegrind / 50-50, the fakie blend at rate 8 with its snap, deck roll from the applied steer and the board's own yaw rate (none in a launch), lean keeping the head, the rail frame held through fades and turned for the Tailslide switch. Checked headless only (no NaN, states and pushes run); the visual pass waits for the bear | Skateboard animator controller, `RiderPose`, `DeckRoll`, `RiderLean`, `BoardPose` (present before the port) |
+| `look.js` (`makeBoard`) | The trucks hang on a frame outside the deck's roll node, so the deck rolls over the trucks (measured: 15.8° deck against trucks in a carve, trucks within 3° of the chassis) | Skateboard prefab `TrucksFrame`, `DeckRoll` (present before the port) |
 
 ## Updating from upstream
 
