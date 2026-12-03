@@ -29,6 +29,7 @@ your own: share the link. Phones on the same network use the LAN address.
 | `MAX_PLAYERS` | 16 | per room; a full public room spills into a new one, a full room of your own refuses |
 | `ROOM_THREADS` | on | `0` runs every room on the main thread (easier to debug) |
 | `DEFLATE` | on | `0` turns WebSocket compression off |
+| `TERRAFORM` | the switch | `1` pours every round's planet in this server's rooms, `0` never; unset: `TERRAFORM` in `src/shared/world/constants.ts`. Pages joined to the server play what its rounds say |
 | `CALM` | off | `1` spawns no enemies in this server's rooms: for tests (the multiplayer smoke sets it on the server it starts) |
 
 Each room is a worker thread of its own. An empty room is kept for 30 seconds, then freed.

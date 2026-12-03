@@ -5,6 +5,7 @@ import { startUp } from './startup';
 import { PLAYER_STATUS } from '../shared/protocol';
 import { ROUND } from '../shared/rules';
 import { buildGameWorld, GameWorld, worldSpec } from '../shared/world';
+import { TERRAFORM } from '../shared/world/constants';
 import { Sfx } from '../gameplay';
 import { loadAssets, type GameAssets } from './Assets';
 import { Ghosts } from './Ghosts';
@@ -43,6 +44,15 @@ export interface GameOptions {
 }
 
 /** Seconds of the round, the results and the countdown for tests (`?roundSeconds=40`): the in-page room only. */
+/**
+ * `?terraform=1` pours the planet, `?terraform=0` does not; otherwise the TERRAFORM switch. It is for the title's planet
+ * and the in-page room (solo, the artifact): a page joined to a server plays what the server's rounds say.
+ */
+export function terraformFrom(params: URLSearchParams): boolean {
+  const v = params.get('terraform');
+  return v === '1' ? true : v === '0' ? false : TERRAFORM;
+}
+
 function shortRounds(params: URLSearchParams): void {
   const play = Number(params.get('roundSeconds'));
   if (!(play > 0)) return;
@@ -76,6 +86,8 @@ export class Game implements CameraRig, MatchHost {
   private readonly menuBuf: MenuAction[] = [];
   private readonly commandBuf: Command[] = [];
   private frames = 0;
+  /** Game time (seconds): the sum of the frames' dt (each at most 0.1 s), or of a test's fixed ticks (`advance`). */
+  clock = 0;
   private frameTime = 0;
   fps = 0;
   /** Seconds of the longest frame in the last half second (hitches). */
@@ -108,7 +120,7 @@ export class Game implements CameraRig, MatchHost {
   async boot(): Promise<void> {
     this.setStatus('Forming a tiny planet…');
     await nextFrame();
-    const world = new GameWorld(worldSpec(this.options.seed, 0));
+    const world = new GameWorld(worldSpec(this.options.seed, 0, terraformFrom(this.options.params)));
     this.titleWorld = world;
     this.app.showWorld(world.spec.params, world.terrain, world.props);
     this.setPhase('title');
@@ -189,7 +201,8 @@ export class Game implements CameraRig, MatchHost {
       let connect;
       let worlds = null;
       if (solo) {
-        worlds = memoWorlds(buildGameWorld);
+        const terraform = terraformFrom(this.options.params);
+        worlds = memoWorlds((seed) => buildGameWorld(seed, { terraform }));
         connect = connectorFor({ kind: 'loopback', room, why: 'solo' }, {
           seed: this.options.seed,
           buildWorld: worlds,
@@ -207,7 +220,7 @@ export class Game implements CameraRig, MatchHost {
       this.paused = false;
       this.lastEnd = null;
       this.setStatus('Joining…');
-      this.match = new Match(this, { name: req.name, connect, worlds, solo });
+      this.match = new Match(this, { name: req.name, connect, worlds, solo, now: solo ? () => this.clock : undefined });
       this.phase = 'match';
       const ghosts = Number(this.options.params.get('ghosts')) || 0;
       if (solo && ghosts > 0) this.ghosts = new Ghosts(this.match, Math.min(4, ghosts));
@@ -217,7 +230,7 @@ export class Game implements CameraRig, MatchHost {
   }
 
   /** The match is over: back to the title, its world and its orbit. */
-  ended(why: string): void {
+  ended(why: string, lasting?: string): void {
     if (!this.match) return;
     this.lastEnd = why;
     this.ghosts?.dispose();
@@ -229,11 +242,11 @@ export class Game implements CameraRig, MatchHost {
     this.paused = false;
     this.hud.setPaused(false);
     this.hud.setLink('ok');
-    this.hud.setRound({ phase: 'waiting', index: 0, seed: 0, attempt: 0, label: '', endsAt: null });
+    this.hud.setRound({ phase: 'waiting', index: 0, seed: 0, attempt: 0, terraform: false, world: 0, label: '', endsAt: null, next: null });
     this.input.disableTouch();
     const w = this.titleWorld;
     if (w) this.app.showWorld(w.spec.params, w.terrain, w.props);
-    this.setStatus(null);
+    this.setStatus(lasting ?? null);
     this.setPhase('title');
     if (why !== 'left') this.hud.setConnection(this.target?.kind === 'server' ? 'offline' : 'solo', why);
   }
@@ -249,6 +262,7 @@ export class Game implements CameraRig, MatchHost {
 
   /** The App's per-frame call (it is the App's camera rig). */
   update(dt: number): void {
+    this.clock += dt;
     this.countFrame(dt);
     const hud = this.hud;
     const input = this.input;
@@ -337,13 +351,13 @@ export class Game implements CameraRig, MatchHost {
       fps: round1(this.fps),
       worstFrameMs: Math.round(this.worstFrame * 1000),
       quality: this.app.quality.level,
-      world: world ? { seed: world.spec.seed, attempt: world.spec.attempt, name: world.spec.params.name, label: world.spec.label, radiusMetres: round2(world.radius) } : null,
+      world: world ? { seed: world.spec.seed, attempt: world.spec.attempt, name: world.spec.params.name, label: world.spec.label, radiusMetres: round2(world.radius), terraform: world.spec.terraform, fingerprint: world.fingerprint, buildMs: Math.round(world.buildMs + world.terraformMs) } : null,
       connection: this.target ? { kind: this.target.kind, why: this.target.why } : null,
       status: s?.status ?? null,
       lastEnd: this.lastEnd,
       solo: m?.solo ?? null,
       you: s?.you ?? null,
-      round: round ? { phase: round.phase, index: round.index, seed: round.seed, attempt: round.attempt, label: round.label, left: round.endsAt != null && now != null ? round2(round.endsAt - now) : null } : null,
+      round: round ? { phase: round.phase, index: round.index, seed: round.seed, attempt: round.attempt, terraform: round.terraform, world: round.world, label: round.label, left: round.endsAt != null && now != null ? round2(round.endsAt - now) : null } : null,
       roomTime: now != null ? round2(now) : null,
       spawned: m?.spawned ?? false,
       alive: m?.alive ?? false,
@@ -381,7 +395,7 @@ export class Game implements CameraRig, MatchHost {
       counts: m ? { ...m.counts } : null,
       firstOfferAt: m?.firstOfferAt ?? null,
       roundStartedAt: m?.roundStartedAt ?? null,
-      buildMs: m ? { world: Math.round(m.buildMs.world), physics: Math.round(m.buildMs.physics) } : null,
+      buildMs: m ? (Object.fromEntries(Object.entries(m.buildMs).map(([k, v]) => [k, Math.round(v)])) as Record<keyof typeof m.buildMs, number>) : null,
       memory: { heapMb: heap != null ? round1(heap / 1048576) : null, geometries: info.memory.geometries, textures: info.memory.textures, programs: info.programs?.length ?? 0, sceneObjects: countObjects(this.app) },
       ghosts: this.ghosts?.count ?? 0,
       errors: [] as string[],

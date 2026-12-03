@@ -8,6 +8,8 @@
  * gets in a real round (snapshots, events and the rest all happen per room second). The bots run on the same scaled
  * clock (they ride, ping and report at 15 Hz of room time), so every snapshot carries fresh player rows, as in play.
  */
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { WebSocket as WS } from 'ws';
 import { memoWorlds } from '../src/net/LoopbackConnection';
@@ -17,6 +19,22 @@ import { buildGameWorld } from '../src/shared/world';
 import { Bot } from './bot';
 import type { LogLevel } from './log';
 import { startServer } from './server';
+
+/**
+ * A full collection, so a heap reading is what is live and not when the collector last ran. Vitest's workers are not
+ * started with --expose-gc; the flag set at run time makes `gc` available in a fresh context, which is enough.
+ */
+function collect(): void {
+  setFlagsFromString('--expose-gc');
+  (runInNewContext('gc') as () => void)();
+}
+
+/** The test process's live heap (MB-exact bytes), after a full collection. */
+function liveHeap(): number {
+  collect();
+  collect();
+  return process.memoryUsage().heapUsed;
+}
 
 const TIME_SCALE = 6;
 const REAL_SECONDS = 30;
@@ -76,14 +94,14 @@ describe('soak', () => {
 
     const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
     await sleep((REAL_SECONDS - MEASURE_SECONDS) * 1000);
-    const heapBefore = process.memoryUsage().heapUsed;
+    const heapBefore = liveHeap();
     const before = new Map(server.connections().map((c) => [c.id, c]));
     const t0 = performance.now();
     await sleep(MEASURE_SECONDS * 1000);
     const seconds = (performance.now() - t0) / 1000;
     const after = server.connections();
     const room = server.roomList().find((r) => r.code === 'soak')!;
-    const heapAfter = process.memoryUsage().heapUsed;
+    const heapAfter = liveHeap();
     clearInterval(loop);
 
     const rate = (deflate: boolean) => {
@@ -102,7 +120,7 @@ describe('soak', () => {
         `down per player per room second: ${(down.plain / 1024).toFixed(1)} KB plain, ${(down.deflate / 1024).toFixed(1)} KB deflate ` +
         `(${((1 - down.deflate / down.plain) * 100).toFixed(0)} % saved); up ${(upPerBot / TIME_SCALE / 1024).toFixed(2)} KB per bot per room second; ` +
         `room heap ${room.status?.heapMB} MB, slowest tick ${room.status?.slowestTickMs} ms; ` +
-        `test process heap ${(heapBefore / 1e6).toFixed(0)} -> ${(heapAfter / 1e6).toFixed(0)} MB; dropped snapshots ${dropped}`,
+        `test process live heap (collected) ${(heapBefore / 1e6).toFixed(1)} -> ${(heapAfter / 1e6).toFixed(1)} MB; dropped snapshots ${dropped}`,
     );
 
     for (const b of bots) b.session.close();
@@ -115,8 +133,9 @@ describe('soak', () => {
     expect(latest.e.length).toBeGreaterThan(20);
     expect(bots.reduce((s, b) => s + b.combos, 0)).toBeGreaterThan(PLAYERS);
     expect(down.deflate).toBeLessThan(down.plain * 0.6);
-    // Bounded: the room's own heap, and no growth in the process that holds the server and all the clients.
+    // Bounded: the room's own heap, and no growth in the process that holds the server and all the clients (live
+    // heap after a full collection: measured 31.1 -> 30.4 MB; a leak of a few KB per snapshot would show here).
     expect(room.status!.heapMB).toBeLessThan(200);
-    expect(heapAfter - heapBefore).toBeLessThan(80e6);
+    expect(heapAfter - heapBefore).toBeLessThan(20e6);
   }, 120_000);
 });

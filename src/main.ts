@@ -3,11 +3,12 @@ import { App } from './app/App';
 import { randomSeed } from './core/rng';
 import { detectDefaultQuality, type QualityLevel } from './render/quality';
 import { Hud } from './hud';
-import { Game } from './game/Game';
+import { Game, terraformFrom } from './game/Game';
 import { GameInput } from './game/input/Input';
 import type { ScriptStep } from './game/TestDrive';
 import { collectErrors, scriptedInput } from './game/testing';
 import { worldSpec } from './shared/world';
+import { PHYSICS_DT } from './world/PlanetWorld';
 import { anyTangent, planetHeading } from './shared/frame';
 import { moveAlong, normalize, scale, turnTangent, type Vec3 } from './shared/math';
 
@@ -15,7 +16,8 @@ import { moveAlong, normalize, scale, turnTangent, type Vec3 } from './shared/ma
  * The game's page. `?seed=<n>` fixes the title's world (and the solo room's), `?quality=low|medium|high` the shading,
  * `?solo` plays in the page, `?server=<url>` and `?room=<code>` name where to play online, `?name=` fills the name,
  * `?autoplay` presses Play at once. Test knobs (solo only): `?roundSeconds=<n>` short rounds, `?ghosts=<n>` test
- * players that ride as you do, `?calm` no enemies.
+ * players that ride as you do, `?calm` no enemies. `?terraform=1|0` pours the planet or not (the title's and the in-page
+ * room's; online, the server's rounds decide).
  */
 const errors = collectErrors();
 const search = new URLSearchParams(location.search);
@@ -45,7 +47,7 @@ if (!webgl2()) {
 }
 
 const seed = seedFrom(search.get('seed'));
-const app = new App(document.getElementById('viewport')!, worldSpec(seed, 0).params, qualityFrom(search.get('quality')), { externalWorld: true });
+const app = new App(document.getElementById('viewport')!, worldSpec(seed, 0, terraformFrom(search)).params, qualityFrom(search.get('quality')), { externalWorld: true });
 // No touch controls until Play: the title has nothing to steer (Game turns them on and off).
 const input = new GameInput(window, { touch: false });
 const hud = new Hud(document.body);
@@ -57,6 +59,22 @@ app.start();
 window.__game = {
   state: () => ({ ...game.state(), errors: errors.slice(-10) }),
   input: { ...scriptedInput(input), command: (c: 'pause' | 'mute') => input.command(c) },
+  /**
+   * Runs `seconds` of game time at once, one physics tick (0.02 s) per drawn frame, whatever the machine's load (as
+   * the yard's `advance`): the board, the rider's animator, scripts and the autopilot, and in solo the room too (its
+   * session runs on the game's clock). Stops the page's own clock first and leaves it stopped until `run()`; returns
+   * state(). Online the server's room goes on in real time meanwhile.
+   */
+  advance: (seconds: number) => {
+    app.manualFrames = true;
+    const n = Math.max(0, Math.round(seconds / PHYSICS_DT));
+    for (let i = 0; i < n; i++) app.renderOnce(PHYSICS_DT);
+    return { ...game.state(), errors: errors.slice(-10) };
+  },
+  /** The page's own clock again (after `advance`). */
+  run: () => {
+    app.manualFrames = false;
+  },
   /** For tests and the console. */
   debug: {
     game,
@@ -117,6 +135,48 @@ window.__game = {
         const d = normalize([o[1], o[2], o[3]]);
         return { id: o[0], dir: d, value: o[4], metres: Math.acos(Math.min(1, d[0] * here[0] + d[1] * here[1] + d[2] * here[2])) * R, reserved: !!o[6] && o[6] !== m.session.you && now < o[7] };
       });
+    },
+    /**
+     * The flattest dry spot within `metres` of the board (rings every 4 m, 12 bearings), at least `fromSea` metres
+     * from water: where a test can stand a board still and flip (a slope rolls it off). Its direction and a heading.
+     */
+    flatSpot: (metres = 40, fromSea = 8) => {
+      const sk = game.match?.view?.skater;
+      if (!sk) return null;
+      const w = sk.world.world;
+      const R = sk.world.R;
+      const here = sk.dir;
+      const t0 = anyTangent(here);
+      const slope = (d: Vec3) => {
+        const h0 = w.groundRadius(d);
+        const t = anyTangent(d);
+        let worst = 0;
+        for (let a = 0; a < 4; a++) {
+          const e = moveAlong(d, turnTangent(d, t, (a / 4) * Math.PI * 2), 2 / R);
+          if (!w.isLand(e)) return Infinity;
+          worst = Math.max(worst, Math.abs(w.groundRadius(e) - h0) / 2);
+        }
+        return worst;
+      };
+      const dry = (d: Vec3) => {
+        if (!w.isLand(d)) return false;
+        for (let a = 0; a < 8; a++) if (!w.isLand(moveAlong(d, turnTangent(d, t0, (a / 8) * Math.PI * 2), fromSea / R))) return false;
+        return true;
+      };
+      let best: Vec3 = here;
+      let bestSlope = dry(here) ? slope(here) : Infinity;
+      for (let r = 4; r <= metres; r += 4) {
+        for (let a = 0; a < 12; a++) {
+          const d = moveAlong(here, turnTangent(here, t0, (a / 12) * Math.PI * 2), r / R);
+          if (!dry(d)) continue;
+          const k = slope(d);
+          if (k < bestSlope - 1e-3) {
+            best = d;
+            bestSlope = k;
+          }
+        }
+      }
+      return { dir: best, heading: anyTangent(best), slope: bestSlope };
     },
     /** A sea direction near the board (at least `depth` metres under the water), or null. */
     seaNear: (depth = 1) => {

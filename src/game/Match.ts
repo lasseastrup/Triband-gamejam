@@ -8,7 +8,7 @@ import type { Hud } from '../hud';
 import { Session, type Sample, type SessionEvents } from '../net';
 import type { BoardEvent } from '../rider/SkaterRig';
 import type { BearAvatar } from '../rider/bear';
-import type { PhaseMsg, PrivateState, Report, RoundInfo, SpawnMsg, WelcomeMsg } from '../shared/protocol';
+import type { NextWorld, PhaseMsg, PrivateState, Report, RoundInfo, SpawnMsg, WelcomeMsg } from '../shared/protocol';
 import { computeStats, REPORT_HZ, scoreCombo, type ComboScore, type ComboTrick, type Stats } from '../shared/rules';
 import type { Vec3 } from '../shared/math';
 import { GameWorld, worldSpec } from '../shared/world';
@@ -46,8 +46,11 @@ export interface MatchHost {
   readonly assets: GameAssets;
   /** The line over the planet while something loads ("Forming a tiny planet…"); null hides it. */
   setStatus(text: string | null): void;
-  /** The match is over (left, refused, the connection gave up): back to the title. */
-  ended(why: string): void;
+  /**
+   * The match is over (left, refused, the connection gave up): back to the title. `lasting`: a line that stays over
+   * the title until Play (why the match could not go on).
+   */
+  ended(why: string, lasting?: string): void;
 }
 
 export interface MatchOptions {
@@ -56,6 +59,8 @@ export interface MatchOptions {
   /** A world builder shared with an in-page room (solo), or null online. */
   worlds: ((seed: number) => GameWorld) | null;
   solo: boolean;
+  /** The session's clock (seconds); default: the real clock. Solo passes the game's, so the in-page room and what you see of it run on the same time (and a test's `advance` moves both). */
+  now?: () => number;
 }
 
 /**
@@ -63,6 +68,9 @@ export interface MatchOptions {
  * local skater on it. A new round is a new one; the old is disposed.
  */
 class RoundView {
+  /** Milliseconds its parts took: the planet's physics and spots (PlanetWorld), the dressing, the skater. */
+  readonly ms = { planet: 0, dressing: 0, skater: 0 };
+
   private constructor(
     readonly world: GameWorld,
     readonly pw: PlanetWorld,
@@ -71,16 +79,23 @@ class RoundView {
   ) {}
 
   static async create(app: App, world: GameWorld, assets: GameAssets, input: GatedInput, helmet: string): Promise<RoundView> {
+    let t0 = performance.now();
     const pw = new PlanetWorld(RAPIER, world, assets.templates);
+    const planet = performance.now() - t0;
     let dressing: Dressing | null = null;
     try {
+      t0 = performance.now();
       // In planet metres under the world's visuals, like the spots' pieces; its masts, shops, monument and bleachers
       // are colliders on the planet's body.
       dressing = new Dressing({ world, quality: app.quality.level, light: app.planet.uniforms });
       pw.visuals.add(dressing.group);
       dressing.addColliders(RAPIER, pw.physics, pw.planetBody, pw.park);
+      const dressingMs = performance.now() - t0;
+      t0 = performance.now();
       const skater = await LocalSkater.create({ app, world: pw, input, helmet });
-      return new RoundView(world, pw, dressing, skater);
+      const view = new RoundView(world, pw, dressing, skater);
+      Object.assign(view.ms, { planet, dressing: dressingMs, skater: performance.now() - t0 });
+      return view;
     } catch (err) {
       dressing?.dispose();
       pw.dispose();
@@ -130,9 +145,13 @@ export class Match {
   alive = false;
   stats: Stats = computeStats({});
   /** Seconds the last world took to build (ms): the shared world, then the physics and the skater. */
-  readonly buildMs = { world: 0, physics: 0 };
+  /** The last world change: the world (built here or taken from the solo room's), then the view (`RoundView.ms`). */
+  readonly buildMs = { world: 0, physics: 0, planet: 0, dressing: 0, skater: 0, ahead: 0 };
+  /** Online: the next round's world, built during the results (`buildAhead`), and which one it is. */
+  private ahead: GameWorld | null = null;
+  private aheadKey = '';
   /** Counters for tests and the report. */
-  readonly counts = { worlds: 0, banks: 0, bankedPoints: 0, bails: 0, waterBails: 0, deaths: 0, spawns: 0, wavesNear: 0, hurtByPlayers: 0, roomPaid: 0, wavesMine: 0, hitsDealt: 0, kills: 0, orbs: 0, orbPoints: 0, offers: 0, picks: 0, welcomes: 0 };
+  readonly counts = { worlds: 0, banks: 0, bankedPoints: 0, bails: 0, waterBails: 0, deaths: 0, spawns: 0, wavesNear: 0, hurtByPlayers: 0, roomPaid: 0, wavesMine: 0, hitsDealt: 0, kills: 0, orbs: 0, orbPoints: 0, offers: 0, picks: 0, welcomes: 0, mismatches: 0 };
   /** Room time of the first offer of the round (null before), and the round's start. */
   firstOfferAt: number | null = null;
   /** The last report and board pack sent (test players replay them). */
@@ -177,7 +196,7 @@ export class Match {
     this.gated = new GatedInput(host.source, () => !this.canRide());
     this.tracker.onBank = (tricks) => this.banked(tricks);
     this.tracker.onBail = (reason) => this.bailed(reason);
-    this.session = new Session({ name: options.name, connect: options.connect });
+    this.session = new Session({ name: options.name, connect: options.connect, now: options.now });
     this.listen();
     // The sounds listen to the session themselves (waves, hits, orbs, deaths, the round's ticks, level-ups...).
     this.offs.push(host.sfx.attach(this.session));
@@ -191,6 +210,7 @@ export class Match {
     const on = <K extends keyof SessionEvents>(event: K, fn: (value: SessionEvents[K]) => void) => this.offs.push(s.on(event, fn));
     on('welcome', (w: WelcomeMsg) => this.welcome(w));
     on('phase', (p: PhaseMsg) => this.phase(p));
+    on('next', (m) => void this.buildAhead(m.next));
     on('spawn', (m: SpawnMsg) => {
       if (m.id === s.you) {
         this.pendingSpawn = m;
@@ -287,6 +307,7 @@ export class Match {
     this.view?.skater.rig.setHelmetColor(colourOf(w.you));
     this.layer?.setPlayerColour(w.you, colourOf(w.you));
     void this.enterWorld(w.round);
+    if (w.round.next) void this.buildAhead(w.round.next);
   }
 
   private phase(p: PhaseMsg): void {
@@ -309,18 +330,44 @@ export class Match {
 
   // ---- Worlds -----------------------------------------------------------------------------------------------------
 
-  /** The round's world: the in-page room's (solo, built once for both), or built here from the seed and attempt. */
+  /**
+   * The round's world: the in-page room's (solo, built once for both), or built here from the seed, the attempt and
+   * whether the room pours it (the round says; this page's own switch does not count).
+   */
   private worldFor(round: RoundInfo): GameWorld {
+    const ahead = this.ahead;
+    if (ahead && ahead.spec.seed === round.seed && ahead.spec.attempt === round.attempt && ahead.spec.terraform === round.terraform) {
+      this.ahead = null;
+      return ahead;
+    }
     if (this.worlds) {
       const w = this.worlds(round.seed);
-      if (w.spec.attempt === round.attempt) return w;
+      if (w.spec.attempt === round.attempt && w.spec.terraform === round.terraform) return w;
     }
-    return new GameWorld(worldSpec(round.seed, round.attempt));
+    return new GameWorld(worldSpec(round.seed, round.attempt, round.terraform));
+  }
+
+  /**
+   * Online, the next round's world as soon as the room names it (a second into the results): built here behind the
+   * scoreboard, so the countdown only builds the view. Solo has nothing to do: the in-page room built it for both.
+   */
+  private async buildAhead(next: NextWorld): Promise<void> {
+    if (this.worlds) return;
+    const key = `${next.seed}/${next.attempt}/${next.terraform ? 1 : 0}`;
+    if (key === this.aheadKey || key === this.worldKey) return;
+    this.aheadKey = key;
+    // Let the scoreboard paint first.
+    await nextFrame();
+    await nextFrame();
+    if (this.disposed || this.aheadKey !== key) return;
+    const t0 = performance.now();
+    this.ahead = new GameWorld(worldSpec(next.seed, next.attempt, next.terraform));
+    this.buildMs.ahead = performance.now() - t0;
   }
 
   /** Builds the round's world if it is not the one on screen, and swaps the old one out. */
   private async enterWorld(round: RoundInfo): Promise<void> {
-    const key = `${round.seed}/${round.attempt}`;
+    const key = `${round.seed}/${round.attempt}/${round.terraform ? 1 : 0}`;
     if (key === this.worldKey) {
       this.applySpawn();
       return;
@@ -336,6 +383,18 @@ export class Match {
     try {
       let t0 = performance.now();
       const world = this.worldFor(round);
+      // The same spec must give the same planet: if this page planned other concrete than the room, riding it would
+      // put you where the room thinks there is grass (or sea). Say so and stop, rather than play a wrong round.
+      if (world.fingerprint !== round.world) {
+        const hex = (n: number) => (n >>> 0).toString(16).padStart(8, '0');
+        console.error(`world fingerprint ${hex(world.fingerprint)} here, ${hex(round.world)} in the room (seed ${round.seed}, attempt ${round.attempt}, terraform ${round.terraform})`);
+        this.counts.mismatches++;
+        this.host.ended(
+          'This device built a different planet',
+          `This device built a different planet from the room's (planet ${hex(world.fingerprint)} here, ${hex(round.world)} in the room), so the round cannot be played here. Reload the page; if it happens again, tell us which browser and device you are on.`,
+        );
+        return;
+      }
       // The dressing's models and this world's layout, while the round loads (the Dressing in RoundView is then quick).
       Dressing.prewarm(world);
       this.buildMs.world = performance.now() - t0;
@@ -345,6 +404,7 @@ export class Match {
       t0 = performance.now();
       const view = await RoundView.create(app, world, this.host.assets, this.gated, colourOf(this.session.you ?? ''));
       this.buildMs.physics = performance.now() - t0;
+      Object.assign(this.buildMs, view.ms);
       if (token !== this.buildToken || this.disposed) {
         view.dispose();
         return;
@@ -636,6 +696,7 @@ export class Match {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.ahead = null;
     for (const off of this.offs) off();
     this.host.sfx.setPlaces(null);
     this.session.close('left');

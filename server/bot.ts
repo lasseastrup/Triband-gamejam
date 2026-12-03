@@ -12,7 +12,7 @@ import { spawnFrame } from '../src/shared/frame';
 import { add, moveAlong, normalize, scale, tangentToward, turnTangent, type Vec3 } from '../src/shared/math';
 import { REPORT_FLAGS, type Report, type WireTrick } from '../src/shared/protocol';
 import { trickDef } from '../src/shared/rules';
-import type { GameWorld } from '../src/shared/world';
+import { GameWorld, worldSpec } from '../src/shared/world';
 import type { Session } from '../src/net/Session';
 
 export interface BotOptions {
@@ -29,6 +29,8 @@ export class Bot {
   private readonly speed: number;
   private readonly pack: () => unknown[];
   private readonly worldOf: (seed: number) => GameWorld;
+  /** A round's world when `worldOf` built another (the room pours and it did not, or the other way). */
+  private own: GameWorld | null = null;
   private dir: Vec3 | null = null;
   private heading: Vec3 | null = null;
   private nextCombo = 0;
@@ -54,12 +56,21 @@ export class Bot {
     session.on('offer', () => (this.pickAt = session.roomTime() + this.rng.range(0.5, 2)));
   }
 
+  /** The round's world: `worldOf`'s when it is the one the round names, else built from the round's spec. */
+  private worldFor(round: { seed: number; attempt: number; terraform: boolean }): GameWorld {
+    const w = this.worldOf(round.seed);
+    if (w.spec.attempt === round.attempt && w.spec.terraform === round.terraform) return w;
+    const o = this.own;
+    if (o && o.spec.seed === round.seed && o.spec.attempt === round.attempt && o.spec.terraform === round.terraform) return o;
+    return (this.own = new GameWorld(worldSpec(round.seed, round.attempt, round.terraform)));
+  }
+
   /** One step of `dt` real seconds: ride, report, and now and then bank a combo or pick a card. */
   step(dt: number): void {
     const s = this.session;
     s.update(dt);
     if (!s.ready || !s.round || !this.dir || !this.heading) return;
-    const world = this.worldOf(s.round.seed);
+    const world = this.worldFor(s.round);
     const R = world.radius;
     const alive = s.me?.alive ?? false;
     if (alive) this.ride(world, dt);

@@ -57,7 +57,7 @@ class Demo {
   speed = 1;
   /** The room's clock runs (free play, autoplay); scenes freeze it. */
   running = true;
-  round: RoundInfo = { phase: 'playing', index: 1, seed: 1, attempt: 0, label: 'Mossy Knoll', endsAt: 1000 + 163 };
+  round: RoundInfo = { phase: 'playing', index: 1, seed: 1, attempt: 0, terraform: false, world: 0, label: 'Mossy Knoll', endsAt: 1000 + 163, next: null };
   me: PrivateState = makeMe();
   totalXp = 0;
   upgrades: Record<string, number> = {};
@@ -107,7 +107,7 @@ class Demo {
 
   reset(phase: RoundInfo['phase'] = 'playing', left = 163): void {
     this.clock = 1000;
-    this.round = { phase, index: 3, seed: 7, attempt: 0, label: 'Mossy Knoll', endsAt: phase === 'waiting' ? null : this.clock + left };
+    this.round = { phase, index: 3, seed: 7, attempt: 0, terraform: false, world: 0, label: 'Mossy Knoll', endsAt: phase === 'waiting' ? null : this.clock + left, next: null };
     this.upgrades = { 's-hp': 1, 'a-magnet': 2 };
     this.totalXp = 4200;
     const lv = levelOf(this.totalXp);

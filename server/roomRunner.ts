@@ -41,6 +41,8 @@ export interface RoomStatus {
   /** This thread's V8 heap in use, MB. */
   heapMB: number;
   receiveErrors: number;
+  /** Players the room took back where their reports said after a second of refused reports. */
+  resyncs: number;
 }
 
 export interface RunnerOptions {
@@ -82,8 +84,10 @@ export class RoomRunner {
     this.status = options.status;
     this.log = options.log;
     const t0 = performance.now();
-    // CALM=1 (tests): this server's rooms spawn no enemies. Read here, so it holds in room threads and on the main one.
-    this.room = new Room({ seed: options.seed, calm: process.env.CALM === '1' });
+    // CALM=1 (tests): this server's rooms spawn no enemies. TERRAFORM=1|0: they pour their planets or not (unset: the
+    // switch in src/shared/world/constants.ts). Read here, so they hold in room threads and on the main one.
+    const terraform = process.env.TERRAFORM === '1' ? true : process.env.TERRAFORM === '0' ? false : undefined;
+    this.room = new Room({ seed: options.seed, calm: process.env.CALM === '1', terraform, log: (event, fields) => this.log('warn', event, fields) });
     this.buildMs = performance.now() - t0;
   }
 
@@ -176,6 +180,7 @@ export class RoomRunner {
       droppedSeconds: Math.round(this.dropped * 10) / 10,
       heapMB: Math.round(getHeapStatistics().used_heap_size / 1e5) / 10,
       receiveErrors: this.receiveErrors,
+      resyncs: c.resyncs,
     };
   }
 

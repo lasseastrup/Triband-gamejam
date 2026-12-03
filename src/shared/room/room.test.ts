@@ -31,8 +31,9 @@ class Harness {
   readonly inbox = new Map<string, ServerMessage[]>();
   readonly dirs = new Map<string, Vec3>();
 
-  constructor(seed = 7, calm = false) {
-    this.room = new Room({ seed, buildWorld: cachedWorld, calm });
+  constructor(seed = 7, calm = false, terraform?: boolean, log?: (event: string, fields: Record<string, unknown>) => void) {
+    // A poured room builds its own worlds (the cache holds classic ones).
+    this.room = terraform === undefined ? new Room({ seed, buildWorld: cachedWorld, calm, log }) : new Room({ seed, calm, terraform, log });
   }
 
   get world() {
@@ -187,6 +188,59 @@ describe('Room', () => {
     expect(h.last('a', 'picked')!.card).toBe(offer.cards[0][0]);
   });
 
+  it('the round names its planet: poured or not, and its fingerprint', () => {
+    const h = new Harness();
+    h.join('a');
+    const r = h.last('a', 'welcome')!.round;
+    expect(r.terraform).toBe(false);
+    expect(r.world).toBe(h.world.fingerprint);
+    // A classic world has no headings along concrete: the spawn's heading still comes from the dice.
+    expect(h.world.spawnHeading(h.last('a', 'spawn')!.dir)).toBeNull();
+  });
+
+  it('a poured room spawns on the Loop, facing along it, on the first spawn and on a respawn', () => {
+    const h = new Harness(7, true, true);
+    expect(h.world.spec.terraform).toBe(true);
+    h.join('a');
+    const r = h.last('a', 'welcome')!.round;
+    expect(r.terraform).toBe(true);
+    expect(r.world).toBe(h.world.fingerprint);
+    const check = (s: { dir: Vec3; heading: Vec3 }) => {
+      // The spawn point the wire's rounded direction names (spawnHeading wants the very point).
+      const pts = h.world.spawnPoints;
+      const near = pts.reduce((b, p) => (p.reduce((d, x, i) => d + x * s.dir[i], 0) > b.reduce((d, x, i) => d + x * s.dir[i], 0) ? p : b), pts[0]);
+      expect(near.reduce((d, x, i) => d + x * s.dir[i], 0)).toBeGreaterThan(1 - 1e-4);
+      const along = h.world.spawnHeading(near);
+      expect(along).not.toBeNull();
+      // The wire rounds to 4 decimals.
+      for (let i = 0; i < 3; i++) expect(s.heading[i]).toBeCloseTo(along![i], 3);
+      expect(h.world.nearPoured(s.dir, 0)).toBe(true);
+    };
+    check(h.last('a', 'spawn')!);
+    // A respawn: into the sea (a water death is not a thing; a bail reports where you are), so kill by the rules: the
+    // room respawns a dead player after HEALTH.respawnSeconds; here the player is put dead by a big wave of another.
+    h.join('b');
+    h.step(2.5, () => {
+      h.hold('a');
+      h.hold('b');
+    });
+    const a = h.dirs.get('a')!;
+    h.report('b', moveAlong(a, anyTangent(a), 2 / h.world.radius));
+    h.room.receive('b', { t: 'bail', water: true });
+    h.report('b', moveAlong(a, anyTangent(a), 2 / h.world.radius));
+    h.step(3, () => {
+      h.hold('a');
+      h.hold('b');
+    });
+    h.combo('a', BIG);
+    expect(h.me('b').alive).toBe(false);
+    const spawns = h.all('b', 'spawn').filter((s) => s.id === 'b').length;
+    h.step(8, () => h.hold('a'));
+    const again = h.all('b', 'spawn').filter((s) => s.id === 'b');
+    expect(again.length).toBe(spawns + 1);
+    check(again[again.length - 1]);
+  });
+
   it('a calm room spawns no enemies; the round, combos and waves go on', () => {
     const h = new Harness(7, true);
     h.join('a');
@@ -225,6 +279,39 @@ describe('Room', () => {
     expect(closer).toBeGreaterThan(before.length / 2);
     for (const e of h.snap('a').e) expect(h.world.onMainland(enemyDir(e))).toBe(true);
     expect(ENEMY_KINDS[h.snap('a').e[0][1]]).toBe('grub');
+  });
+
+  it('on a poured planet enemies walk down into a bowl and never into the sea', () => {
+    const h = new Harness(1234, false, true);
+    h.join('a');
+    // A bowl floor: dry concrete whose mesh vertex is dug below the sea (so not "mainland").
+    const w = h.world;
+    let floor: Vec3 | null = null;
+    for (const lf of w.landforms) {
+      if (lf.kind !== 'bowl' || floor) continue;
+      const t = anyTangent(lf.centre);
+      for (let m = 0; m <= 8 && !floor; m += 1) {
+        for (let a = 0; a < 8 && !floor; a++) {
+          const d = moveAlong(lf.centre, turnTangent(lf.centre, t, (a / 8) * Math.PI * 2), m / w.radius);
+          if (w.nearPoured(d, 0) && w.isLand(d) && !w.onMainland(d)) floor = d;
+        }
+      }
+    }
+    expect(floor, 'a bowl floor below the mesh sea on this planet').not.toBeNull();
+    h.report('a', floor!, 0);
+    let nearest = Infinity;
+    let wet = 0;
+    h.step(40, () => {
+      h.hold('a');
+      for (const e of h.last('a', 'snap')?.e ?? []) {
+        const d = enemyDir(e);
+        // (The wire rounds a direction to 4 decimals: a walker on the waterline may read a few millimetres under.)
+        if (w.groundRadius(d) < w.waterRadius - 0.05) wet++;
+        nearest = Math.min(nearest, arcMetres(d, floor!, w.radius));
+      }
+    });
+    expect(wet).toBe(0);
+    expect(nearest).toBeLessThan(2);
   });
 
   it('kills enemies with a shockwave; they drop orbs a bot skating over them is paid for', () => {
@@ -308,6 +395,18 @@ describe('Room', () => {
     expect(h.me('b').alive).toBe(true);
     expect(h.me('b').hp).toBe(h.me('b').maxHp);
     expect(h.me('b').shield).toBeGreaterThan(1);
+    // A report still on its way from where B died, then B's reports from where it respawned: the room keeps B at
+    // the new place at once (the old report does not use up a free move), with no resync.
+    const respawnedAt = h.dirs.get('b')!;
+    h.report('b', moveAlong(a, t, 2 / h.world.radius));
+    h.dirs.set('b', respawnedAt);
+    h.step(0.3, () => {
+      h.hold('a');
+      h.hold('b');
+    });
+    const roomDir = (h.room as unknown as { players: Map<string, { dir: Vec3 }> }).players.get('b')!.dir;
+    expect(arcMetres(roomDir, respawnedAt, h.world.radius)).toBeLessThan(1);
+    expect(h.room.counts().resyncs).toBe(0);
   });
 
   it('ends the round, sends results, and starts a new round on a new planet', () => {
@@ -335,6 +434,70 @@ describe('Room', () => {
     expect(h.room.world.onMainland(spawn.dir)).toBe(true);
     h.step(ROUND.countdownSeconds + 0.2, () => h.hold('a'));
     expect(h.last('a', 'phase')!.round.phase).toBe('playing');
+  });
+
+  it('builds the next planet a second into the results, not when the countdown starts', () => {
+    const built: Array<{ seed: number; phase: string; time: number }> = [];
+    let room: Room | null = null;
+    room = new Room({
+      seed: 3,
+      buildWorld: (seed) => {
+        built.push({ seed, phase: room?.phase ?? 'new', time: room?.time ?? 0 });
+        return cachedWorld(seed);
+      },
+    });
+    room.join('a');
+    room.receive('a', { t: 'hello', v: PROTOCOL_VERSION, name: 'a' });
+    const sent: ServerMessage[] = [];
+    const step = (seconds: number) => {
+      for (let i = 0; i < Math.round(seconds / DT); i++) {
+        room!.tick(DT);
+        for (const o of room!.drain()) sent.push(o.msg);
+      }
+    };
+    step(ROUND.playSeconds + 0.5);
+    expect(room.phase).toBe('results');
+    expect(built.length).toBe(1);
+    step(1);
+    expect(built.length).toBe(2);
+    expect(built[1].phase).toBe('results');
+    // The clients are told, so they can build it behind the scoreboard too; a late joiner reads it in the round.
+    const next = sent.filter((m): m is Msg<'next'> => m.t === 'next');
+    expect(next.length).toBe(1);
+    const w = cachedWorld(built[1].seed);
+    expect(next[0].next).toEqual({ seed: w.spec.seed, attempt: w.spec.attempt, terraform: w.spec.terraform, world: w.fingerprint });
+    expect(room.round.next).toEqual(next[0].next);
+    step(ROUND.resultsSeconds);
+    expect(room.phase).toBe('countdown');
+    expect(built.length).toBe(2);
+    expect(room.world.spec.seed).toBe(built[1].seed);
+    expect(room.round.seed).toBe(built[1].seed);
+    expect(room.round.next).toBeNull();
+  });
+
+  it('refuses a report too far from the last place, but after a second of them takes the player where they say', () => {
+    const lines: Array<[string, Record<string, unknown>]> = [];
+    const h = new Harness(7, true, undefined, (event, fields) => lines.push([event, fields]));
+    h.join('a');
+    h.step(1, () => h.hold('a'));
+    const roomDir = () => (h.room as unknown as { players: Map<string, { dir: Vec3 }> }).players.get('a')!.dir;
+    const here = h.dirs.get('a')!;
+    const there = h.world.spawnPoints.reduce((x, y) => (arcMetres(x, here, 1) > arcMetres(y, here, 1) ? x : y));
+    expect(arcMetres(there, here, h.world.radius)).toBeGreaterThan(30);
+    // The board is somewhere else (the room did not put it there): its reports are refused at first.
+    h.dirs.set('a', there);
+    h.step(0.5, () => h.hold('a'));
+    expect(arcMetres(roomDir(), here, h.world.radius)).toBeLessThan(1);
+    expect(h.room.counts().resyncs).toBe(0);
+    // A second of them in a row: the room takes the board where it says, once, and says so in one log line.
+    h.step(0.7, () => h.hold('a'));
+    expect(arcMetres(roomDir(), there, h.world.radius)).toBeLessThan(1);
+    expect(h.room.counts().resyncs).toBe(1);
+    expect(lines.map((l) => l[0])).toEqual(['resync']);
+    expect(lines[0][1].player).toBe('a');
+    // From there on, ordinary reports go through: no more resyncs.
+    h.step(2, () => h.hold('a'));
+    expect(h.room.counts().resyncs).toBe(1);
   });
 
   it('gives a late joiner everything in its welcome', () => {

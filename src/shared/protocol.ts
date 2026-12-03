@@ -9,8 +9,11 @@
 import type { Vec3 } from './math';
 import type { RoundPhase, Stats } from './rules';
 
-/** A mismatch is refused at `hello`. */
-export const PROTOCOL_VERSION = 1;
+/**
+ * A mismatch is refused at `hello`. 2: `RoundInfo` says whether the world is poured and its fingerprint, and names
+ * the next round's world once the room has built it (`next`, and the `next` message during the results).
+ */
+export const PROTOCOL_VERSION = 2;
 
 /** What a game server answers as `game` on `/health`, so a client can tell it from anything else on the origin. */
 export const GAME_ID = 'shred-planet';
@@ -80,9 +83,24 @@ export interface RoundInfo {
   /** The world: `buildGameWorld(seed)` (the attempt says which re-roll it landed on, so a client may skip ahead). */
   seed: number;
   attempt: number;
+  /** The world is poured (`worldSpec(seed, attempt, terraform)`): the room says, whatever the page's own switch. */
+  terraform: boolean;
+  /** The room's world's `fingerprint`: a client that built a different planet from the same spec can tell. */
+  world: number;
   label: string;
   /** Room time the phase ends (Infinity is sent as null while waiting). */
   endsAt: number | null;
+  /** The next round's world, once the room has built it (a second into the results), else null. */
+  next: NextWorld | null;
+}
+
+/** A world a round will be played on: what a client needs to build it ahead, and to check it built the same. */
+export interface NextWorld {
+  seed: number;
+  attempt: number;
+  terraform: boolean;
+  /** Its `fingerprint`. */
+  world: number;
 }
 
 export interface PlayerInfo {
@@ -283,6 +301,12 @@ export interface PhaseMsg {
   results: ScoreRow[] | null;
 }
 
+/** The next round's world is built (during the results): a client can build its own behind the scoreboard. */
+export interface NextMsg {
+  t: 'next';
+  next: NextWorld;
+}
+
 export interface ScoresMsg {
   t: 'scores';
   rows: ScoreRow[];
@@ -319,6 +343,7 @@ export type ServerMessage =
   | OfferMsg
   | PickedMsg
   | PhaseMsg
+  | NextMsg
   | ScoresMsg
   | PongMsg
   | RefusedMsg;

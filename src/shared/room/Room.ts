@@ -40,6 +40,7 @@ import {
   type EnemyRow,
   type FireRow,
   type HitRow,
+  type NextWorld,
   type OfferMsg,
   type OrbRow,
   type PlayerInfo,
@@ -89,14 +90,22 @@ import {
   type Wave,
 } from '../rules';
 import { buildGameWorld, type GameWorld } from '../world';
+import { TERRAFORM } from '../world/constants';
 
 export interface RoomOptions {
   /** The room's seed: round n is played on the world of `mixSeed(seed, n)`, and all its dice come from it. */
   seed: number;
-  /** Builds a round's world; the default is `buildGameWorld`. Inject one to reuse worlds already built. */
+  /**
+   * Builds a round's world; the default is `buildGameWorld` with `terraform`. Inject one to reuse worlds already
+   * built (it then decides whether they are poured: the rounds say what it built).
+   */
   buildWorld?: (seed: number) => GameWorld;
+  /** Pour the rounds' worlds (default: the TERRAFORM switch). Not read when `buildWorld` is given. */
+  terraform?: boolean;
   /** No enemies ever spawn (for tests and for practising lines): the rest of the round is as ever. */
   calm?: boolean;
+  /** One line for the server's log (a resync); default: none. */
+  log?: (event: string, fields: Record<string, unknown>) => void;
 }
 
 /** A message and who gets it. */
@@ -129,6 +138,8 @@ interface Player {
   reportAt: number;
   /** The next report may jump (a spawn or a water bail put the skater somewhere new). */
   teleportOk: boolean;
+  /** Room time of the first of the reports refused in a row (too far from the last place), or null. */
+  refusedSince: number | null;
   vertex: number;
   // Health.
   alive: boolean;
@@ -220,6 +231,12 @@ const MAX_SPEED = 30;
 /** A report may move the skater this fast (m/s) plus `TELEPORT_SLACK` metres; further is ignored for the rules. */
 const MAX_TRAVEL = 40;
 const TELEPORT_SLACK = 8;
+/**
+ * Reports refused this long in a row and the room takes the next one as where the skater is, as after a spawn. The
+ * board is simulated on the client and the room cannot move it: a player the room has lost (hurt by enemies at a
+ * place they left, unable to take orbs where they are) is worse than a rare unchecked jump among friends.
+ */
+const RESYNC_AFTER = 1;
 
 export class Room {
   /** Seconds since the room was made: the clock every message uses. */
@@ -227,11 +244,15 @@ export class Room {
   /** Combos refused as implausible, and messages that failed validation (for logs and tests). */
   rejectedCombos = 0;
   rejectedMessages = 0;
+  /** Players taken back where their reports say after a second of refused reports (`RESYNC_AFTER`). */
+  resyncs = 0;
 
   private readonly seed: number;
   private readonly build: (seed: number) => GameWorld;
   private readonly rng: Rng;
   private _world: GameWorld;
+  /** The next round's world, built a second into the results (see `stepPhase`), or null. */
+  private upcoming: GameWorld | null = null;
   private phaseName: RoundPhase = 'waiting';
   private roundIndex = 1;
   private roundSeed: number;
@@ -242,6 +263,7 @@ export class Room {
   private nextId = 1;
   private spawnAnchor = 0;
   private readonly calm: boolean;
+  private readonly log: NonNullable<RoomOptions['log']>;
   private lastScores = '';
   private nextScoresAt = 0;
 
@@ -257,8 +279,10 @@ export class Room {
 
   constructor(options: RoomOptions) {
     this.seed = options.seed >>> 0;
-    this.build = options.buildWorld ?? buildGameWorld;
+    const terraform = options.terraform ?? TERRAFORM;
+    this.build = options.buildWorld ?? ((seed) => buildGameWorld(seed, { terraform }));
     this.calm = options.calm ?? false;
+    this.log = options.log ?? (() => {});
     this.rng = new Rng(mixSeed(this.seed, 0x400d));
     this.roundSeed = mixSeed(this.seed, this.roundIndex);
     this._world = this.build(this.roundSeed);
@@ -278,8 +302,11 @@ export class Room {
       index: this.roundIndex,
       seed: this.roundSeed,
       attempt: this._world.spec.attempt,
+      terraform: this._world.spec.terraform,
+      world: this._world.fingerprint,
       label: this._world.spec.label,
       endsAt: Number.isFinite(this.phaseEnds) ? this.phaseEnds : null,
+      next: this.upcoming ? nextOf(this.upcoming) : null,
     };
   }
 
@@ -293,6 +320,7 @@ export class Room {
       shots: this.shots.length,
       orbs: this.orbs.length,
       fires: this.fires.length,
+      resyncs: this.resyncs,
     };
   }
 
@@ -389,6 +417,13 @@ export class Room {
   // --- Round ---------------------------------------------------------------------------------------------------
 
   private stepPhase(): void {
+    // A poured world takes about a second to build. Build the next one a second into the results, while everyone
+    // looks at the scores (and, in the page's own room, after the results have painted), not as the countdown starts.
+    if (this.phaseName === 'results' && !this.upcoming && this.time >= this.phaseEnds - ROUND.resultsSeconds + 1) {
+      this.upcoming = this.build(mixSeed(this.seed, this.roundIndex + 1));
+      // So the clients build theirs now too, behind the scoreboard (a late joiner reads it in `round.next`).
+      this.toAll({ t: 'next', next: nextOf(this.upcoming) });
+    }
     if (this.time < this.phaseEnds) return;
     if (this.phaseName === 'playing') {
       this.setPhase('results', ROUND.resultsSeconds);
@@ -418,7 +453,8 @@ export class Room {
   private newRound(): void {
     this.roundIndex++;
     this.roundSeed = mixSeed(this.seed, this.roundIndex);
-    this._world = this.build(this.roundSeed);
+    this._world = this.upcoming ?? this.build(this.roundSeed);
+    this.upcoming = null;
     this.clearField();
     this.setPhase('countdown', ROUND.countdownSeconds);
     this.toAll({ t: 'phase', round: this.round, results: null });
@@ -460,6 +496,7 @@ export class Room {
       flags: 0,
       reportAt: 0,
       teleportOk: true,
+      refusedSince: null,
       vertex: -1,
       alive: false,
       hp: stats.maxHp,
@@ -541,12 +578,17 @@ export class Room {
     p.shieldUntil = this.time + HEALTH.respawnShield;
     p.mercyUntil = 0;
     p.lastHitBy = null;
-    p.teleportOk = true;
+    // The room put the skater here: this is its last place, as if reported now. Not a free move: a report still on
+    // its way from before (where it died) would use that up, and the reports from here would then all be refused.
+    p.teleportOk = false;
+    p.reportAt = this.time;
+    p.refusedSince = null;
     p.dirty = p.urgent = true;
   }
 
   private announceSpawn(p: Player): void {
-    const heading = turnTangent(p.dir, anyTangent(p.dir), this.rng.range(0, Math.PI * 2));
+    // On a poured world, along the Loop the spawn point stands on; otherwise any way (from the dice, as ever).
+    const heading = this._world.spawnHeading(p.dir) ?? turnTangent(p.dir, anyTangent(p.dir), this.rng.range(0, Math.PI * 2));
     this.toAll({
       t: 'spawn',
       id: p.id,
@@ -569,7 +611,13 @@ export class Room {
     p.reportAt = this.time;
     // Positions the rules use must be on this planet and reachable from the last one.
     if (r < 0.7 * R || r > 1.6 * R) return;
-    if (p.pos && !p.teleportOk && distance(pos, p.pos) > MAX_TRAVEL * since + TELEPORT_SLACK) return;
+    if (p.pos && !p.teleportOk && distance(pos, p.pos) > MAX_TRAVEL * since + TELEPORT_SLACK) {
+      if (p.refusedSince === null) p.refusedSince = this.time;
+      if (this.time - p.refusedSince < RESYNC_AFTER) return;
+      this.resyncs++;
+      this.log('resync', { player: p.id, metres: Math.round(distance(pos, p.pos)), refusedFor: Math.round((this.time - p.refusedSince) * 100) / 100 });
+    }
+    p.refusedSince = null;
     p.teleportOk = false;
     p.pos = pos;
     p.dir = normalize(pos);
@@ -891,7 +939,7 @@ export class Room {
       for (let tries = 0; tries < 12 && !at; tries++) {
         const t = turnTangent(anchor.dir, anyTangent(anchor.dir), this.rng.range(0, Math.PI * 2));
         const d = moveAlong(anchor.dir, t, this.rng.range(SPAWNING.ringMin, SPAWNING.ringMax) / R);
-        if (this._world.onMainland(d) && this.minDist(d, dirs) >= SPAWNING.outOfSight) at = d;
+        if (this._world.onMainland(d) && this._world.isLand(d) && this.minDist(d, dirs) >= SPAWNING.outOfSight) at = d;
       }
       if (!at) {
         const d = this._world.randomDrySpot(this.rng, dirs, SPAWNING.outOfSight);
@@ -997,7 +1045,10 @@ export class Room {
       const t = turn === 0 ? along : turnTangent(e.dir, along, turn);
       const next = moveAlong(e.dir, t, step);
       const v = this._world.nearestVertex(next, e.vertex);
-      if (this._world.mainland[v]) {
+      // Dry ground of the mainland, or poured concrete. The nearest vertex alone lets a walker wade a cell into the
+      // shallows (up to 0.55 m under on poured room 1234), and a bowl's floor is dug below the sea in the mesh, so its
+      // vertices are not mainland although the concrete is dry (386 m² of bowl floor on room 1234's planet).
+      if (this._world.isLand(next) && (this._world.mainland[v] || this._world.nearPoured(next, 0))) {
         e.dir = next;
         e.vertex = v;
         return;
@@ -1261,4 +1312,9 @@ function chord2(a: Vec3, b: Vec3): number {
   const y = a[1] - b[1];
   const z = a[2] - b[2];
   return x * x + y * y + z * z;
+}
+
+/** What the wire says of a world a round will be played on. */
+function nextOf(w: GameWorld): NextWorld {
+  return { seed: w.spec.seed, attempt: w.spec.attempt, terraform: w.spec.terraform, world: w.fingerprint };
 }

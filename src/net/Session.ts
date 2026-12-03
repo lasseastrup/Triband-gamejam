@@ -25,6 +25,7 @@ import {
   type OfferMsg,
   type OrbRow,
   type OrbsMsg,
+  type NextMsg,
   type PhaseMsg,
   type PickedMsg,
   type PlayerInfo,
@@ -72,6 +73,8 @@ export interface SessionEvents {
   offer: OfferMsg;
   picked: PickedMsg;
   phase: PhaseMsg;
+  /** The next round's world is built in the room (during the results). */
+  next: NextMsg;
   scores: ScoreRow[];
   /** The connection closed; `retryIn` is the seconds until the next attempt, or null when it will not retry. */
   close: CloseInfo & { retryIn: number | null };
@@ -231,7 +234,11 @@ export class Session {
 
   /** A bail; `water` when the skater rode into the sea (put it back on `world.nearestShore` first). */
   bail(water = false): void {
-    if (this._status === 'ready') this.conn!.send({ t: 'bail', water });
+    if (this._status !== 'ready') return;
+    this.conn!.send({ t: 'bail', water });
+    // A report still waiting was taken before the board was put back: sent after the bail, it would use up the room's
+    // one free move (`teleportOk`) on the old place, and the room would then refuse the new one as too far.
+    if (water) this.pendingReport = null;
   }
 
   /** Takes card 0..2 of the open offer. False when there is none. */
@@ -391,6 +398,10 @@ export class Session {
         }
         if (msg.results) this.scores = msg.results;
         this.events.emit('phase', msg);
+        break;
+      case 'next':
+        if (this.round) this.round = { ...this.round, next: msg.next };
+        this.events.emit('next', msg);
         break;
       case 'scores':
         this.scores = msg.rows;

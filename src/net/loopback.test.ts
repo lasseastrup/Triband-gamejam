@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { spawnFrame } from '../shared/frame';
 import { scale, type Vec3 } from '../shared/math';
-import { REPORT_FLAGS, type Report, type ServerMessage, type WireTrick } from '../shared/protocol';
+import { PROTOCOL_VERSION, REPORT_FLAGS, type Report, type ServerMessage, type WireTrick } from '../shared/protocol';
 import { buildGameWorld, type GameWorld } from '../shared/world';
 import { LoopbackRoom, loopback, memoWorlds } from './LoopbackConnection';
 import { Session } from './Session';
@@ -31,6 +31,9 @@ async function play(clock: FakeClock, sessions: Session[], seconds: number, each
   await settle();
 }
 
+/** The angle between two unit directions. */
+const arc = (a: Vec3, b: Vec3) => Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
+
 /** A report for a skater standing at `dir`. */
 function reportAt(world: GameWorld, dir: Vec3, speed = 3): Report {
   const p = scale(dir, world.groundRadius(dir) + 0.3);
@@ -45,7 +48,7 @@ describe('LoopbackConnection', () => {
     conn.on('message', (m) => got.push(m));
     let opened = false;
     conn.on('open', () => (opened = true));
-    conn.send({ t: 'hello', v: 1, name: 'Solo' });
+    conn.send({ t: 'hello', v: PROTOCOL_VERSION, name: 'Solo' });
     // Nothing happens inside the call.
     expect(opened).toBe(false);
     expect(got).toEqual([]);
@@ -132,6 +135,31 @@ describe('Session over loopback', () => {
     expect(s.me!.upgrades).toEqual([[card, 1]]);
     s.close();
     expect(s.status).toBe('closed');
+  });
+
+  it('a water bail drops the report taken before the board was put back: the room moves you to the new place', async () => {
+    const clock = new FakeClock();
+    let conn: ReturnType<typeof loopback> | null = null;
+    const s = new Session({ name: 'Swim', connect: () => (conn = loopback({ seed: 7, buildWorld: worlds })), now: clock.now });
+    await settle();
+    const world = worlds(s.round!.seed);
+    const here = s.spawn!.dir;
+    await play(clock, [s], 1, () => s.report(reportAt(world, here), []));
+    // Far beyond a frame's travel: another spawn point.
+    const there = world.spawnPoints.reduce((a, b) => (arc(a, here) > arc(b, here) ? a : b));
+    expect(arc(there, here) * world.radius).toBeGreaterThan(30);
+    // A frame takes the pose (it waits for the report clock); the board is put back elsewhere between frames; the next
+    // frame's session update comes before its new pose (as in the game's frame).
+    s.report(reportAt(world, here), []);
+    s.bail(true);
+    clock.t += 0.2;
+    s.update(0.2);
+    await settle();
+    await play(clock, [s], 1, () => s.report(reportAt(world, there), []));
+    // Where the room's rules think you are (the snapshots echo the last report, taken or not).
+    const room = conn!.room.authority as unknown as { players: Map<string, { dir: Vec3 }> };
+    expect(arc(room.players.get(s.you!)!.dir, there) * world.radius).toBeLessThan(0.5);
+    s.close();
   });
 
   it('two sessions on one room see each other in the snapshots', async () => {
