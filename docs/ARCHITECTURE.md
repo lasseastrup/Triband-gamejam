@@ -42,11 +42,14 @@ src/
     world/                      what a world is: seed -> params, radius in metres, spawn points, skate spots layout
   net/                          Connection (WebSocket or in-page loopback), snapshot buffers
   world/                        the planet as a skate world on the client: colliders, frame, spots, water
+                                (starts from Tinyplanet's flight game: Surface, PropField)
   rider/                        the bear, the skater rig (board + rider + camera + audio), remote skaters
   game/                         composition root: states, local player, round flow, input
   gameplay/                     drawing the shared state: enemies, pickups, blasts, damage numbers
+                                (starts from Tinyplanet's flight game: Effects, materials, Sfx)
   hud/                          combo, XP bar, level-up cards, health, timer, scoreboard
 server/                         Node entry: HTTP + WebSocket, the rooms registry
+tools/                          tools/smoke.mjs: opens the pages in a real browser and checks them
 public/                         models, sounds, icons
 art/                            Blender sources and scripts
 docs/
@@ -82,7 +85,7 @@ The rolling rule, applied once per fixed tick after the physics step (`shared/fr
 ```
 d      = (board.x − c.x, 0, board.z − c.z)        horizontal travel this tick
 r      = clamp(board.y − c.y, 0.5 R, 2 R)         roll radius: the board's distance from the centre
-q      = axisAngle(normalize(d × ŷ), |d| / r) · q   (skip when |d| is ~0; renormalise q)
+q      = axisAngle(normalize(d × ŷ), atan2(|d|, r)) · q   (skip when |d| is ~0; renormalise q)
 c      = (board.x, −R, board.z)                   the centre stays straight below the board
 ```
 
@@ -102,12 +105,24 @@ Consequences every part must respect:
   (in its own F). The receiver parents the ghost board and rider under a group built from that frame. The rider and
   board code runs unchanged for remote skaters too.
 - **Things bound to the ground travel as directions.** Enemies, pickups and spawn points are unit vectors from the
-  planet's centre; each client seats them on its own terrain mesh (render quality changes the mesh slightly). Players
-  travel as full PM positions because they jump.
+  planet's centre; whoever needs a height seats them on the terrain. Players travel as full PM positions because
+  they jump.
 - **The sun stands still in the local flat frame** (as Tinyplanet's flight game keeps it in the ship's sky), so it is
   always day where you skate: `sunDir_P = q⁻¹ · sunDir_F`, set on the planet's uniforms every frame.
 - The scene camera is not scaled. The skate camera works out a pose in F; the game converts it to scene space
   (position through the frame group's matrix, rotation `spin · q⁻¹ · pose`) and sets near/far in planet radii.
+
+## One world for everyone
+
+The world a round is played on is a pure function of its seed (`shared/world`): the planet's parameters, its radius
+in metres, the terrain mesh, the props and the skate spots. Every client and the room build the same one, because a
+rail has to be in the same place on every screen.
+
+So the terrain's mesh frequency and the prop budget are constants (`shared/world/constants.ts`), **not** render
+quality settings. Quality only changes shading: pixel ratio, MSAA, shadows, clouds, atmosphere steps.
+
+Known limit: the generator is deterministic within one JavaScript engine. `Math.sin` and friends may differ in the
+last bit between engines, which could in rare cases flip where a prop lands. Not handled.
 
 ## The skateboard (`src/skate`)
 
