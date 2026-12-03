@@ -15,13 +15,13 @@ import { lotLocal, lotAxes, lotRow, type Lot, type LotUse, type RowLot } from '.
 import type { BlockDraft } from './blocks';
 import { centroid, dist, pointIn, segDist2, segmentsCross, snap, snapP, snapUnit, type P } from './geom';
 import { APRON, lotQuad } from './measure';
-import { LOT_CORNER, LOT_MIN_DEPTH, LOT_MIN_WIDTH, LOT_STYLE } from './params';
+import { LOT_CORNER, LOT_MIN_DEPTH, LOT_MIN_WIDTH, LOT_STYLE, type LotStyle } from './params';
 import type { CityChart, DistrictKind, RoadClass } from './types';
 
-const RANK: Record<RoadClass, number> = { boulevard: 4, avenue: 3, street: 2, lane: 1 };
+export const RANK: Record<RoadClass, number> = { boulevard: 4, avenue: 3, street: 2, lane: 1 };
 
 /** What a use's buildings come in (src/buildings's ranges): a lot's storeys are kept inside. */
-const USE_STOREYS: Record<Exclude<LotUse, 'landmark'>, [number, number]> = { home: [1, 2], shop: [1, 4], flats: [3, 6], works: [1, 2] };
+export const USE_STOREYS: Record<Exclude<LotUse, 'landmark'>, [number, number]> = { home: [1, 2], shop: [1, 4], flats: [3, 6], works: [1, 2] };
 
 /** A lot's footprint in the chart, for keeping rows apart while planning. */
 interface Rect {
@@ -45,6 +45,10 @@ export interface LotContext {
   ringRoads: ReadonlySet<number>;
   /** How far down the skyline a block is (0 by the plaza, 1 at the edge); round one works it out from ringR and mean. */
   fallOf?: (block: BlockDraft) => number;
+  /** How far a front may bow off the line its row stands on (chart metres; BOW when left out). */
+  bow?: number;
+  /** Lot sizes and uses by district, when not round one's LOT_STYLE. */
+  styles?: Record<DistrictKind, LotStyle>;
 }
 
 interface Front {
@@ -66,7 +70,7 @@ export function lotBlock(ctx: LotContext, block: BlockDraft, blockIndex: number,
   // Fronts: runs of edges along one road that barely turn (the Edge Road bends in short steps), each lotted along
   // its chord.
   const fronts: Front[] = runs(poly, block.roads)
-    .flatMap((f) => straighten(poly, f))
+    .flatMap((f) => straighten(poly, f, ctx.bow ?? BOW))
     .filter((f) => f.road >= 0 && block.pavements[f.i] > 0)
     .map((f) => ({ ...f, rank: RANK[ctx.classes[f.road]], len: dist(poly[f.i], poly[(f.j + 1) % n]) }));
   fronts.sort((a, b) => b.rank - a.rank || b.len - a.len || a.i - b.i);
@@ -103,7 +107,7 @@ function attempt(ctx: LotContext, block: BlockDraft, blockIndex: number, firstId
     // By the quays the front is the harbour's: sheds behind a loading apron, whatever the district.
     const harbour = ctx.harbourRoads.has(f.road);
     const kind: DistrictKind = harbour ? 'harbour' : block.kind;
-    const style = LOT_STYLE[kind];
+    const style = (ctx.styles ?? LOT_STYLE)[kind];
     const apron = harbour ? APRON : 0;
     const a0 = poly[f.i];
     const b0 = poly[(f.j + 1) % n];
@@ -151,7 +155,7 @@ function attempt(ctx: LotContext, block: BlockDraft, blockIndex: number, firstId
 }
 
 /** Runs of consecutive edges along the same road turning less than 30° at each corner: first edge i, last edge j. */
-function runs(poly: readonly P[], roads: readonly number[]): { i: number; j: number; road: number }[] {
+export function runs(poly: readonly P[], roads: readonly number[]): { i: number; j: number; road: number }[] {
   const n = poly.length;
   const smooth = (k: number): boolean => {
     // Edge k continues edge k - 1: the same road, and a small turn at their shared corner.
@@ -192,7 +196,7 @@ const BOW = 0.75;
  * Edge Road round a bay). A run that bends far either way would leave them deep in the block, off the pavement: split
  * it at the corner farthest from the chord until each part is nearly straight.
  */
-function straighten(poly: readonly P[], run: { i: number; j: number; road: number }): { i: number; j: number; road: number }[] {
+function straighten(poly: readonly P[], run: { i: number; j: number; road: number }, bow: number): { i: number; j: number; road: number }[] {
   const n = poly.length;
   const edges = (run.j - run.i + n) % n;
   if (edges === 0) return [run];
@@ -203,7 +207,7 @@ function straighten(poly: readonly P[], run: { i: number; j: number; road: numbe
   const nx = -(b[1] - a[1]) / len;
   const nz = (b[0] - a[0]) / len;
   let deepest = -1;
-  let depth = BOW;
+  let depth = bow;
   for (let m = 1; m <= edges; m++) {
     const v = poly[(run.i + m) % n];
     const o = snap(Math.abs((v[0] - a[0]) * nx + (v[1] - a[1]) * nz));
@@ -215,13 +219,13 @@ function straighten(poly: readonly P[], run: { i: number; j: number; road: numbe
   if (deepest < 0) return [run];
   const k = (run.i + deepest) % n;
   return [
-    ...straighten(poly, { i: run.i, j: (k + n - 1) % n, road: run.road }),
-    ...straighten(poly, { i: k, j: run.j, road: run.road }),
+    ...straighten(poly, { i: run.i, j: (k + n - 1) % n, road: run.road }, bow),
+    ...straighten(poly, { i: k, j: run.j, road: run.road }, bow),
   ];
 }
 
 /** How far the block reaches behind a front, from a point on it along the inward normal (chart metres). */
-function depthRoom(poly: readonly P[], px: number, pz: number, nx: number, nz: number): number {
+export function depthRoom(poly: readonly P[], px: number, pz: number, nx: number, nz: number): number {
   let best = Infinity;
   const ox = px + nx * 0.01;
   const oz = pz + nz * 0.01;
@@ -350,7 +354,7 @@ function splitWidths(len: number, range: [number, number], rng: Rng): number[] |
   return out;
 }
 
-function pickUse(style: (typeof LOT_STYLE)[DistrictKind], rng: Rng): Exclude<LotUse, 'landmark'> {
+export function pickUse(style: (typeof LOT_STYLE)[DistrictKind], rng: Rng): Exclude<LotUse, 'landmark'> {
   let total = 0;
   for (const u of style.uses) total += u.weight;
   let r = rng.next() * total;
@@ -420,7 +424,7 @@ function layRow(
   for (let i = 0; i < fitted.length - 1; i++) sum += fitted[i];
   if (fill) fitted[fitted.length - 1] = snap(span - sum);
   const start = fill ? x0 : snap(x0 + (span - total) / 2);
-  const style = LOT_STYLE[kind];
+  const style = (ctx.styles ?? LOT_STYLE)[kind];
   const peak = block.ring ? 1 : 0;
   // Facing the Ring: the tallest the district allows, a wall of them round the plaza.
   const onRing = ctx.ringRoads.has(road);

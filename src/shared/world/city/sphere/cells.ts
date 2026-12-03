@@ -116,7 +116,7 @@ export function planCell(ctx: CellContext, id: number, cell: SkelCell, kind: Dis
   const inn = at(chart, { rho: 0, theta: 0, dir: polarDir(frame, level, rm - 10, tm) });
   const rng = new Rng(mixSeed(ctx.seed, 0xce11 + id * 7919));
   const angle = Math.atan2(out[1] - inn[1], out[0] - inn[0]) + (rng.next() * 2 - 1) * GRID.turn * DEG;
-  const draft: CellDraft = { index: id, poly, roads, kind, shore: 0, ax: snapUnit(Math.cos(angle)), az: snapUnit(Math.sin(angle)) };
+  const draft: CellDraft = { index: id, poly, roads, kind, shore: 0, ax: snapUnit(Math.cos(angle)), az: snapUnit(Math.sin(angle)), gridCls: 'lane', spacing: SKELETON.laneSpacing };
 
   // Junctions already on the cell's roads: the skeleton's, and street ends the cells across them made.
   const log = new JunctionLog(chart);
@@ -257,9 +257,8 @@ function radialMedians(ctx: CellContext, chart: CityChart, cell: SkelCell, id: n
   const r0 = Math.min(side.pts[0].rho, side.pts[side.pts.length - 1].rho);
   const r1 = Math.max(side.pts[0].rho, side.pts[side.pts.length - 1].rho);
   // Short of the ring roads it crosses: their carriageways and a gap.
-  const innerCls = cell.band === 1 ? boulevard : ROAD_CLASSES.avenue;
-  const a = r0 + innerCls.carriageway / 2 + BLOCKS.medianGap;
-  const z = r1 - ROAD_CLASSES.avenue.carriageway / 2 - BLOCKS.medianGap;
+  const a = r0 + ROAD_CLASSES[ctx.cls[cell.sides[0].road]].carriageway / 2 + BLOCKS.medianGap;
+  const z = r1 - ROAD_CLASSES[ctx.cls[cell.sides[2].road]].carriageway / 2 - BLOCKS.medianGap;
   if (z - a < 3) return [];
   const t = road.theta;
   const half = (rho: number) => boulevard.median / 2 / (level * Math.sin(rho / level));

@@ -232,6 +232,7 @@ function row(world, plan, timing) {
     wild: s.wildLand,
     gates: `${plan.gates.length} ${plan.gates.map((g) => (g.causeway ? 'C' : 'd')).join('')}`,
     chartErr: s.chartError,
+    roadShare: s.roadShare,
     cutFill: `${Math.round(s.cut)}/${Math.round(s.fill)}`,
     ms: Math.round(timing.total),
     label: world.spec?.label ?? '',
@@ -252,7 +253,7 @@ if (args[0] === '--scan') {
     if (main.some((g) => g.causeway)) causeway++;
     worst = Math.max(worst, timing.total);
     const r = row(world, plan, timing);
-    console.log(`${s}\tR ${r.R}\tbands ${r.bands}\tcells ${r.cells}\tlots ${r.lots}\topen ${r.open}\tcover ${r.cover}\tshore ${r.shore}\twild ${r.wild}\tgates ${r.gates}\t${r.ms} ms`);
+    console.log(`${s}\tR ${r.R}\tbands ${r.bands}\tcells ${r.cells}\tlots ${r.lots}\topen ${r.open}\tcover ${r.cover}\troads ${r.roadShare}\tshore ${r.shore}\twild ${r.wild}\tgates ${r.gates}\t${r.ms} ms`);
   }
   console.log(`main gates joined by dry land: ${joined} of ${b - a + 1}; needing a causeway: ${causeway}; slowest ${Math.round(worst)} ms`);
 } else if (args[0] === '--time') {
@@ -270,23 +271,33 @@ if (args[0] === '--scan') {
     const anti = { centre: f.centre.map((v) => -v), east: f.east.map((v) => -v), south: f.south };
     writeFileSync(resolve(outDir, `planet-${seed}-centre.png`), draw(world, plan, orthoView(f, plan.level, 1100), `${seed} OVER THE CENTRE`));
     writeFileSync(resolve(outDir, `planet-${seed}-wild.png`), draw(world, plan, orthoView(anti, plan.level, 1100), `${seed} OVER THE WILD QUARTER`));
-    // Two cells: a built one in the second band, and one on the shore (or the outermost band).
-    const pickCell = (pred) => plan.cells.find((c) => c.id > 0 && pred(c));
-    const inner = pickCell((c) => c.band === Math.min(2, plan.stats.bands) && c.kind !== 'park') ?? plan.cells[1];
+    // Three built cells, each in its own chart at 10 pixels a metre: one of the inner band, one further out, and
+    // one on the shore (or of the outermost band).
+    const built = (c) => c.id > 0 && plan.blocks.some((b) => b.cell === c.id && b.use === 'built');
+    const pickCell = (pred) => plan.cells.find((c) => built(c) && pred(c));
+    const inner = pickCell((c) => c.band === 1) ?? plan.cells[1];
+    const middle = pickCell((c) => c.band === 2 && c.id !== inner.id) ?? inner;
     const outer = pickCell((c) => c.kind === 'harbour') ?? pickCell((c) => c.band === plan.stats.bands) ?? plan.cells[plan.cells.length - 1];
     for (const [name, cell] of [
       ['inner', inner],
+      ['middle', middle],
       ['outer', outer],
     ]) {
       const ch = city.cellChart(plan, cell.id);
-      const extent = Math.max(30, (cell.outer - cell.inner) * 0.9, plan.level * Math.sin(cell.outer / plan.level) * Math.abs(cell.bearing1 - cell.bearing0) * 0.7);
-      writeFileSync(resolve(outDir, `planet-${seed}-${name}.png`), draw(world, plan, chartView(ch, 900, extent), `${seed} CELL ${cell.id} BAND ${cell.band} ${cell.kind.toUpperCase()}`, cell.id));
+      let extent = 20;
+      for (const id of cell.blocks) {
+        const o = plan.blocks[id].outline;
+        for (let i = 0; i < o.length; i++) extent = Math.max(extent, Math.abs(o[i]) + 8);
+      }
+      extent = Math.min(extent, 70);
+      const size = Math.round(2 * (extent * 10 + 20));
+      writeFileSync(resolve(outDir, `planet-${seed}-${name}.png`), draw(world, plan, chartView(ch, size, extent), `${seed} CELL ${cell.id} BAND ${cell.band} ${cell.kind.toUpperCase()}`, cell.id));
     }
     const r = row(world, plan, timing);
     rows.push(r);
     writeFileSync(resolve(outDir, `planet-${seed}.json`), JSON.stringify({ ...r, timing, fingerprint: plan.fingerprint }, null, 2));
     console.log(`${seed}: tmp/city/planet-${seed}-*.png`);
   }
-  console.log('\nseed | R | share | bands | cells | road m b/a/s/l | blocks | lots | open cells | open | cover | shore | wild land | gates | chart err | cut/fill m3 | ms');
-  for (const r of rows) console.log([r.seed, r.R, r.share, r.bands, r.cells, r.road, r.blocks, r.lots, r.openCells, r.open, r.cover, r.shore, r.wild, r.gates, r.chartErr, r.cutFill, r.ms].join(' | '));
+  console.log('\nseed | R | share | bands | cells | road m b/a/s/l | blocks | lots | open cells | open | cover | shore | wild land | gates | road share | chart err | cut/fill m3 | ms');
+  for (const r of rows) console.log([r.seed, r.R, r.share, r.bands, r.cells, r.road, r.blocks, r.lots, r.openCells, r.open, r.cover, r.shore, r.wild, r.gates, r.roadShare, r.chartErr, r.cutFill, r.ms].join(' | '));
 }

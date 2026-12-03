@@ -197,7 +197,10 @@ export function planSkeleton(pick: SitePick, seed: number): Skeleton {
   for (let k = 0; k < bands; k++) {
     // Radials meeting ring k: those of the band inside it and of the band outside it.
     const stops = [...new Set([...(k > 0 ? all(k) : []), ...all(k + 1)])];
-    for (let i = 0; i < prim.length; i++) ringRoad(k === 0 ? 'ring' : 'band', k === 0 ? 'boulevard' : 'avenue', () => rhos[k], i, stops);
+    // The classes as a hierarchy: the Ring a boulevard, one ring road in the middle of a large planet an avenue,
+    // the rest streets.
+    const cls: RoadClass = k === 0 ? 'boulevard' : bands >= 4 && k === Math.floor(bands / 2) ? 'avenue' : 'street';
+    for (let i = 0; i < prim.length; i++) ringRoad(k === 0 ? 'ring' : 'band', cls, () => rhos[k], i, stops);
   }
   const edgeStops = all(bands);
   for (let i = 0; i < prim.length; i++) ringRoad('edge', 'avenue', edgeRho, i, edgeStops);
@@ -219,7 +222,7 @@ export function planSkeleton(pick: SitePick, seed: number): Skeleton {
         js.push({ key: junction(pts[pts.length - 1]), at: pts.length - 1 });
       }
       const isMain = t === mainThetas[0] || t === mainThetas[1];
-      const road: SkelRoad = { id: roads.length, role: 'radial', cls: isMain ? 'boulevard' : 'avenue', pts, junctions: js, theta: t, primary: b === 1 };
+      const road: SkelRoad = { id: roads.length, role: 'radial', cls: isMain ? 'boulevard' : b === 1 ? 'avenue' : 'street', pts, junctions: js, theta: t, primary: b === 1 };
       roads.push(road);
       radialOf.set(t, road.id);
     }

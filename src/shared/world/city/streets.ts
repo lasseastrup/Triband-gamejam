@@ -35,6 +35,10 @@ export interface CellDraft {
   /** Grid direction (unit, snapped). */
   ax: number;
   az: number;
+  /** The class of the streets cut in it, when not the district's own (the planet city's cells take lanes). */
+  gridCls?: RoadClass;
+  /** Street spacing (true metres), when not the district's own. */
+  spacing?: number;
 }
 
 export interface PieceDraft extends Piece {
@@ -407,7 +411,7 @@ export class Cutter {
     const [cx, cz] = centroid(piece.poly);
     const sc = this.chart.scaleAt(cx, cz);
     const kind = this.kindOf(piece.poly, piece.roads);
-    const spacing = GRID.spacing[kind === 'park' ? 'midtown' : kind] / sc;
+    const spacing = (this.cell.spacing ?? GRID.spacing[kind === 'park' ? 'midtown' : kind]) / sc;
     const { ax, az } = this.cell;
     const bx = -az;
     const bz = ax;
@@ -480,7 +484,7 @@ export class Cutter {
     const halves = splitPiece(piece, e0.p, e0.edge, e1.p, e1.edge, id);
     if (!halves) return null;
     // Both halves must leave a block worth building on once the roads have their widths.
-    const cls: RoadClass = this.cell.kind === 'oldtown' ? 'lane' : 'street';
+    const cls: RoadClass = this.cell.gridCls ?? (this.cell.kind === 'oldtown' ? 'lane' : 'street');
     for (const h of halves) if (this.blockArea(h, id, cls) < GRID.minBlock) return null;
     for (const e of ends) this.log.commit(e.road, e.p, e.side, e.join);
     // Both crossing roads keep their ids; the new street runs from end to end.

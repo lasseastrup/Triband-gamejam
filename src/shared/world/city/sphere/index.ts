@@ -8,20 +8,21 @@
 import { mixSeed } from '../../../../core/rng';
 import type { Vec3 } from '../../../math';
 import type { Lot } from '../../lots';
-import { squareOff, type BlockDraft } from '../blocks';
+import type { BlockDraft } from '../blocks';
 import { cityChart } from '../chart';
-import { centroid, flat, snap, snapUnit, type P } from '../geom';
+import { area, centroid, flat, snap, snapUnit, type P } from '../geom';
 import { landmarkLot, squaredFacing } from '../landmark';
 import { lotBlock, type LotContext } from '../lotting';
 import { frontCover } from '../measure';
 import { Namer } from '../names';
-import { BLOCKS, ROAD_CLASSES } from '../params';
+import { ROAD_CLASSES } from '../params';
 import type { CityChart, CitySite, DistrictKind, RoadClass } from '../types';
-import { at, planCell, planMiddle, type CellContext, type CellResult } from './cells';
+import { planCell, planMiddle, type CellContext, type CellResult } from './cells';
 import { TAU, frameAt, groundDist, headingTo, polarDir } from './frame';
-import { OPEN_CELLS, SITE } from './params';
+import { MAX_LOTS, OPEN_CELLS, PLANET_LOTS, SITE, SKELETON } from './params';
 import { pickSite } from './site';
 import { planSkeleton, type Skeleton } from './skeleton';
+import { SQUARE_SHARE, cornerSquare } from './uses';
 import type { CityBlock, CityCell, CityDistrict, CityFrame, CityGate, CityJunction, CityPlan, CityRoad, CityStats, JunctionArm } from './types';
 
 export * from './types';
@@ -54,9 +55,28 @@ export function planCity(site: CitySite, seed: number, timing?: Partial<CityTimi
   const neighbours: number[][] = sk.cells.map(() => []);
   for (const l of byRoad.values()) for (const a of l) for (const b of l) if (a !== b && !neighbours[a].includes(b)) neighbours[a].push(b);
   for (const n of neighbours) n.sort((a, b) => a - b);
+  // Side by side: across a radial, or across a ring road where their bearings overlap (a ring road runs a whole
+  // primary sector, so two cells on it need not touch). Open cells and districts go by this.
+  const overlap = (a: number, b: number): boolean => {
+    const ca = sk.cells[a];
+    const cb = sk.cells[b];
+    if (ca.band === 0 || cb.band === 0) return true;
+    const span = (c: typeof ca): [number, number] => [c.theta0, c.theta1 > c.theta0 ? c.theta1 : c.theta1 + TAU];
+    const [a0, a1] = span(ca);
+    const [b0, b1] = span(cb);
+    for (const k of [-TAU, 0, TAU]) if (a0 < b1 + k - 1e-9 && b0 + k < a1 - 1e-9) return true;
+    return false;
+  };
+  const touching: number[][] = neighbours.map((list, a) =>
+    list.filter((b) => {
+      const shared = sk.cells[a].sides.filter((s) => sk.cells[b].sides.some((t) => t.road === s.road));
+      // A radial runs through every band outside its start: across it only cells of one band touch.
+      return shared.some((s) => sk.roads[s.road].role === 'radial' && sk.cells[a].band === sk.cells[b].band) || (shared.some((s) => sk.roads[s.road].role !== 'radial') && overlap(a, b));
+    }),
+  );
 
   const kinds = sk.cells.map((c, i) => kindOf(sk, i, c.band));
-  const open = pickOpen(sk, neighbours, seed);
+  const open = pickOpen(sk, touching, seed);
   const park = open.length ? open[0] : -1;
   if (park >= 0) kinds[park] = 'park';
 
@@ -74,21 +94,12 @@ export function planCity(site: CitySite, seed: number, timing?: Partial<CityTimi
   };
   const results: CellResult[] = [planMiddle(ctx)];
   for (let i = 1; i < sk.cells.length; i++) results.push(planCell(ctx, i, sk.cells[i], kinds[i], open.includes(i)));
-  results.forEach((r, i) => assignSquare(sk, r, i, seed, frame, level));
+  results.forEach((r, i) => assignSquare(sk, r, i, seed));
   const t3 = clock();
 
-  // Districts: one per cell (the middle is downtown's heart), coloured unlike their neighbours.
+  // Districts: a few neighbouring cells of one kind each, named and coloured unlike their neighbours.
   const namer = new Namer(seed);
-  const districts: CityDistrict[] = [];
-  let h = mixSeed(seed, 0xc0105);
-  for (let i = 0; i < sk.cells.length; i++) {
-    const kind = i === 0 ? 'downtown' : kinds[i];
-    const taken = new Set(neighbours[i].filter((n) => n < i).map((n) => districts[n].colour));
-    h = mixSeed(h, i);
-    let colour = h % 6;
-    for (let k = 0; k < 6 && taken.has(colour); k++) colour = (colour + 1) % 6;
-    districts.push({ id: i, name: namer.district(kind), kind, colour });
-  }
+  const { districts, districtOf } = groupDistricts(kinds, touching, namer, seed);
 
   // Blocks, in cell order.
   const drafts: BlockDraft[] = [];
@@ -102,40 +113,72 @@ export function planCity(site: CitySite, seed: number, timing?: Partial<CityTimi
   const harbourRoads = new Set<number>();
   for (const b of drafts) if (b.use === 'quay') for (const r of b.roads) if (r >= 0) harbourRoads.add(r);
   const ringRoads = new Set(sk.roads.filter((r) => r.role === 'ring').map((r) => r.id));
-  const lots: Lot[] = [];
-  const lotBlocks: number[] = [];
-  for (let c = 0; c < results.length; c++) {
-    const band = sk.cells[c].band;
-    const lctx: LotContext = {
-      chart: results[c].chart,
-      level,
-      seed,
-      classes: ctx.cls,
-      districtOf: () => c,
-      ringR: 0,
-      mean: 1,
-      harbourRoads,
-      ringRoads,
-      fallOf: () => snap(Math.min(1, Math.max(0, (band - 1) / Math.max(1, sk.bands - 1)))),
-    };
-    for (const i of cellBlocks[c]) {
-      const b = drafts[i];
-      if (b.use !== 'built') continue;
-      const row = lotBlock(lctx, b, i, lots.length);
-      if (row.length === 0) {
-        b.use = 'plaza';
-        b.pocket = true;
+  // Lot widths grow on a planet that would have more than MAX_LOTS (only the largest), and it is lotted again.
+  const lotAll = (widen: number): { lots: Lot[]; lotBlocks: number[] } => {
+    const styles = widen === 1 ? PLANET_LOTS : widened(widen);
+    const lots: Lot[] = [];
+    const lotBlocks: number[] = [];
+    for (let c = 0; c < results.length; c++) {
+      const band = sk.cells[c].band;
+      const lctx: LotContext = {
+        chart: results[c].chart,
+        level,
+        seed,
+        classes: ctx.cls,
+        districtOf: () => districtOf[c],
+        ringR: 0,
+        mean: 1,
+        harbourRoads,
+        ringRoads,
+        fallOf: () => snap(Math.min(1, Math.max(0, (band - 1) / Math.max(1, sk.bands - 1)))),
+        // Rows on arcs keep their fronts within half a metre of the pavement: shorter rows, each on its own chord.
+        bow: 0.4,
+        styles,
+      };
+      for (const i of cellBlocks[c]) {
+        if (drafts[i].use !== 'built') continue;
+        for (const l of lotBlock(lctx, drafts[i], i, lots.length)) {
+          lots.push(l);
+          lotBlocks.push(i);
+        }
       }
-      for (const l of row) {
-        lots.push(l);
-        lotBlocks.push(i);
-      }
+    }
+    return { lots, lotBlocks };
+  };
+  // How many lots the fronts would take at the planet's widths (about 0.68 of front length over mean width, measured on
+  // seeds 1 to 40), so the largest planets start wide enough and are seldom lotted twice.
+  let fronts = 0;
+  for (const b of drafts) {
+    if (b.use !== 'built') continue;
+    const st = PLANET_LOTS[b.kind];
+    const sc = results[b.cell].chart.scaleAt(b.poly[0][0], b.poly[0][1]);
+    for (let k = 0; k < b.poly.length; k++) {
+      if (b.roads[k] < 0 || b.pavements[k] <= 0) continue;
+      const p = b.poly[k];
+      const q = b.poly[(k + 1) % b.poly.length];
+      fronts += (Math.hypot(q[0] - p[0], q[1] - p[1]) * sc) / ((st.width[0] + st.width[1]) / 2);
+    }
+  }
+  const predicted = 0.68 * fronts;
+  let widen = predicted > 0.95 * MAX_LOTS ? snap(predicted / (0.95 * MAX_LOTS)) : 1;
+  let lotted = lotAll(widen);
+  for (let k = 0; k < 4 && lotted.lots.length > MAX_LOTS; k++) {
+    widen = snap(widen * ((lotted.lots.length + 12) / MAX_LOTS) * (1 + k * 0.05));
+    lotted = lotAll(widen);
+  }
+  const { lots, lotBlocks } = lotted;
+  // A block no row fits on (a thin wedge, a scrap) is a pocket plaza.
+  const hasLots = new Set(lotBlocks);
+  for (let i = 0; i < drafts.length; i++) {
+    if (drafts[i].use === 'built' && !hasLots.has(i)) {
+      drafts[i].use = 'plaza';
+      drafts[i].pocket = true;
     }
   }
   const t4 = clock();
 
   // The network: skeleton roads, then the grid streets; junctions by key.
-  const { roads, junctions } = network(ctx, sk, results, namer, level);
+  const { roads, junctions } = network(ctx, sk, results, namer, level, districtOf);
 
   // Gates: the main street's two radials' ends first, then every other primary radial whose way out is dry.
   const gates = pickGates(sk, pick, roads, junctions, level);
@@ -147,15 +190,21 @@ export function planCity(site: CitySite, seed: number, timing?: Partial<CityTimi
   const landmarks: number[] = [];
   if (plazaIndex >= 0) {
     const theta = sk.roads[sk.main[0]].theta;
-    const l = landmarkLot(middle.chart, level, seed, drafts[plazaIndex], squaredFacing(drafts[plazaIndex].poly, theta), lots.length, 0);
+    const l = landmarkLot(middle.chart, level, seed, drafts[plazaIndex], squaredFacing(drafts[plazaIndex].poly, theta), lots.length, districtOf[0]);
     landmarks.push(l.id);
     lots.push(l);
     lotBlocks.push(plazaIndex);
   }
+  // More landmarks, 6 to 9 storeys: one on the harbour's quay, the rest on squares of the outer bands, far apart.
+  for (const m of outerLandmarks(sk, results, drafts, cellBlocks, level, seed, lots.length, districtOf, lots[landmarks[0]]?.dir ?? frame.centre)) {
+    landmarks.push(m.lot.id);
+    lots.push(m.lot);
+    lotBlocks.push(m.block);
+  }
 
   const blocks: CityBlock[] = drafts.map((b, id) => ({
     id,
-    district: b.cell,
+    district: districtOf[b.cell],
     use: b.use,
     cell: b.cell,
     square: b.square,
@@ -170,8 +219,8 @@ export function planCity(site: CitySite, seed: number, timing?: Partial<CityTimi
   const cells: CityCell[] = sk.cells.map((c, i) => ({
     id: i,
     band: c.band,
-    district: i,
-    kind: i === 0 ? 'downtown' : kinds[i],
+    district: districtOf[i],
+    kind: kinds[i],
     chart: results[i].data,
     cap: capOf(results[i], sk, i, level),
     blocks: cellBlocks[i],
@@ -182,7 +231,7 @@ export function planCity(site: CitySite, seed: number, timing?: Partial<CityTimi
     outer: c.outer,
   }));
 
-  const stats = statsOf(pick, sk, results, drafts, cellBlocks, roads, lots, lotBlocks, level);
+  const stats = statsOf(pick, sk, results, drafts, cellBlocks, roads, lots, lotBlocks, level, reach);
   const t5 = clock();
   const plan: Omit<CityPlan, 'fingerprint'> = {
     seed,
@@ -201,6 +250,7 @@ export function planCity(site: CitySite, seed: number, timing?: Partial<CityTimi
     districts,
     gates,
     mainStreet,
+    mainLine: mainLineOf(sk, frame, level),
     stats,
   };
   const out = { ...plan, fingerprint: fingerprint(plan) };
@@ -261,12 +311,25 @@ function pickOpen(sk: Skeleton, neighbours: number[][], seed: number): number[] 
     const free = order(b).find((i) => !blocked.has(i));
     if (free !== undefined) take(free);
   }
-  // Then more, spread round the outer bands, while any are free.
-  for (let b = sk.bands; chosen.length < want && b >= 1; b--) {
-    const ids = order(b);
-    for (let s = 0; s < ids.length && chosen.length < want; s += 2) {
-      const i = ids[s];
-      if (!blocked.has(i)) take(i);
+  // Then more, a band at a time from the outside in, round and round while any are free.
+  for (let added = true; chosen.length < want && added; ) {
+    added = false;
+    for (let b = sk.bands; b >= 1 && chosen.length < want; b--) {
+      // In each band the free cell farthest round from those already open in it.
+      const ids = order(b).filter((i) => !blocked.has(i));
+      if (!ids.length) continue;
+      const mine = chosen.filter((i) => sk.cells[i].band === b).map((i) => sk.cells[i].theta0);
+      const apart = (i: number) => {
+        let d = Math.PI;
+        for (const t of mine) {
+          const x = Math.abs(sk.cells[i].theta0 - t) % TAU;
+          d = Math.min(d, x > Math.PI ? TAU - x : x);
+        }
+        return snap(d);
+      };
+      const best = ids.slice().sort((x, y) => apart(y) - apart(x) || ids.indexOf(x) - ids.indexOf(y))[0];
+      take(best);
+      added = true;
     }
   }
   return chosen;
@@ -276,33 +339,297 @@ function pickOpen(sk: Skeleton, neighbours: number[][], seed: number): number[] 
  * A square in every built cell: about a third of a block, on the cell's inner ring road in every other cell and on
  * its outer one in the rest; a block too small for that is the square whole.
  */
-function assignSquare(sk: Skeleton, r: CellResult, i: number, seed: number, frame: CityFrame, level: number): void {
+function assignSquare(sk: Skeleton, r: CellResult, i: number, seed: number): void {
   if (i === 0) return;
   const built = r.blocks.map((b, k) => ({ b, k })).filter((e) => e.b.use === 'built');
   if (!built.length) return;
   const c = sk.cells[i];
-  const inner = ((mixSeed(seed, 0x5a) + i) & 1) === 0;
-  const t1 = c.theta1 > c.theta0 ? c.theta1 : c.theta1 + TAU;
-  const tm = snapUnit(((c.theta0 + t1) / 2) % TAU);
-  const toward = at(r.chart, { rho: 0, theta: 0, dir: polarDir(frame, level, inner ? c.inner - 20 : c.outer + 20, tm) });
-  const ranked = built
-    .map((e) => {
-      const [cx, cz] = centroid(e.b.poly);
-      return { ...e, d: snap(Math.hypot(cx - toward[0], cz - toward[1])) };
-    })
-    .sort((x, y) => x.d - y.d || x.k - y.k);
-  const pick = ranked[0];
-  const share = Math.min(BLOCKS.squareShare, (pick.b.area - BLOCKS.restMin) / pick.b.area);
-  const parts = share * pick.b.area >= BLOCKS.squareMin ? squareOff(r.chart, pick.b, snap(share * 1000) / 1000, toward) : null;
-  if (parts) {
-    const [sq, rest] = parts;
-    sq.use = 'plaza';
-    sq.square = true;
-    r.blocks.splice(pick.k, 1, sq, rest);
-  } else {
-    pick.b.use = 'plaza';
-    pick.b.square = true;
+  const h = mixSeed(seed, 0x5a) + i;
+  // On the inner ring road in every other cell, on the outer one in the rest; at one end or the other of it.
+  const inner = (h & 1) === 0;
+  const atEnd = (h & 2) === 0;
+  const road = c.sides[inner ? 0 : 2].road;
+  let total = 0;
+  for (const e of built) total += e.b.area;
+  const target = SQUARE_SHARE * total;
+  // The block with the most front on that road (the next road round when it has none).
+  const frontOn = (b: BlockDraft, rd: number) => {
+    let l = 0;
+    for (let k = 0; k < b.poly.length; k++) {
+      if (b.roads[k] !== rd) continue;
+      const p = b.poly[k];
+      const q = b.poly[(k + 1) % b.poly.length];
+      l += Math.hypot(q[0] - p[0], q[1] - p[1]);
+    }
+    return snap(l);
+  };
+  for (const rd of [road, c.sides[inner ? 2 : 0].road]) {
+    const ranked = built.map((e) => ({ ...e, f: frontOn(e.b, rd) })).filter((e) => e.f > 0).sort((x, y) => y.f - x.f || x.k - y.k);
+    for (const pick of ranked) {
+      const parts = cornerSquare(r.chart, pick.b, rd, atEnd, Math.min(target, pick.b.area * 0.45));
+      if (!parts) continue;
+      const [sq, rest] = parts;
+      sq.use = 'plaza';
+      sq.square = true;
+      r.blocks.splice(pick.k, 1, sq, rest);
+      return;
+    }
   }
+  // No block takes a corner: the smallest built block is the square whole.
+  const small = built.slice().sort((x, y) => x.b.area - y.b.area || x.k - y.k)[0];
+  small.b.use = 'plaza';
+  small.b.square = true;
+}
+
+/**
+ * Districts: cells grown into groups of one kind, a few neighbours each, so a planet has 8 to 12 (the group size is
+ * picked for that). A cell left on its own joins a neighbouring group of its kind. Colours differ from neighbours'.
+ */
+function groupDistricts(kinds: DistrictKind[], neighbours: number[][], namer: Namer, seed: number): { districts: CityDistrict[]; districtOf: number[] } {
+  const n = kinds.length;
+  const group = (size: number): number[] => {
+    const of = new Array<number>(n).fill(-1);
+    const members: number[][] = [];
+    for (let i = 0; i < n; i++) {
+      if (of[i] >= 0) continue;
+      const g = members.length;
+      const mine = [i];
+      of[i] = g;
+      for (let q = 0; q < mine.length && mine.length < size; q++) {
+        for (const nb of neighbours[mine[q]]) {
+          if (mine.length >= size) break;
+          if (of[nb] < 0 && kinds[nb] === kinds[i]) {
+            of[nb] = g;
+            mine.push(nb);
+          }
+        }
+      }
+      members.push(mine);
+    }
+    // A lone cell joins the smallest neighbouring group of its kind.
+    for (let g = 0; g < members.length; g++) {
+      if (members[g].length !== 1) continue;
+      const i = members[g][0];
+      const into = neighbours[i]
+        .map((nb) => of[nb])
+        .filter((h) => h !== g && kinds[members[h][0]] === kinds[i])
+        .sort((a, b) => members[a].length - members[b].length || a - b)[0];
+      if (into === undefined) continue;
+      members[into].push(i);
+      members[g] = [];
+      of[i] = into;
+    }
+    // Renumber in order of first cell.
+    const ids = new Map<number, number>();
+    return of.map((g) => {
+      if (!ids.has(g)) ids.set(g, ids.size);
+      return ids.get(g)!;
+    });
+  };
+  let best: number[] = [];
+  let bestOff = Infinity;
+  for (let size = 2; size <= 8; size++) {
+    const of = group(size);
+    const count = Math.max(...of) + 1;
+    const off = count < 8 ? 8 - count : count > 12 ? count - 12 : 0;
+    if (off < bestOff || (off === bestOff && Math.abs(count - 10) < Math.abs(Math.max(...best) + 1 - 10))) {
+      best = of;
+      bestOff = off;
+    }
+  }
+  const count = Math.max(...best) + 1;
+  const districts: CityDistrict[] = [];
+  const used = new Set<string>();
+  let h = mixSeed(seed, 0xc0105);
+  for (let d = 0; d < count; d++) {
+    const cells = best.map((g, i) => (g === d ? i : -1)).filter((i) => i >= 0);
+    const kind = kinds[cells[0]];
+    const taken = new Set<number>();
+    for (const c of cells) for (const nb of neighbours[c]) if (best[nb] < d) taken.add(districts[best[nb]].colour);
+    h = mixSeed(h, d);
+    let colour = h % 6;
+    for (let k = 0; k < 6 && taken.has(colour); k++) colour = (colour + 1) % 6;
+    let name = namer.district(kind);
+    for (let k = 0; k < 8 && used.has(name); k++) name = namer.district(kind);
+    used.add(name);
+    districts.push({ id: d, name, kind, colour });
+  }
+  return { districts, districtOf: best };
+}
+
+/** The planet's lot styles with every width grown by a factor. */
+function widened(k: number): typeof PLANET_LOTS {
+  const out = { ...PLANET_LOTS };
+  for (const kind of Object.keys(out) as DistrictKind[]) {
+    const st = out[kind];
+    out[kind] = { ...st, width: [snap(st.width[0] * k), snap(st.width[1] * k)] };
+  }
+  return out;
+}
+
+/** How many landmarks the outer bands get at most, how far apart they stand (true metres), and their storeys. */
+const LANDMARKS = { most: 5, apart: 80, storeys: [6, 9] };
+
+/**
+ * Landmarks beyond the central one: first on the harbour's quay (its longest quay strip, a slim tower that fits the
+ * quay), then on squares of the outer bands, each the square farthest from those already standing, 80 m apart or
+ * more, up to five.
+ */
+function outerLandmarks(
+  sk: Skeleton,
+  results: CellResult[],
+  drafts: BlockDraft[],
+  cellBlocks: number[][],
+  level: number,
+  seed: number,
+  firstId: number,
+  districtOf: number[],
+  centre: Vec3,
+): { lot: Lot; block: number }[] {
+  const out: { lot: Lot; block: number }[] = [];
+  const stand: Vec3[] = [centre];
+  const far = (d: Vec3) => {
+    let m = Infinity;
+    for (const s of stand) m = Math.min(m, groundDist(s, d, level));
+    return m;
+  };
+  const rng = mixSeed(seed, 0x1a4e);
+  const storeys = (k: number) => LANDMARKS.storeys[0] + (mixSeed(rng, k) % (LANDMARKS.storeys[1] - LANDMARKS.storeys[0] + 1));
+  const place = (block: number, poly: P[], side: number | null) => {
+    const b = drafts[block];
+    const chart = results[b.cell].chart;
+    const [cx, cz] = centroid(poly);
+    // Facing the street: toward the nearest edge of the block that has a road.
+    let best = Infinity;
+    let toward = 0;
+    for (let i = 0; i < b.poly.length; i++) {
+      if (b.roads[i] < 0) continue;
+      const p = b.poly[i];
+      const q = b.poly[(i + 1) % b.poly.length];
+      const mx = (p[0] + q[0]) / 2;
+      const mz = (p[1] + q[1]) / 2;
+      const d = Math.hypot(mx - cx, mz - cz);
+      if (d < best - 1e-9) {
+        best = d;
+        toward = Math.atan2(mz - cz, mx - cx);
+        if (toward < 0) toward += TAU;
+      }
+    }
+    const id = firstId + out.length;
+    const lot = landmarkLot(chart, level, seed, { ...b, poly }, squaredFacing(poly, snapUnit(toward)), id, districtOf[b.cell]);
+    lot.storeys = storeys(out.length);
+    lot.seed = mixSeed(seed, 0x1a4d + id);
+    if (side !== null) {
+      lot.width = side;
+      lot.depth = side;
+    }
+    out.push({ lot, block });
+    stand.push(lot.dir);
+  };
+  // The quay: its longest strip, at the middle of its length.
+  const quays = drafts.map((b, i) => ({ b, i })).filter((e) => e.b.use === 'quay').sort((x, y) => y.b.area - x.b.area || x.i - y.i);
+  if (quays.length) {
+    const { b, i } = quays[0];
+    const n = b.poly.length;
+    // A strip runs out along its inner edge and back along its outer one: a quad across its middle.
+    const k = Math.max(0, Math.floor(n / 4) - 1);
+    const quad: P[] = [b.poly[k], b.poly[k + 1], b.poly[n - 2 - k], b.poly[n - 1 - k]];
+    const across = Math.hypot(b.poly[k][0] - b.poly[n - 1 - k][0], b.poly[k][1] - b.poly[n - 1 - k][1]);
+    const sc = results[b.cell].chart.scaleAt(b.poly[k][0], b.poly[k][1]);
+    if (area(quad) > 0 && across * sc > 5) place(i, quad, snap(Math.min(9, across * sc - 1.5)));
+  }
+  // Squares of the outer bands (band 2 and out), the farthest first.
+  const squares: { i: number; dir: Vec3 }[] = [];
+  for (let c = 1; c < results.length; c++) {
+    if (sk.cells[c].band < 2) continue;
+    for (const i of cellBlocks[c]) {
+      const b = drafts[i];
+      if (!b.square || b.use !== 'plaza' || b.area < 120) continue;
+      const [cx, cz] = centroid(b.poly);
+      const d = results[c].chart.toDir(cx, cz);
+      squares.push({ i, dir: [d[0], d[1], d[2]] });
+    }
+  }
+  while (out.length < LANDMARKS.most + 1) {
+    let pick = -1;
+    let pickD = LANDMARKS.apart;
+    for (let s = 0; s < squares.length; s++) {
+      const d = snap(far(squares[s].dir));
+      if (d > pickD) {
+        pickD = d;
+        pick = s;
+      }
+    }
+    if (pick < 0) break;
+    const sq = squares.splice(pick, 1)[0];
+    place(sq.i, drafts[sq.i].poly, null);
+  }
+  return out;
+}
+
+/**
+ * The Loop's way through town (see CityPlan.mainLine): in along the first main radial, round the Ring the shorter way,
+ * out along the second, down the middle of the right-hand carriageway.
+ */
+function mainLineOf(sk: Skeleton, frame: CityFrame, level: number): number[] {
+  const [ra, rb] = sk.main;
+  if (ra < 0 || rb < 0) return [];
+  const bv = ROAD_CLASSES.boulevard;
+  // The middle of one carriageway: halfway between the median's edge and the kerb.
+  const off = (bv.median / 2 + bv.carriageway / 2) / 2;
+  const ta = sk.roads[ra].theta;
+  const tb = sk.roads[rb].theta;
+  const ring = SKELETON.ring;
+  // Round the Ring the shorter way: +1 is toward increasing bearing.
+  const fwd = (((tb - ta) % TAU) + TAU) % TAU;
+  const way = fwd <= Math.PI ? 1 : -1;
+  const span = way > 0 ? fwd : TAU - fwd;
+  const unitDiff = (a: Vec3, b: Vec3): Vec3 => {
+    const v: Vec3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const l = Math.hypot(v[0], v[1], v[2]) || 1;
+    return [v[0] / l, v[1] / l, v[2] / l];
+  };
+  // Which way is right of the travel, from a cross product (travel × up) against the bearing or distance axis.
+  const rightSign = (rho: number, theta: number, travel: Vec3, along: 'theta' | 'rho'): number => {
+    const d = polarDir(frame, level, rho, theta);
+    const right: Vec3 = [travel[1] * d[2] - travel[2] * d[1], travel[2] * d[0] - travel[0] * d[2], travel[0] * d[1] - travel[1] * d[0]];
+    const axis = along === 'theta' ? unitDiff(d, polarDir(frame, level, rho, theta + 1e-4)) : unitDiff(d, polarDir(frame, level, rho + 0.01, theta));
+    return right[0] * axis[0] + right[1] * axis[1] + right[2] * axis[2] > 0 ? 1 : -1;
+  };
+  const toward = (theta: number, rho: number, d: number): Vec3 => unitDiff(polarDir(frame, level, rho, theta), polarDir(frame, level, rho + d, theta));
+  const roundWay = (theta: number): Vec3 => unitDiff(polarDir(frame, level, ring, theta), polarDir(frame, level, ring, theta + way * 1e-4));
+  const sa = rightSign(ring + 20, ta, toward(ta, ring + 20, -0.01), 'theta');
+  const sb = rightSign(ring + 20, tb, toward(tb, ring + 20, 0.01), 'theta');
+  const sr = rightSign(ring, ta, roundWay(ta), 'rho');
+  const rr = ring + sr * off;
+  const dTheta = (rho: number) => off / (level * Math.sin(rho / level));
+  const pts: Vec3[] = [];
+  const push = (rho: number, theta: number) => {
+    const d = polarDir(frame, level, snap(rho), snapUnit(((theta % TAU) + TAU) % TAU));
+    const last = pts[pts.length - 1];
+    if (!last || last[0] !== d[0] || last[1] !== d[1] || last[2] !== d[2]) pts.push(d);
+  };
+  const step = 1.9;
+  // In along the first radial, from its gate to the Ring's carriageway.
+  const r0 = sk.edgeRho(ta);
+  const m0 = Math.max(1, Math.ceil((r0 - rr) / step));
+  for (let i = 0; i <= m0; i++) {
+    const rho = r0 + ((rr - r0) * i) / m0;
+    push(rho, ta + sa * dTheta(rho));
+  }
+  // Round the Ring.
+  const t0 = ta + sa * dTheta(rr);
+  const t1 = ta + way * span + sb * dTheta(rr);
+  const m1 = Math.max(1, Math.ceil((Math.abs(t1 - t0) * level * Math.sin(rr / level)) / step));
+  for (let i = 0; i <= m1; i++) push(rr, t0 + ((t1 - t0) * i) / m1);
+  // Out along the second radial to its gate.
+  const r1 = sk.edgeRho(tb);
+  const m2 = Math.max(1, Math.ceil((r1 - rr) / step));
+  for (let i = 0; i <= m2; i++) {
+    const rho = rr + ((r1 - rr) * i) / m2;
+    push(rho, tb + sb * dTheta(rho));
+  }
+  return pts.flatMap((p) => [p[0], p[1], p[2]]);
 }
 
 /** A cap round a cell: its chart's centre, out to its farthest block corner and road point (and 2 m more). */
@@ -329,6 +656,7 @@ function network(
   results: CellResult[],
   namer: Namer,
   level: number,
+  districtOf: number[],
 ): { roads: CityRoad[]; junctions: CityJunction[]; junctionOf: Map<string, number> } {
   const junctionOf = new Map<string, number>();
   const junctions: CityJunction[] = [];
@@ -405,7 +733,7 @@ function network(
       role: 'grid',
       cls: s.cls,
       cell: s.cell,
-      district: s.cell,
+      district: districtOf[s.cell],
     });
   }
   for (const j of junctions) {
@@ -493,6 +821,7 @@ function statsOf(
   lots: Lot[],
   lotBlocks: number[],
   level: number,
+  reach: number,
 ): CityStats {
   const roadMetres: Record<RoadClass, number> = { boulevard: 0, avenue: 0, street: 0, lane: 0 };
   for (const r of roads) roadMetres[r.cls] += r.length;
@@ -535,7 +864,10 @@ function statsOf(
     total += fc.total;
     covered += fc.covered;
   }
-  void level;
+  // Roads are what the blocks leave of the city (medians count as road).
+  let blockArea = 0;
+  for (const b of blocks) if (b.use !== 'median') blockArea += b.area;
+  const cityArea = TAU * level * level * (1 - Math.cos(reach / level));
   return {
     bands: sk.bands,
     cells: sk.cells.length,
@@ -547,6 +879,7 @@ function statsOf(
     cut: pick.cut,
     fill: pick.fill,
     chartError: Math.round(chartError * 1e4) / 1e4,
+    roadShare: Math.round((1 - blockArea / cityArea) * 1e4) / 1e4,
   };
 }
 
@@ -648,5 +981,6 @@ export function fingerprint(plan: Omit<CityPlan, 'fingerprint'>): string {
     int(g.causeway ? 1 : 0);
   }
   plan.mainStreet.forEach(int);
+  unit(plan.mainLine);
   return (h >>> 0).toString(16).padStart(8, '0');
 }

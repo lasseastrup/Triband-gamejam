@@ -3,6 +3,8 @@
  * skater, a house and a street are the same size on every planet, and only how many bands and cells there are grows
  * with the planet.
  */
+import { LOT_STYLE, type LotStyle } from '../params';
+import type { DistrictKind } from '../types';
 
 export const PLANET_CITY = {
   /** The share of the planet's surface inside the outline: everything within acos(1 − 2·share) radians of the centre. */
@@ -50,7 +52,22 @@ export const SKELETON = {
   quay: 9,
   /** The shore eases from verge to quay over this many bearings (deviation, of SITE.bearings). */
   ease: 2,
+  /** Lanes cut a cell this far apart (true metres): a cell under about 1.45 of it across is one block. */
+  laneSpacing: 46,
 };
 
 /** Cells: about one in this many is open as a whole (the park among them). */
 export const OPEN_CELLS = 6;
+
+/**
+ * Lots on the planet: round one's styles, the downtown and midtown ones narrower and shallower, because a
+ * neighbourhood here is a block or two between ring roads 40 to 55 m apart and a row goes round every front of it.
+ */
+export const PLANET_LOTS: Record<DistrictKind, LotStyle> = {
+  ...LOT_STYLE,
+  downtown: { ...LOT_STYLE.downtown, width: [7.5, 9.5], depth: [8, 10] },
+  midtown: { ...LOT_STYLE.midtown, width: [6.5, 8.5], depth: [7.5, 9] },
+};
+
+/** No planet has more lots than this (the brief: up to 450 on the largest); widths grow to keep under it. */
+export const MAX_LOTS = 450;

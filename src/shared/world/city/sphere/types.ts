@@ -141,6 +141,8 @@ export interface CityStats {
   fill: number;
   /** The worst departure of any cell chart's scale from true, over its blocks (0.04: 4 %). */
   chartError: number;
+  /** The share of the city's area (inside the outline) that is roads with their pavements and medians. */
+  roadShare: number;
 }
 
 export interface CityPlan {
@@ -166,6 +168,13 @@ export interface CityPlan {
   gates: CityGate[];
   /** The main street's roads, gate to Ring to gate (the two primary radials that end in the first two gates). */
   mainStreet: number[];
+  /**
+   * The Loop's way through town, first gate to second: unit directions [x0, y0, z0, x1, ...] 2 m apart or less, in
+   * along the first main-street boulevard, round the Ring the shorter way, out along the second. It runs down the
+   * middle of the right-hand carriageway in the direction of travel (a boulevard's centre line is its median) and
+   * straight across junctions; so it also says which way round the Loop goes.
+   */
+  mainLine: number[];
   stats: CityStats;
   /** A hash of all of the above (centimetres, and 1e-6 of unit vectors). */
   fingerprint: string;
