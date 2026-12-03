@@ -38,6 +38,13 @@ import { RateGate, VoiceSlots, audibility, bankSize, crossedSecond, panOf, strea
 
 const MUTE_KEY = 'shredplanet.muted';
 
+/**
+ * The mute (and the volume) moves the master gain in a straight line over this many seconds and lands on the value
+ * exactly: a tap on mute is silence 10 ms later, short enough to be at once to the ear and long enough not to click.
+ * (An eased `setTargetAtTime` never lands: a loud sound ringing at the mute was still heard a tenth of a second on.)
+ */
+const GAIN_RAMP = 0.01;
+
 function storageGet(key: string): string | null {
   try {
     return localStorage.getItem(key);
@@ -100,6 +107,10 @@ export interface SfxStats {
   dropped: number;
   /** Whether the context exists and runs (it waits for the first touch or key). */
   running: boolean;
+  /** Muted: the audio time (`currentTime`) from which the bus is silent (the mute's ramp is over); null when not muted. */
+  quietFrom: number | null;
+  /** How much audio the meter holds, in seconds (its window): a read just after `quietFrom` still sees what came before. */
+  meterWindow: number;
 }
 
 const _at = new THREE.Vector3();
@@ -139,6 +150,7 @@ export class Sfx {
   private endsAt: number | null = null;
   private leftBefore = Infinity;
   private me: { level: number; shield: number } | null = null;
+  private quietFrom: number | null = null;
 
   constructor(options: SfxOptions = {}) {
     this.muted = storageGet(MUTE_KEY) === '1';
@@ -204,8 +216,7 @@ export class Sfx {
   attach(source: SfxSource): () => void {
     this.detach();
     this.source = source;
-    this.phase = source.round?.phase ?? null;
-    this.endsAt = source.round?.endsAt ?? null;
+    this.setRound(source.round);
     this.unsubscribe = [
       source.on('wave', (m) => this.onWave(m)),
       source.on('hits', (m) => this.onHits(m)),
@@ -218,18 +229,28 @@ export class Sfx {
       source.on('picked', (m) => this.onPicked(m)),
       source.on('banked', (m) => this.onBanked(m)),
       source.on('me', (m) => this.onMe(m)),
-      source.on('welcome', () => {
+      source.on('welcome', (w) => {
         this.me = null;
         this.orbStreak = 0;
+        // A late joiner (or a reconnect) gets no phase message for the round it lands in: the welcome carries it.
+        this.setRound(w.round);
       }),
     ];
     return () => this.detach();
   }
 
+  /** Stops listening to the round: its messages, its ticks and the blobs the layer sees (`setPlaces` stays). */
   detach(): void {
     for (const off of this.unsubscribe) off();
     this.unsubscribe = [];
     this.source = null;
+    this.setRound(null);
+  }
+
+  private setRound(round: RoundInfo | null): void {
+    this.phase = round?.phase ?? null;
+    this.endsAt = round?.endsAt ?? null;
+    this.leftBefore = Infinity;
   }
 
   /**
@@ -256,13 +277,28 @@ export class Sfx {
     this.muted = muted;
     storageSet(MUTE_KEY, muted ? '1' : '0');
     for (const a of this.alsoMuted) a.muted = muted;
-    if (this.ctx && this.master) this.master.gain.setTargetAtTime(muted ? 0 : this.volume, this.ctx.currentTime, 0.03);
+    this.quietFrom = null;
+    if (this.ctx && this.master) {
+      const end = this.rampMaster(muted ? 0 : this.volume);
+      if (muted) this.quietFrom = end;
+    }
+  }
+
+  /** The master gain to `value` in a straight line over `GAIN_RAMP`, from where it is now; returns when it lands. */
+  private rampMaster(value: number): number {
+    const ctx = this.ctx!;
+    const g = this.master!.gain;
+    const now = ctx.currentTime;
+    g.cancelScheduledValues(now);
+    g.setValueAtTime(g.value, now);
+    g.linearRampToValueAtTime(value, now + GAIN_RAMP);
+    return now + GAIN_RAMP;
   }
 
   /** Master volume 0..1. */
   setVolume(volume: number): void {
     this.volume = Math.max(0, Math.min(1, volume));
-    if (this.ctx && this.master && !this.muted) this.master.gain.setTargetAtTime(this.volume, this.ctx.currentTime, 0.03);
+    if (this.ctx && this.master && !this.muted) this.rampMaster(this.volume);
   }
 
   /**
@@ -284,6 +320,8 @@ export class Sfx {
       played: this.voices.played,
       dropped: this.voices.dropped,
       running: !!ctx && ctx.state === 'running',
+      quietFrom: this.muted ? (this.quietFrom ?? 0) : null,
+      meterWindow: ctx && this.analyserNode ? this.analyserNode.fftSize / ctx.sampleRate : 0,
     };
   }
 
@@ -686,7 +724,9 @@ export class Sfx {
   }
 
   private readonly blobSeen = (from: THREE.Vector3, target: THREE.Vector3, flight: number): void => {
-    if (!this.hasEars) return;
+    // A blob is the round's news: not heard when the sounds are not listening to a round in play (detached, or the
+    // round over while the layer still shows a late snapshot's blob).
+    if (!this.hasEars || !this.source || this.phase !== 'playing') return;
     // Only blobs landing near you are heard (a blob anywhere else is not news).
     _to.copy(target).multiplyScalar(this.R);
     if (_to.distanceTo(this.ears) > SFX_LOOK.blobNear) return;

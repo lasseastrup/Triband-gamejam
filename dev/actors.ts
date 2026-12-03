@@ -22,7 +22,7 @@ import { spawnFrame } from '../src/shared/frame';
 import { add, moveAlong, normalize, scale, tangentToward, turnTangent, type Vec3 } from '../src/shared/math';
 import { PLAYER_STATUS, REPORT_FLAGS, statusCards, statusOrbitBoards, statusSparkler, type OrbRow, type Report, type WireTrick } from '../src/shared/protocol';
 import { ENEMY_STATUS } from '../src/shared/protocol';
-import { ENEMY_KINDS, ORBS, SPITTER, trickDef } from '../src/shared/rules';
+import { ENEMY_KINDS, ORBS, SPITTER, UP, trickDef } from '../src/shared/rules';
 import { buildGameWorld, type GameWorld } from '../src/shared/world';
 import { GameplayLayer, SOUND_NAMES, Sfx, type SkateFx, type SoundName } from '../src/gameplay';
 import { PLAYER_LOOK } from '../src/gameplay/looks';
@@ -392,7 +392,14 @@ async function main(): Promise<void> {
   const actions: Record<string, () => void> = {
     'wave': () => layer?.wave(myDir(), 7, 30, false, 'plain'),
     'wave big': () => layer?.wave(myDir(), 16, 220, false, 'plain'),
-    'wave fire': () => layer?.wave(myDir(), 10, 60, false, 'fire'),
+    // A fire wave leaves its burning ground at once, as the room does (its 'fire' goes out with the wave): the panel's
+    // wave is drawn straight on the layer, so it lays its patch itself rather than borrow one a rider happens to have.
+    'wave fire': () => {
+      const d = myDir();
+      layer?.wave(d, 10, 60, false, 'fire');
+      const id = fakeId--;
+      session.fires.set(id, [id, d.x, d.y, d.z, 10 * UP.fireRadius, session.roomTime() + UP.fireSeconds[0], session.you ?? '']);
+    },
     'wave ice': () => layer?.wave(myDir(), 10, 60, false, 'ice'),
     'aftershock': () => {
       layer?.wave(myDir(), 10, 60, false, 'plain');

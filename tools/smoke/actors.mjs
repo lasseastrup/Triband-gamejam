@@ -209,7 +209,16 @@ async function run({ browser, base }) {
       await pause(page, 1500);
       const atMute = since(await g(page, () => window.__actors.soundState()));
       log(`  at the mute: ${atMute}`);
+      // The mute through a sound still ringing (as a player taps it mid-sound): silent from the end of its 10 ms ramp
+      // (`quietFrom`, on the audio clock). The meter holds its last window of audio (`meterWindow`), so the listening
+      // starts once that window lies wholly after the ramp, else it would read the sound from before the mute.
+      await g(page, () => window.__actors.sound('blob incoming'));
       await trigger(page, 'mute');
+      const fell = await waitFor(page, () => {
+        const s = window.__actors.soundState();
+        return s.quietFrom !== null && s.time >= s.quietFrom + s.meterWindow;
+      }, null, 3000);
+      if (!fell) c.fail(`the mute never fell quiet on the audio clock (${JSON.stringify(await g(page, () => window.__actors.soundState()))})`);
       await g(page, () => window.__actors.sound('wave big'));
       const muted = await g(page, () => window.__actors.listen(500));
       if (muted.peak < 0.002) c.pass('muted: silent');
