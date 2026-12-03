@@ -629,6 +629,60 @@ async function terraformed({ browser, base }) {
         }
         await g(page, () => window.__game.orbit(null));
       }
+      // What a fresh board costs (SkaterRig.fresh: a new board and animator): the place itself and the tick and draw after
+      // it (the animator's actions are made on its first draw), the longest of ten, and the JS heap before and after.
+      if (want('fresh')) {
+        const cost = await g(page, () => {
+          const G = window.__game;
+          const w = G.debug.gameWorld;
+          const heap = () => performance.memory?.usedJSHeapSize ?? 0;
+          const h0 = heap();
+          const place = [];
+          const after = [];
+          for (let k = 0; k < 10; k++) {
+            let t = performance.now();
+            G.place(w.spawnPoints[k % w.spawnPoints.length], w.spawnHeadings[k % w.spawnPoints.length] ?? null, 0);
+            place.push(performance.now() - t);
+            t = performance.now();
+            G.advance(0.02);
+            after.push(performance.now() - t);
+          }
+          const h1 = heap();
+          const plain = [];
+          for (let k = 0; k < 10; k++) {
+            const t = performance.now();
+            G.advance(0.02);
+            plain.push(performance.now() - t);
+          }
+          return { place, after, plain, heap: (h1 - h0) / 1e6 };
+        });
+        n.fresh = cost;
+        const r = (v) => round(v, 2);
+        c.pass(`seed ${seed}: ten fresh places: the place ${r(Math.max(...cost.place))} ms at most (${cost.place.map(r).join(', ')}), the tick and draw after it ${r(Math.max(...cost.after))} ms at most (${cost.after.map(r).join(', ')}; a plain tick and draw ${r(Math.max(...cost.plain))} ms at most); JS heap ${round(cost.heap, 2)} MB more after`);
+      }
+      // The title's planet: the draw-only ground (no colliders, one go), timed alone (least of three) and seen from orbit.
+      if (hasCity && want('title')) {
+        const runs = [];
+        for (let k = 0; k < 3; k++) runs.push(await g(page, () => window.__game.titleGround(true)));
+        const least = runs.reduce((a, b) => (b.ms < a.ms ? b : a));
+        n.title = least;
+        c.pass(`seed ${seed}: the title's ground built draw-only in ${least.ms} ms, the least of ${runs.map((r) => r.ms).join(', ')} (city ${least.parts.city}, other landforms ${least.parts.landforms}, paint ${least.parts.paint}); ${least.triangles} triangles`);
+        for (const view of ['day', 'terminator']) {
+          await g(page, (v) => window.__game.orbit(v, 2.2), view);
+          await page.waitForTimeout(500);
+          await shot(`title-${view}`);
+        }
+        const centre = await g(page, () => window.__game.debug.gameWorld.city?.centre ?? null);
+        if (centre) {
+          await g(page, () => window.__game.orbit(null));
+          await g(page, (d) => window.__game.overhead(d, 70, 25), centre);
+          await page.waitForTimeout(500);
+          await shot('title-centre');
+          await g(page, () => window.__game.overhead(null));
+        }
+        await g(page, () => window.__game.orbit(null));
+        await g(page, () => window.__game.titleGround(false));
+      }
       // The Loop, all the way round on the autopilot.
       if (want('lap')) {
         n.lap = await loopLap(page, loop, shot);

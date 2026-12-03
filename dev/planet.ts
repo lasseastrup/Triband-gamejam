@@ -17,6 +17,7 @@ import { buildGameWorld, spotAxes, SPOT_SHAPES, SPOT_SKIRT, type GameWorld } fro
 import { KERB } from '../src/shared/world/landforms';
 import { LocalSkater, type BailEvent } from '../src/world/LocalSkater';
 import { PlanetWorld, PHYSICS_DT } from '../src/world/PlanetWorld';
+import { buildTitleGround, type TitleGround } from '../src/world/landformMeshes';
 import { makePieceTemplates } from '../src/world/spotPieces';
 import { Buildings } from '../src/buildings/Buildings';
 
@@ -232,6 +233,7 @@ async function main(): Promise<void> {
    * planet's north so it reads as a view, not a map), or null: screenshots of a square, the park, a junction.
    */
   let overheadView: { dir: Vec3; metres: number; tilt: number } | null = null;
+  let titleGround: TitleGround | null = null;
   function overheadCamera(dir: Vec3, metres: number, tilt: number): void {
     const centre = app.planet.uniforms.uPlanetCenter.value;
     const toScene = app.planet.spin.matrixWorld;
@@ -1234,6 +1236,21 @@ async function main(): Promise<void> {
      * The camera out in orbit, `distance` planet radii from the centre: on the sun's side ('day') or looking at the
      * terminator ('terminator'); null: back to the skate camera.
      */
+    /**
+     * The title's draw-only ground (buildTitleGround) in place of the round's landforms (true), or back (false).
+     * Built afresh each call; returns its milliseconds and triangles.
+     */
+    titleGround: (on: boolean) => {
+      titleGround?.dispose();
+      titleGround = null;
+      pw.landforms.group.visible = !on;
+      if (!on) return null;
+      const t0 = performance.now();
+      titleGround = buildTitleGround(world);
+      const ms = performance.now() - t0;
+      pw.visuals.add(titleGround.group);
+      return { ms: round(ms), parts: { city: round(titleGround.ms.city), landforms: round(titleGround.ms.landforms), paint: round(titleGround.ms.paint) }, triangles: titleGround.triangles };
+    },
     orbit: (view: 'day' | 'terminator' | null, distance = 3) => {
       orbitView = view ? { view, distance } : null;
     },

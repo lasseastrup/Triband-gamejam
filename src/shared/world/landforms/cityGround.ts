@@ -684,6 +684,122 @@ export class CityGround implements Landform {
     }
   }
 
+  /**
+   * The city's ground for a planet seen from orbit (the title), drawn only: the mesh cells (`CITY_GROUND.meshCell`
+   * across, `cells` of them per triangle pair) cut once along the kerb line and the outline, with no finer cells.
+   * Pavements, squares, quays and medians lie at their level in their district's colour, carriageways a kerb lower;
+   * the kerb's face and the sea wall stand as plain walls between them. No pieces' feather, no rails. One pass over
+   * every tile, about 3 field queries per grid point: a tenth of the full tiles' cost. Normals are the direction out.
+   */
+  coarseMesh(cells = 1): { positions: Float32Array; paint: Uint8Array; district: Int8Array; indices: Uint32Array } {
+    const T = CITY_GROUND.tile;
+    const N = Math.max(1, Math.round(T / cells));
+    const step = T / N;
+    const pos: number[] = [];
+    const paint: number[] = [];
+    const district: number[] = [];
+    const idx: number[] = [];
+    const foot = this.seaRadius - CITY_GROUND.wallFoot;
+    const d: Vec3 = [0, 0, 0];
+    /**
+     * A point: its kerb field `s`, `q` (at most 0 on the poured ground: the outline at the shore, the feather's end
+     * inland), its radius on the pavement and on the carriageway, its colour slot, and its vertices once made
+     * (pavement side, carriageway side, the sea wall's foot).
+     */
+    type P = { d: Vec3; s: number; q: number; shore: boolean; bd: number; pave: number; road: number; colour: number; v: [number, number, number] };
+    const sample = (dir: Vec3): P => {
+      const b = this.map.boundary(dir, this.bd);
+      const shore = b.side > SLACK;
+      const s = this.streetS(dir, b.d);
+      const pave = b.d > SLACK && !shore ? this.level - EDGE.featherDrop * Math.min(1, b.d / EDGE.featherWidth) : this.zone(Math.min(s, 0)) + (this.blk >= 0 ? this.lift(dir) : 0);
+      const road = b.d > SLACK && !shore ? pave : this.zone(Math.max(s, KERB.face));
+      return { d: [dir[0], dir[1], dir[2]], s, q: shore ? b.d : b.d - EDGE.featherWidth, shore, bd: b.d, pave, road, colour: this.nearColour(), v: [-1, -1, -1] };
+    };
+    /** `p`'s vertex on the pavement side (0), the carriageway side (1) or at the sea wall's foot (2), made once. */
+    const vertex = (p: P, k: 0 | 1 | 2): number => {
+      if (p.v[k] >= 0) return p.v[k];
+      const r = k === 0 ? p.pave : k === 1 ? p.road : foot;
+      pos.push(p.d[0] * r, p.d[1] * r, p.d[2] * r);
+      paint.push(k === 2 || p.bd > 1e-3 ? PAINT.rim : k === 0 ? PAINT.concrete : PAINT.gap);
+      district.push(p.colour);
+      return (p.v[k] = pos.length / 3 - 1);
+    };
+    /** Where the linear `f` crosses 0 between a and b, sampled afresh (and the field left set there). */
+    const cross = (a: P, b: P, fa: number, fb: number): P => {
+      const t = fa / (fa - fb);
+      const x = a.d[0] + (b.d[0] - a.d[0]) * t;
+      const y = a.d[1] + (b.d[1] - a.d[1]) * t;
+      const z = a.d[2] + (b.d[2] - a.d[2]) * t;
+      const l = Math.sqrt(x * x + y * y + z * z);
+      d[0] = x / l;
+      d[1] = y / l;
+      d[2] = z / l;
+      return sample(d);
+    };
+    /** The part of a polygon where `f` is at most 0, and the crossings made (in order round it). */
+    const clip = (poly: P[], f: (p: P) => number): { poly: P[]; cuts: P[] } => {
+      const out: P[] = [];
+      const cuts: P[] = [];
+      for (let k = 0; k < poly.length; k++) {
+        const a = poly[k];
+        const b = poly[(k + 1) % poly.length];
+        const fa = f(a);
+        const fb = f(b);
+        if (fa <= 0) out.push(a);
+        if ((fa <= 0) !== (fb <= 0)) {
+          const c = cross(a, b, fa, fb);
+          out.push(c);
+          cuts.push(c);
+        }
+      }
+      return { poly: out, cuts };
+    };
+    const fan = (ids: number[]) => {
+      for (let k = 1; k + 1 < ids.length; k++) idx.push(ids[0], ids[k], ids[k + 1]);
+    };
+    /** A wall between two edges (top a-b, bottom c-d). */
+    const wall = (a: number, b: number, c: number, e: number) => idx.push(a, b, e, a, e, c);
+    const tri = (poly: P[]) => {
+      // Off the poured ground (past the sea wall, or the feather's end): nothing.
+      const inside = clip(poly, (p) => p.q);
+      if (inside.poly.length < 3) return;
+      // The sea wall: down from the quay's edge to its foot.
+      if (inside.cuts.length === 2 && inside.cuts[0].shore && inside.cuts[1].shore) {
+        const [a, b] = inside.cuts;
+        wall(vertex(a, 0), vertex(b, 0), vertex(a, 2), vertex(b, 2));
+      }
+      // Pavement (s at most 0) and carriageway (the rest), with the kerb's face between.
+      const walk = clip(inside.poly, (p) => p.s);
+      const road = clip(inside.poly, (p) => -p.s);
+      if (walk.poly.length >= 3) fan(walk.poly.map((p) => vertex(p, 0)));
+      if (road.poly.length >= 3) fan(road.poly.map((p) => vertex(p, 1)));
+      if (walk.cuts.length === 2) {
+        const [a, b] = walk.cuts;
+        wall(vertex(a, 0), vertex(b, 0), vertex(a, 1), vertex(b, 1));
+      }
+    };
+    const grid: P[] = new Array((N + 1) * (N + 1));
+    for (const pc of this.pieces) {
+      const f = Math.floor(pc.key / (this.NT * this.NT));
+      const i0 = (Math.floor(pc.key / this.NT) % this.NT) * T;
+      const j0 = (pc.key % this.NT) * T;
+      for (let i = 0; i <= N; i++) for (let j = 0; j <= N; j++) grid[i * (N + 1) + j] = sample(gridDir(f, i0 + i * step, j0 + j * step, this.NF, d));
+      for (let i = 0; i < N; i++) {
+        for (let j = 0; j < N; j++) {
+          const a = grid[i * (N + 1) + j];
+          const b = grid[(i + 1) * (N + 1) + j];
+          const c = grid[(i + 1) * (N + 1) + j + 1];
+          const e = grid[i * (N + 1) + j + 1];
+          // Skip a cell wholly off the poured ground.
+          if (a.q > 0 && b.q > 0 && c.q > 0 && e.q > 0) continue;
+          tri([a, b, c]);
+          tri([a, c, e]);
+        }
+      }
+    }
+    return { positions: Float32Array.from(pos), paint: Uint8Array.from(paint), district: Int8Array.from(district), indices: Uint32Array.from(idx) };
+  }
+
   signature(): number[] {
     const out = [this.level, this.map.blocks.length, ...this.centre.map((v) => v * this.R)];
     for (const b of this.map.blocks) {

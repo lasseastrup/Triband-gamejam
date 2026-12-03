@@ -456,3 +456,138 @@ function tubeMesh(spec: RailSpec): { positions: Float32Array; indices: Uint32Arr
   }
   return { positions, indices };
 }
+
+/** What `buildTitleGround` makes: one group to draw, nothing collided. */
+export interface TitleGround {
+  /** In planet metres (scale it by 1 / R under the planet's spin). */
+  readonly group: THREE.Group;
+  readonly triangles: number;
+  /** Milliseconds: the city's coarse ground, the other landforms, the paint. */
+  readonly ms: { city: number; landforms: number; paint: number };
+  dispose(): void;
+}
+
+/**
+ * The poured ground of a planet seen from orbit (the title screen), drawn only and built in one go, without Rapier:
+ * the city as `CityGround.coarseMesh` (each block flat at its level in its district's colour, carriageways a kerb
+ * lower, no kerb rails), every other landform's mesh and rails as the round draws them, and the street paint. What
+ * the round builds as tiles and colliders (`buildLandforms`) is for riding; this is for looking at.
+ */
+export function buildTitleGround(world: GameWorld): TitleGround {
+  /** Mesh cells (2.4 m) per coarse cell: 4.8 m squares cut once along the kerb, a third of the cost of 2.4 m ones. */
+  const TITLE_CELLS = 2;
+  const group = new THREE.Group();
+  group.name = 'TitleGround';
+  const disposables: { dispose(): void }[] = [];
+  LIVE.add(disposables);
+  // Both faces: the coarse city's kerb faces and sea wall stand upright, and nobody looks at them from below.
+  const material = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient(), side: THREE.DoubleSide });
+  disposables.push(material);
+  const colour = new THREE.Color();
+  let triangles = 0;
+  const mesh = (positions: Float32Array, colours: Float32Array, indices: Uint32Array, name: string, normals: Float32Array | null, mat: THREE.Material = material) => {
+    if (!indices.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(colours, 3));
+    g.setIndex(new THREE.BufferAttribute(indices, 1));
+    if (normals) g.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    else g.computeVertexNormals();
+    g.computeBoundingSphere();
+    disposables.push(g);
+    const m = new THREE.Mesh(g, mat);
+    m.name = name;
+    m.receiveShadow = true;
+    group.add(m);
+    triangles += indices.length / 3;
+  };
+
+  let t0 = performance.now();
+  const city = world.landforms.find((lf): lf is CityGround => lf instanceof CityGround);
+  if (city) {
+    const c = city.coarseMesh(TITLE_CELLS);
+    const V = c.paint.length;
+    const col = new Float32Array(V * 3);
+    const nrm = new Float32Array(V * 3);
+    for (let v = 0; v < V; v++) {
+      paintColour(c.paint[v], c.district[v], colour);
+      col[v * 3] = colour.r;
+      col[v * 3 + 1] = colour.g;
+      col[v * 3 + 2] = colour.b;
+      const x = c.positions[v * 3];
+      const y = c.positions[v * 3 + 1];
+      const z = c.positions[v * 3 + 2];
+      const l = Math.sqrt(x * x + y * y + z * z) || 1;
+      nrm[v * 3] = x / l;
+      nrm[v * 3 + 1] = y / l;
+      nrm[v * 3 + 2] = z / l;
+    }
+    mesh(c.positions, col, c.indices, 'TitleCity', nrm);
+  }
+  const cityMs = performance.now() - t0;
+
+  t0 = performance.now();
+  // Every other landform's mesh and its rails' tubes, each merged into one geometry (typed arrays sized first).
+  const others = world.landforms.filter((lf) => !(lf instanceof CityGround));
+  const surfaces = others.map((lf) => lf.mesh());
+  const tubes = others.flatMap((lf) => lf.rails.map((spec) => ({ spec, tube: tubeMesh(spec) })));
+  const merge = (parts: { positions: Float32Array; indices: readonly Uint32Array[]; colour: (v: number) => THREE.Color }[], name: string) => {
+    let V = 0;
+    let I = 0;
+    for (const p of parts) {
+      V += p.positions.length / 3;
+      for (const idx of p.indices) I += idx.length;
+    }
+    const pos = new Float32Array(V * 3);
+    const col = new Float32Array(V * 3);
+    const ind = new Uint32Array(I);
+    let v0 = 0;
+    let i0 = 0;
+    for (const p of parts) {
+      pos.set(p.positions, v0 * 3);
+      const n = p.positions.length / 3;
+      for (let v = 0; v < n; v++) {
+        const c = p.colour(v);
+        col[(v0 + v) * 3] = c.r;
+        col[(v0 + v) * 3 + 1] = c.g;
+        col[(v0 + v) * 3 + 2] = c.b;
+      }
+      for (const idx of p.indices) {
+        for (let k = 0; k < idx.length; k++) ind[i0 + k] = idx[k] + v0;
+        i0 += idx.length;
+      }
+      v0 += n;
+    }
+    mesh(pos, col, ind, name, null);
+  };
+  merge(
+    surfaces.map((m) => ({ positions: m.positions, indices: m.parts.map((part) => outward(m.positions, part.indices)), colour: (v: number) => paintColour(m.paint[v], m.district[v], colour) })),
+    'TitleLandforms',
+  );
+  merge(
+    tubes.map(({ spec, tube }) => ({ positions: tube.positions, indices: [tube.indices], colour: () => paintColour(PAINT.coping, spec.district, colour) })),
+    'TitleRails',
+  );
+  const landformsMs = performance.now() - t0;
+
+  t0 = performance.now();
+  const p = city ? cityPaint(world) : null;
+  if (p && p.indices.length) {
+    const pm = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient(), polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
+    disposables.push(pm);
+    mesh(Float32Array.from(p.positions), Float32Array.from(p.colours), Uint32Array.from(p.indices), 'TitlePaint', null, pm);
+  }
+  const paintMs = performance.now() - t0;
+
+  return {
+    group,
+    triangles,
+    ms: { city: cityMs, landforms: landformsMs, paint: paintMs },
+    dispose: () => {
+      group.removeFromParent();
+      disposables.forEach((d) => d.dispose());
+      disposables.length = 0;
+      LIVE.delete(disposables);
+    },
+  };
+}

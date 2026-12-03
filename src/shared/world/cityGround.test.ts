@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Rng } from '../../core/rng';
 import { normalize, type Vec3 } from '../math';
 import { buildGameWorld, type GameWorld } from './index';
-import { CITY_GROUND, CityGround, KERB, type RailSpec } from './landforms';
+import { CITY_GROUND, CityGround, KERB, PAINT, type RailSpec } from './landforms';
 import { lotAxes, lotContains, lotPoint } from './lots';
 
 /**
@@ -36,6 +36,35 @@ function inTown(w: GameWorld, n: number, seed: number): Vec3[] {
 }
 
 describe.each(SEEDS)('the city of seed %i', (seed) => {
+  it('has a coarse draw-only mesh for the title on the ground it stands for', () => {
+    const w = world(seed);
+    const m = ground(w).coarseMesh(2);
+    const V = m.paint.length;
+    expect(m.indices.length).toBeGreaterThan(3000);
+    for (const i of m.indices) expect(i).toBeLessThan(V);
+    // Pavement and carriageway vertices on the city's own ground: never more than a kerb off the function (where the
+    // coarse kerb line, cut straight across a 4.8 m cell, strays from the true one, or a piece's blend is cut
+    // coarsely), and on it within a centimetre at most vertices.
+    let checked = 0;
+    let kerbOff = 0;
+    for (let v = 0; v < V; v++) {
+      const p: Vec3 = [m.positions[v * 3], m.positions[v * 3 + 1], m.positions[v * 3 + 2]];
+      expect(Number.isFinite(p[0] + p[1] + p[2])).toBe(true);
+      if (m.paint[v] !== PAINT.concrete && m.paint[v] !== PAINT.gap) continue;
+      const d = normalize(p);
+      if (w.landformAt(d)?.kind !== 'city') continue;
+      checked++;
+      const off = Math.abs(Math.hypot(...p) - w.groundRadius(d));
+      if (off > 0.01) {
+        kerbOff++;
+        expect(off).toBeLessThan(KERB.height + 0.02);
+      }
+    }
+    expect(checked).toBeGreaterThan(1000);
+    // The strays are the kerb line's own vertices (a pair at each crossing, one a kerb off): under half of them.
+    expect(kerbOff / checked).toBeLessThan(0.5);
+  });
+
   it('is planned and poured first, with its lots and plan on the world', () => {
     const w = world(seed);
     expect(w.city).not.toBeNull();
