@@ -209,6 +209,12 @@ export class SkateOllie {
 const MIN_AIR_TIME_FOR_REENTRY_DRIFT = 0.2;
 const MAX_REENTRY_DRIFT_SPEED = 8;
 const REENTRY_INSET_INTO_PIPE = 0.3;
+// PLANET: a lip curved in plan (a bowl's corner). The contacts along the lip give its plan curvature; an air off it is
+// turned toward the bowl's centre by half the arc it flies, so it comes down on the lip's circle, not outside it.
+const LIP_CURVE_MIN_ALONG = 0.6; // m of travel along the lip between curvature samples (a faceted wall: over a facet)
+const LIP_CURVE_KEEP = 0.75; // m: a new climb keeps the last centre if its contact is this near the same circle
+const LIP_CURVE_MAX_RADIUS = 40; // m: straighter than this counts as straight
+const LIP_CURVE_MAX_TURN = 1.0; // rad: the most an air is turned
 
 export class SkateVert {
 	constructor(board) {
@@ -225,6 +231,12 @@ export class SkateVert {
 		this.lastSteepContact = new THREE.Vector3();
 		this.launchVelocity = new THREE.Vector3();
 		this.justLaunched = false;
+		// PLANET: the plan curvature of the lip (see LIP_CURVE_*); followCurvedLip false is upstream's straight air.
+		this.followCurvedLip = true;
+		this.curveAnchorP = new THREE.Vector3();
+		this.curveAnchorN = new THREE.Vector3();
+		this.lipCentre = null;
+		this.lipContactRadius = 0;
 	}
 
 	fixedStep(dt) {
@@ -242,6 +254,7 @@ export class SkateVert {
 		const markedRidable = !T.requireMarkedTransition || !!S.currentTransition;
 		const onSteep = grounded && currentAngle >= T.vertMinAngle && markedRidable;
 		if (onSteep) {
+			const wasArmed = this.armed; // PLANET: lip curvature
 			if (!this.armed) {
 				this.climbStartY = ch.position.y;
 				this.armedTransition = S.currentTransition;
@@ -252,6 +265,7 @@ export class SkateVert {
 			const nH = new THREE.Vector3(n.x, 0, n.z);
 			if (nH.lengthSq() > 1e-4) this.rampOutDirH.copy(nH.normalize());
 			this.lastSteepContact.copy(this.averageGroundedContact(ch.position));
+			this.trackLipCurve(!wasArmed); // PLANET: lip curvature
 		}
 		const leftSurface = this.wasGrounded && !grounded;
 		const onFlatTop = grounded && currentAngle <= T.vertFlatAngle;
@@ -296,7 +310,9 @@ export class SkateVert {
 		const reentryTarget = this.lastSteepContact.clone().addScaledVector(this.rampOutDirH, REENTRY_INSET_INTO_PIPE);
 		const overshoot = new THREE.Vector3().subVectors(ch.position, reentryTarget).dot(upRamp);
 		const reentryDrift = airTime >= MIN_AIR_TIME_FOR_REENTRY_DRIFT ? Math.min(MAX_REENTRY_DRIFT_SPEED, Math.max(-MAX_REENTRY_DRIFT_SPEED, -overshoot / airTime)) : 0;
-		velocity = alongLip.addScaledVector(upRamp, reentryDrift).add(new THREE.Vector3(0, launchUpSpeed, 0));
+		velocity = alongLip.addScaledVector(upRamp, reentryDrift);
+		this.turnAlongCurvedLip(velocity, alongLip, airTime); // PLANET: lip curvature
+		velocity.add(new THREE.Vector3(0, launchUpSpeed, 0));
 		ch.setLinearVelocity(velocity);
 		this.armed = false;
 		this.climbUpSpeedPeak = 0;
@@ -309,6 +325,41 @@ export class SkateVert {
 		this.launchVelocity.copy(velocity);
 		this.justLaunched = true;
 		B.events.push({ type: 'vertPop', upSpeed: launchUpSpeed, airTime });
+	}
+
+	// PLANET: lip curvature. Each LIP_CURVE_MIN_ALONG along the lip, the turn of the wall's flat normal over the distance
+	// gives the plan curvature; a concave lip (a bowl, the normal turning against the travel) gives the centre it curves
+	// round. A new climb of the same wall (its contact as far from that centre as before) keeps it.
+	trackLipCurve(reset) {
+		const p = this.lastSteepContact, nH = this.rampOutDirH;
+		if (reset) {
+			this.curveAnchorP.set(p.x, 0, p.z);
+			this.curveAnchorN.copy(nH);
+			if (this.lipCentre && Math.abs(Math.hypot(p.x - this.lipCentre.x, p.z - this.lipCentre.z) - this.lipContactRadius) > LIP_CURVE_KEEP) this.lipCentre = null;
+			return;
+		}
+		const t = new THREE.Vector3(-nH.z, 0, nH.x);
+		const along = (p.x - this.curveAnchorP.x) * t.x + (p.z - this.curveAnchorP.z) * t.z;
+		if (Math.abs(along) < LIP_CURVE_MIN_ALONG) return;
+		const kappa = -((nH.x - this.curveAnchorN.x) * t.x + (nH.z - this.curveAnchorN.z) * t.z) / along;
+		this.lipCentre = kappa > 1 / LIP_CURVE_MAX_RADIUS ? new THREE.Vector3(p.x + nH.x / kappa, 0, p.z + nH.z / kappa) : null;
+		this.lipContactRadius = kappa > 0 ? 1 / kappa : 0;
+		this.curveAnchorP.set(p.x, 0, p.z);
+		this.curveAnchorN.copy(nH);
+	}
+
+	// PLANET: lip curvature. Turns the air's flat velocity toward the lip's centre by half the angle the flight covers
+	// round it (the chord of the arc), so the board comes down where the lip has curved to.
+	turnAlongCurvedLip(horizontal, alongLip, airTime) {
+		if (!this.followCurvedLip || !this.lipCentre) return;
+		const ch = this.board.chassis;
+		const rx = ch.position.x - this.lipCentre.x, rz = ch.position.z - this.lipCentre.z;
+		const radius = Math.hypot(rx, rz);
+		if (radius < 1 || rx * this.rampOutDirH.x + rz * this.rampOutDirH.z > 0) return;
+		const turn = Math.min(LIP_CURVE_MAX_TURN, (alongLip.length() * airTime) / radius / 2);
+		const side = alongLip.z * this.rampOutDirH.x - alongLip.x * this.rampOutDirH.z; // (v × n).y
+		if (Math.abs(side) < 1e-6) return;
+		horizontal.applyAxisAngle(UP, Math.sign(side) * turn);
 	}
 
 	averageGroundedContact(fallback) {

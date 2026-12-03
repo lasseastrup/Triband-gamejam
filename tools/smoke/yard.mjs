@@ -69,6 +69,172 @@ const statesSince = (s, t0) => s.riderStates.filter((x) => x.t >= t0).map((x) =>
 const reddish = (png, box) => countPixels(png, (r, g, b) => r > 120 && r > g * 1.8 && r > b * 1.8, box);
 const greenish = (png, box) => countPixels(png, (r, g, b) => g > 120 && g > r * 1.6 && g > b * 1.6, box);
 
+/**
+ * PLANET: the board changes for the skater-terraformed planet (src/skate/GEOMETRY.md section 9), checked on lab pieces
+ * built in code (`dev/yard.html?lab=1`, dev/yardLab.ts) with the page's clock stopped and the board stepped by hand at
+ * the 0.02 s tick, the stick scripted: an air off a bowl's lip curved in plan lands back in; a surface's `topYAt` is what
+ * the pump reads; a closed coping grinds round and round; a dead stop against a wall is one `impact` (source 'stop',
+ * naming the wall, a slam), and none comes from a landing, a sideways landing (the revert), a hard brake, a grind on
+ * and off, or riding a half pipe.
+ */
+async function labChecks(browser, base, c, problems) {
+  const { context, page, problems: labProblems } = await open(browser, `${base}dev/yard.html?lab=1`, 'yard-lab');
+  try {
+    if (!(await waitFor(page, () => !!window.__game?.debug?.lab, null, 60000))) return c.fail('lab: window.__game.debug.lab never appeared');
+    const r = await page.evaluate(() => {
+      const G = window.__game, D = G.debug, rig = D.rig, bd = rig.board, S = bd.state, ch = bd.chassis, lab = D.lab;
+      G.pause(true);
+      const deg = Math.PI / 180, out = {};
+      let tick = 0, stick = null, action = false;
+      const ev = [];
+      rig.onEvent((e) => ev.push({ tick, ...e }));
+      rig.input = {
+        sample: () => {
+          let w = null;
+          if (stick === 'travel') {
+            const v = ch.linearVelocity, h = Math.hypot(v.x, v.z);
+            w = h > 0.2 ? [v.x / h, v.z / h] : [ch.forward.x, ch.forward.z];
+          } else if (stick) w = stick;
+          if (!w) return { move: { x: 0, y: 0 }, action };
+          const { f, r } = rig.cam.groundBasis();
+          return { move: { x: r.x * w[0] + r.z * w[1], y: f.x * w[0] + f.z * w[1] }, action };
+        },
+      };
+      const run = (n, each) => {
+        const e0 = ev.length;
+        for (let i = 0; i < n; i++) {
+          rig.step(0.02);
+          D.world.step();
+          rig.afterWorldStep();
+          tick++;
+          if (each && each(i) === false) break;
+        }
+        return ev.slice(e0);
+      };
+      const launch = (x, y, z, yaw, v, s = null) => {
+        if (S.isGrinding) bd.grind.endGrind(false);
+        stick = s;
+        action = false;
+        rig.place({ x, y, z }, yaw);
+        ch.setLinearVelocity({ x: Math.sin(yaw) * v, y: 0, z: Math.cos(yaw) * v });
+        ch.setAngularVelocity({ x: 0, y: 0, z: 0 });
+      };
+      const impacts = (e) => e.filter((x) => x.type === 'impact');
+      const H = 3 * (1 - Math.cos(75 * deg));
+
+      // An air off a bowl's lip curved in plan (5 m, the wall met 60° off square) lands back in, and without the fix?
+      for (const follow of [true, false]) {
+        lab.clear();
+        bd.vert.followCurvedLip = follow;
+        const C = [200, 0, 0], Rp = 5;
+        lab.bowl({ at: C, planRadius: Rp, radius: 3, height: H, deckOut: 4 });
+        const yaw = Math.PI / 2 + 60 * deg;
+        launch(C[0] - Math.sin(yaw) * 1.5, 0, C[2] - Math.cos(yaw) * 1.5, yaw, 7, 'travel');
+        const downs = [];
+        run(600, () => {
+          for (const e of ev) if (e.tick === tick - 1 && e.type === 'vertLanded') downs.push(Math.hypot(ch.position.x - C[0], ch.position.z - C[2]));
+        });
+        out[follow ? 'curve' : 'straight'] = { airs: downs.length, out: downs.filter((d) => d >= Rp).length, downs: downs.map((d) => Math.round(d * 100) / 100) };
+      }
+      bd.vert.followCurvedLip = true;
+
+      // topYAt: a quarter pipe whose topY says 0.3 m (far too low), with and without a topYAt giving its lip.
+      for (const at of [false, true]) {
+        lab.clear();
+        const qp = lab.quarterPipe({ at: [100, 0, 0], radius: 3, height: H, width: 8, deck: 3, topY: 0.3 });
+        const info = D.park.surfaceOf(qp.colliders[0]);
+        if (at) info.topYAt = () => H;
+        else delete info.topYAt;
+        let peak = -9;
+        launch(100, 0, -14, 0, 7, 'travel');
+        const e = run(300, () => {
+          peak = Math.max(peak, ch.position.y);
+          if (ch.position.z < -3 && ch.linearVelocity.z < -1) return false;
+        });
+        out[at ? 'topYAt' : 'topYLow'] = { peakAboveLip: Math.round((peak - H) * 100) / 100, pops: e.filter((x) => x.type === 'vertPop').length };
+      }
+
+      // A closed coping: rolled into from the deck at 20°, the board grinds round and round.
+      {
+        lab.clear();
+        const C = [200, 0, 0], Rp = 6;
+        lab.bowl({ at: C, planRadius: Rp, radius: 3, height: H, coping: true, deckOut: 4 });
+        launch(C[0] + Rp + 1, H, C[2] + 2.5, Math.PI + 20 * deg, 7.5, 'travel');
+        let last = Math.atan2(ch.position.z - C[2], ch.position.x - C[0]), swept = 0;
+        const e = run(500, () => {
+          const a = Math.atan2(ch.position.z - C[2], ch.position.x - C[0]);
+          let d = a - last;
+          if (d > Math.PI) d -= 2 * Math.PI;
+          if (d < -Math.PI) d += 2 * Math.PI;
+          last = a;
+          if (S.isGrinding) swept += d;
+        });
+        out.coping = { starts: e.filter((x) => x.type === 'grindStart').length, laps: Math.round((Math.abs(swept) / (2 * Math.PI)) * 100) / 100, grinding: S.isGrinding };
+      }
+
+      // The dead stop: square into a 2 m wall at 8 m/s.
+      {
+        lab.clear();
+        const wall = lab.block({ at: [200, 1, 5], half: [6, 1, 0.5] });
+        launch(200, 0, 0, 0, 8);
+        const e = impacts(run(60));
+        out.wall = { n: e.length, sources: e.map((x) => x.source), closing: e.map((x) => Math.round((x.closing ?? 0) * 100) / 100), names: e.every((x) => x.collider === wall.colliders[0].handle) };
+      }
+      // ... and none from these.
+      const quiet = {};
+      lab.clear();
+      lab.block({ at: [200, 1, -10], half: [3, 1, 10] });
+      launch(200, 2.03, -4, 0, 8);
+      quiet['a 2 m drop onto flat ground at 8 m/s'] = impacts(run(150)).length;
+      lab.clear();
+      launch(200, 1.5, 0, 90 * deg, 0);
+      ch.setLinearVelocity({ x: 0, y: 0, z: 8 });
+      quiet['landing turned 90° to the travel at 8 m/s (the revert)'] = impacts(run(150)).length;
+      launch(200, 0, -20, 0, 8, [0, -1]);
+      quiet['a hard brake from 8 m/s'] = impacts(run(150)).length;
+      {
+        lab.clear();
+        const p = lab.block({ at: [120, 0.5, 0], half: [0.1, 0.1, 0.1], railOnly: true });
+        lab.addRail(p, 'R20', [[100, 0.5, 0], [120, 0.5, 0]], false, 0.03);
+        launch(98, 0, -0.9, Math.atan2(1, 0.12), 8, 'travel');
+        action = true;
+        let released = false;
+        const e = run(250, () => {
+          if (!released && Math.abs(ch.position.z) < 0.75) {
+            action = false;
+            released = true;
+          }
+        });
+        quiet[`an ollie onto a 20 m rail and off its end (${e.some((x) => x.type === 'grindStart') ? 'grinds' : 'NO GRIND'})`] = impacts(e).length;
+      }
+      {
+        lab.clear();
+        lab.quarterPipe({ at: [100, 0, 1.5], yaw: 0, radius: 3, height: H, width: 8, deck: 3 });
+        lab.quarterPipe({ at: [100, 0, -1.5], yaw: Math.PI, radius: 3, height: H, width: 8, deck: 3 });
+        launch(100, 0, 0, 0, 6, 'travel');
+        const e = run(400);
+        quiet[`8 s in a half pipe (${e.filter((x) => x.type === 'vertPop').length} vert pops)`] = impacts(e).length;
+      }
+      out.quiet = quiet;
+      lab.clear();
+      return out;
+    });
+    const lip = `an air off a bowl's lip curved in plan (5 m, 60° off square)`;
+    if (r.curve.airs >= 2 && r.curve.out === 0) c.pass(`${lip}: ${r.curve.airs} airs, all land back in (radii ${r.curve.downs.join(', ')}); upstream's straight air: ${r.straight.out} of ${r.straight.airs} outside`);
+    else c.fail(`${lip}: ${r.curve.out} of ${r.curve.airs} airs land outside the lip (radii ${r.curve.downs.join(', ')})`);
+    if (r.topYAt.pops > 0 && r.topYAt.peakAboveLip > r.topYLow.peakAboveLip + 0.2) c.pass(`a surface's topYAt is what the pump reads: ${r.topYAt.peakAboveLip} m over the lip with it, ${r.topYLow.peakAboveLip} m with a topY 1.9 m too low`);
+    else c.fail(`topYAt: ${JSON.stringify(r.topYAt)} with it, ${JSON.stringify(r.topYLow)} without`);
+    if (r.coping.starts >= 1 && r.coping.grinding && r.coping.laps >= 1) c.pass(`a closed coping (6 m bowl) grinds round and round: ${r.coping.laps} laps in 10 s`);
+    else c.fail(`the closed coping: ${JSON.stringify(r.coping)}`);
+    if (r.wall.n === 1 && r.wall.sources[0] === 'stop' && r.wall.closing[0] >= 5.5 && r.wall.names) c.pass(`square into a wall at 8 m/s: one impact, source 'stop', closing ${r.wall.closing[0]} m/s (a slam), naming the wall`);
+    else c.fail(`square into a wall at 8 m/s: ${JSON.stringify(r.wall)}`);
+    for (const [what, n] of Object.entries(r.quiet)) (n === 0 && !what.includes('NO GRIND') ? c.pass : c.fail)(`${what}: ${n} impacts`);
+  } finally {
+    problems.push(...labProblems);
+    await context.close();
+  }
+}
+
 export default {
   name: 'yard',
   async run({ browser, base }) {
@@ -344,6 +510,9 @@ export default {
 
       s = await state(page);
       if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
+
+      // ---- PLANET: the board changes for the planet, on lab pieces (a page of its own) --------------------------------
+      await labChecks(browser, base, c, problems);
 
       // The assets came from public/ through the engine's assetUrl.
       const ok = (part) => responses.filter((r) => r.url().includes(part) && r.status() === 200).length;

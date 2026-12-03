@@ -8,7 +8,7 @@
 //   fixed step:  player.step(dt); board.step(dt); world.step(); board.afterWorldStep();
 //   render:      player.render(alpha, frameDt); rider.render(alpha, frameDt); skateCam.render(alpha, frameDt);
 import * as THREE from 'three';
-import { Chassis } from './chassis.js';
+import { Chassis, raycast, SOLID_QUERY_GROUPS } from './chassis.js'; // PLANET: raycast, SOLID_QUERY_GROUPS (the dead stop)
 import { SkateDrive } from './drive.js';
 import { SkateFlips } from './flips.js';
 import { SkateGrind } from './grind.js';
@@ -23,6 +23,11 @@ const REST_SECONDS = 1.0; // a parked board that has been still this long stops 
 // (Featherless's ActorSkateboardAudioModule.MaxImpactNormalY, 0.5); a rail is not hit for this long after a grind.
 const IMPACT_MAX_NORMAL_Y = 0.5;
 const IMPACT_RAIL_GRACE = 0.25;
+// PLANET: the dead stop (Skateboard._detectDeadStop). The board losing this much speed (m/s) within DEAD_STOP_TICKS
+// ticks, both in all and flat (so a landing, which loses the fall, is not one), with no impact event, is an impact.
+const DEAD_STOP_MIN_LOSS = 4;
+const DEAD_STOP_TICKS = 3;
+const DEAD_STOP_COOLDOWN = 0.3;
 
 export function makeState() {
 	return {
@@ -98,6 +103,8 @@ export class Skateboard {
 		this._touching = new Set();
 		this._touchingNow = new Set();
 		this._vIntoStep = new THREE.Vector3();
+		this._stopWindow = []; // PLANET: the dead stop: { v, vh, dir } at the start of the last DEAD_STOP_TICKS ticks
+		this._stopCooldownUntil = -1;
 		this.chassis = new Chassis(RAPIER, world, { at: new THREE.Vector3(at.x, (at.y ?? 0) + 0.02, at.z), yaw, mass: DRIVE.mass, comY: DRIVE.comY });
 		this.chassis.setRiderCollider(false);
 		this.drive = new SkateDrive(this);
@@ -255,6 +262,7 @@ export class Skateboard {
 			this.chassis.body.sleep();
 			return;
 		}
+		this._noteStepStart(); // PLANET: the dead stop
 		this.flips.record();
 		this.drive.fixedStep(dt);
 		this.pump.update(dt);
@@ -362,6 +370,62 @@ export class Skateboard {
 			});
 		}
 		[this._touching, this._touchingNow] = [this._touchingNow, this._touching]; // FEATHERLESS 2026-11-06
+		this._detectDeadStop(); // PLANET: the dead stop
+	}
+
+	// PLANET: new method (the dead stop). The velocity a tick starts with, before the board's own modules: a stop is
+	// measured from here, so the backstop's cut and the solver's both count.
+	_noteStepStart() {
+		const v = this.chassis.linearVelocity;
+		const w = this._stopWindow;
+		w.push({ v: v.length(), vh: Math.hypot(v.x, v.z), dir: new THREE.Vector3(v.x, 0, v.z), vel: new THREE.Vector3(v.x, v.y, v.z) });
+		while (w.length > DEAD_STOP_TICKS) w.shift();
+	}
+
+	// PLANET: new method (the dead stop). The board stopped short with no impact event: a steep face or a crease that
+	// neither the contact nor the backstop calls a wall (a floor by IMPACT_MAX_NORMAL_Y, or a speculative contact), or a
+	// collider it went into between probes. The game's slam rule reads impacts only, so this is one: `source: 'stop'`,
+	// `closing` the speed lost (the smaller of all of it and the flat part, so a landing's lost fall does not count),
+	// `collider` what a ray along the lost travel finds (or none). Not while grinding, about to grind or just off a rail
+	// (the rail authors the velocity), nor in a tick with any other impact; once per DEAD_STOP_COOLDOWN.
+	_detectDeadStop() {
+		const S = this.state, ch = this.chassis, w = this._stopWindow;
+		if (!w.length) return;
+		const guarded = !this.riding || this.mounting || S.isGrinding || S.grindIncoming || this.time - S.grindEndedTime < IMPACT_RAIL_GRACE
+			|| this.events.some((e) => e.type === 'impact' || e.type === 'grindStart' || e.type === 'grindEnd');
+		if (guarded || this.time < this._stopCooldownUntil) {
+			if (guarded) w.length = 0;
+			return;
+		}
+		const v = ch.linearVelocity;
+		const now = v.length(), nowH = Math.hypot(v.x, v.z);
+		let best = null, closing = 0;
+		for (const e of w) {
+			const loss = Math.min(e.v - now, e.vh - nowH);
+			if (loss > closing) {
+				closing = loss;
+				best = e;
+			}
+		}
+		if (!best || closing < DEAD_STOP_MIN_LOSS) return;
+		const dir = best.dir.lengthSq() > 1e-6 ? best.dir.clone().normalize() : ch.forward.clone().setY(0).normalize();
+		// What it ran into: the nearest wall (a normal within IMPACT_MAX_NORMAL_Y of level, facing the travel) along the lost
+		// travel, from the nose, the middle and the tail at three heights. None: the board was stopped by its own wheels
+		// (a sideways landing, a brake), which is not an impact.
+		let hit = null;
+		const reach = best.v * DEAD_STOP_TICKS * this.world.timestep + 0.8;
+		for (const along of [0.4, 0, -0.4]) for (const up of [0.08, 0.25, 0.5]) {
+			const o = ch.position.clone().addScaledVector(ch.forward, along).addScaledVector(ch.up, up);
+			const h = raycast(this.RAPIER, this.world, o, dir, reach, { filterGroups: SOLID_QUERY_GROUPS, excludeBody: ch.body });
+			if (!h || Math.abs(h.normal.y) > IMPACT_MAX_NORMAL_Y || h.normal.dot(dir) > -0.2) continue;
+			if (!hit || h.distance < hit.distance) hit = h;
+		}
+		if (!hit || (this.park?.railOf?.(hit.collider) && this.time - S.grindEndedTime < IMPACT_RAIL_GRACE)) return;
+		closing = Math.max(0, -best.vel.dot(hit.normal)); // the speed into the wall along its normal, as the other impacts
+		this.events.push({ type: 'impact', speed: best.v, closing, source: 'stop', collider: hit.collider.handle,
+			point: hit.point.clone(), normal: hit.normal.clone(), velocity: best.vel });
+		w.length = 0;
+		this._stopCooldownUntil = this.time + DEAD_STOP_COOLDOWN;
 	}
 
 	/** Drains this tick's events (ollie, land, grindStart, ...). */

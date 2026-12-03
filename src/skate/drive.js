@@ -320,7 +320,8 @@ export class SkateDrive {
 				state.collider = hit.collider;
 				normalSum.add(hit.normal);
 				const surf = B.surfaceOf(hit.collider);
-				if (surf) rideSurfaceTop = Math.max(rideSurfaceTop, surf.topY);
+				// PLANET: a surface may give its top per point (a bowl on a planet: the lip the board heads for).
+				if (surf) rideSurfaceTop = Math.max(rideSurfaceTop, surf.topYAt ? surf.topYAt(hit.point) : surf.topY);
 				if (groundedCount === 0) surfaceCollider = hit.collider;
 				groundedCount++;
 			} else {

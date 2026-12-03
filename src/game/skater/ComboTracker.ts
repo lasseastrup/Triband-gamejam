@@ -120,6 +120,9 @@ export class ComboTracker {
       d = Math.atan2(Math.sin(d), Math.cos(d));
       a.yaw += d;
       a.lastHeading = board.heading;
+      // A bump's air (no pop) has no `land` event of its own: it ends when the wheels are down again. Without this a
+      // flicker of `airborne` after a landing kept an air open for ever and the link window never ran out.
+      if (!a.trick && !a.vert && board.state.anyProbeGrounded && !board.state.airborne) this.endAir();
     }
     if (this.grinding) {
       const p = this.pendingGrind;

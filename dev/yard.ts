@@ -10,6 +10,7 @@ import { playerColor } from '../src/rider/playerColors';
 import { RemoteSkater } from '../src/rider/RemoteSkater';
 import { SkaterRig, type BoardEvent } from '../src/rider/SkaterRig';
 import { buildYard, YARD_SPAWN } from './yardScene';
+import { YardLab } from './yardLab';
 import { scoreCombo, STARTING_TRICKS, trickLabel, type ComboTrick } from '../src/shared/rules';
 import { applyBoardStats, NEUTRAL_BOARD_STATS, RocketTail, type BoardStats, type RocketBoard } from '../src/game/skater/boardStats';
 import { ComboTracker, type TrackerBoard } from '../src/game/skater/ComboTracker';
@@ -80,6 +81,8 @@ async function main(): Promise<void> {
   const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
   const park = new SkatePark(RAPIER, world);
   await buildYard(scene, park);
+  // The lab (?lab=1): skate shapes built in code east of the yard, for src/skate/GEOMETRY.md's measurements.
+  const lab = params.get('lab') ? new YardLab(world, park, scene) : null;
 
   const input = new GameInput();
   const tracker = new ComboTracker();
@@ -500,6 +503,8 @@ async function main(): Promise<void> {
       world,
       scene,
       ghosts: ghosts.map((g) => g.remote),
+      /** The lab's shapes (?lab=1, dev/yardLab.ts), or null. */
+      lab,
       /** The combo tracker (src/game/skater/ComboTracker.ts). */
       tracker,
       /** Upgrade factors on the board (src/game/skater/boardStats.ts): the given ones change, the rest stay. */

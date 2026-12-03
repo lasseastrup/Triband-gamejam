@@ -14,14 +14,14 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 | File | Upstream path | Local changes |
 |---|---|---|
 | `audio.js` | `skateshop/src/skate/audio.js` | Featherless changes, see below |
-| `board.js` | `skateshop/src/skate/board.js` | Featherless changes, see below |
+| `board.js` | `skateshop/src/skate/board.js` | local changes 4, 8, 13; Featherless changes, see below |
 | `camera.js` | `skateshop/src/skate/camera.js` | Featherless changes, see below |
 | `chassis.js` | `skateshop/src/skate/chassis.js` | none |
-| `drive.js` | `skateshop/src/skate/drive.js` | Featherless changes, see below |
+| `drive.js` | `skateshop/src/skate/drive.js` | local change 11; Featherless changes, see below |
 | `flips.js` | `skateshop/src/skate/flips.js` | none |
 | `grind.js` | `skateshop/src/skate/grind.js` | Featherless changes, see below |
 | `look.js` | `skateshop/src/skate/look.js` | the board model (local change 3); Featherless changes, see below |
-| `ollie.js` | `skateshop/src/skate/ollie.js` | none |
+| `ollie.js` | `skateshop/src/skate/ollie.js` | local change 12 |
 | `park.js` | `skateshop/src/skate/park.js` | none |
 | `pump.js` | `skateshop/src/skate/pump.js` | none |
 | `rail.js` | `skateshop/src/skate/rail.js` | none |
@@ -71,6 +71,18 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 10. `grind.js` (`selectStyle`): the grind picker chooses only among unlocked styles, with upstream's tolerance and random
     pick among the near-best; a locked style is never picked (with the starting set, every rail is a 50-50 or a
     Boardslide).
+
+11. `drive.js` (`detectGround`, the `rideSurfaceTop` line): a surface the park answers may give `topYAt(point)`, the lip
+    height the board heads for at the probe's hit point, instead of one `topY` per collider (a bowl on a small planet
+    drops 0.5 m across 10 m). Without it, `topY` as upstream. See GEOMETRY.md section 2.
+12. `ollie.js` (`SkateVert`: `LIP_CURVE_*`, constructor, `fixedStep`, new `trackLipCurve`, `turnAlongCurvedLip`): a
+    vert air off a lip curved in plan (a bowl's corner) is turned toward the lip's centre by half the angle it flies
+    round it, so it lands back in; the curvature is read from the wall's normal along the climb. `vert.followCurvedLip
+    = false` is upstream's straight air. GEOMETRY.md section 3.
+13. `board.js` (`DEAD_STOP_*`, constructor, `step`, `afterWorldStep`, new `_noteStepStart`, `_detectDeadStop`;
+    imports `raycast`, `SOLID_QUERY_GROUPS`): a dead stop against a wall that sent no impact (the deck stopping short
+    of it, a steep face) is an `impact` with `source: 'stop'`, so the game's slam rule sees it. Guarded against
+    landings, the revert, brakes and grinds. GEOMETRY.md section 9.
 
 That is all. Everything else the game needs is done from outside the vendored files:
 

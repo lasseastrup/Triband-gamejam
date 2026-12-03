@@ -81,6 +81,18 @@ describe('ComboTracker', () => {
     expect(r.banked.map((c) => c.map((t) => t.id))).toEqual([['Ollie', 'kickflip']]);
   });
 
+  it('a flicker of airborne after the landing (no land event follows) does not hold the link window open', () => {
+    const r = rig();
+    r.tick([{ type: 'ollie', trick: null }]);
+    r.air(20);
+    r.land();
+    r.board.state.airborne = true; // the board's flag, a tick late, with the wheels down
+    r.tick();
+    r.board.state.airborne = false;
+    r.tick([], ticks(COMBO.linkWindow));
+    expect(r.banked.map((c) => c.map((t) => t.id))).toEqual([['Ollie']]);
+  });
+
   it('a spin off a bump with no pop is a Spin; no spin, no trick', () => {
     const r = rig();
     r.board.state.airborne = true;
