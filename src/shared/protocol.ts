@@ -97,6 +97,14 @@ export interface PlayerInfo {
 
 /** Bits of a snapshot's player status. */
 export const PLAYER_STATUS = { alive: 1, shielded: 2, choosing: 4, mercy: 8 } as const;
+/**
+ * The status also carries the two cards that are drawn on a player all the time, as state: a late joiner never saw
+ * their `picked`. Orbit boards (0..3) sit in bits 4-5, the Sparkler Rails level (0..3) in bits 6-7.
+ */
+export const statusCards = (orbitBoards: number, sparkler: number): number =>
+  ((Math.max(0, Math.min(3, orbitBoards)) & 3) << 4) | ((Math.max(0, Math.min(3, sparkler)) & 3) << 6);
+export const statusOrbitBoards = (status: number): number => (status >> 4) & 3;
+export const statusSparkler = (status: number): number => (status >> 6) & 3;
 /** [id, status, hp share 0..1, level, report, board pack] */
 export type PlayerRow = [string, number, number, number, Report, unknown[]];
 

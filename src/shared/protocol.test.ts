@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { PROTOCOL_VERSION, cleanName, parseClientMessage, type Report } from './protocol';
+import {
+  PLAYER_STATUS,
+  PROTOCOL_VERSION,
+  cleanName,
+  parseClientMessage,
+  statusCards,
+  statusOrbitBoards,
+  statusSparkler,
+  type Report,
+} from './protocol';
 
 const report = (): Report => [10, 80, 3, 5.5, 0, 0, 0, 1, 1, -80, 2, 1];
 
@@ -92,5 +101,23 @@ describe('parseClientMessage', () => {
     const m = parseClientMessage({ t: 's', d, b: [] });
     d[0] = 999;
     expect(m && m.t === 's' && m.d[0]).toBe(10);
+  });
+});
+
+describe('player status', () => {
+  it('carries orbit boards and sparkler rails next to its flags', () => {
+    const flags = PLAYER_STATUS.alive | PLAYER_STATUS.mercy;
+    for (let orbit = 0; orbit <= 3; orbit++) {
+      for (let sparkler = 0; sparkler <= 3; sparkler++) {
+        const status = flags | statusCards(orbit, sparkler);
+        expect(statusOrbitBoards(status)).toBe(orbit);
+        expect(statusSparkler(status)).toBe(sparkler);
+        expect(status & 15).toBe(flags);
+      }
+    }
+    // Out of range is clamped, never spilled into the neighbouring bits.
+    expect(statusOrbitBoards(statusCards(9, 0))).toBe(3);
+    expect(statusSparkler(statusCards(9, 0))).toBe(0);
+    expect(statusCards(-1, -1)).toBe(0);
   });
 });

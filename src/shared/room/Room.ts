@@ -35,6 +35,7 @@ import {
   parseClientMessage,
   r2,
   r4,
+  statusCards,
   type ArcsMsg,
   type EnemyRow,
   type FireRow,
@@ -1134,6 +1135,7 @@ export class Room {
       if (this.time < o.shieldUntil) status |= PLAYER_STATUS.shielded;
       if (o.offer) status |= PLAYER_STATUS.choosing;
       if (this.time < o.mercyUntil) status |= PLAYER_STATUS.mercy;
+      status |= statusCards(o.stats.orbitBoards, o.upgrades['a-sparkler'] ?? 0);
       p.push([o.id, status, r2(o.hp / o.stats.maxHp), o.level, o.report, o.pack]);
     }
     const e: EnemyRow[] = this.enemies.map((x) => {
