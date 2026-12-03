@@ -40,7 +40,7 @@ src/
     rules/                      numbers and pure functions: tricks, XP curve, upgrades, damage, enemies, rounds
     room/                       the authoritative room simulation (Room), transport-agnostic
     world/                      what a world is: seed -> params, radius in metres, spawn points, skate spots layout
-  net/                          Connection (WebSocket or in-page loopback), snapshot buffers
+  net/                          the client's side: Connection (WebSocket or in-page loopback), Session, snapshots
   world/                        the planet as a skate world on the client: colliders, frame, spots, water
                                 (starts from Tinyplanet's flight game: Surface, PropField)
   rider/                        the bear, the skater rig (board + rider + camera + audio), remote skaters
@@ -48,7 +48,7 @@ src/
   gameplay/                     drawing the shared state: enemies, pickups, blasts, damage numbers
                                 (starts from Tinyplanet's flight game: Effects, materials, Sfx)
   hud/                          combo, XP bar, level-up cards, health, timer, scoreboard
-server/                         Node entry: HTTP + WebSocket, the rooms registry
+server/                         Node entry: HTTP + WebSocket, the rooms registry, the built client; bots.ts (scripted players)
 tools/                          tools/smoke.mjs: opens the pages in a real browser and checks them
 public/                         models, sounds, icons
 art/                            Blender sources and scripts
@@ -167,8 +167,13 @@ Our own, small, and the same code online and offline.
   returns each outgoing message with the ids it goes to. It owns the round, the world seed, enemies, pickups, health,
   score, XP, levels, upgrades, damage and respawns. **`src/shared/README.md` is the reference** for the messages and
   for what a client must do.
-- **Transports.** `server/` runs rooms behind a WebSocket. `net/LoopbackConnection` runs a `Room` inside the page,
-  which is how solo play and the static (GitHub Pages) build work. The client only ever sees a `Connection`.
+- **Transports.** `server/` runs rooms behind a WebSocket (`/ws?room=<code>`, `/health`, and the built client from
+  `dist/`), each room in a worker thread of its own so a world build or a crash touches only that room. It makes the
+  player ids. `net/LoopbackConnection` runs a `Room` inside the page, ticked by the game loop, which is how solo play
+  and the static (GitHub Pages) build work. The client only ever sees a `Connection`, and holds one `Session` on top
+  of it (**`src/net/README.md`**): the state as last told, snapshots sampled a little in the past, the room's clock.
+- **A reconnect is a new player**: a new id, level 1, no score. The session retries by itself; the game treats every
+  `welcome` as a fresh start. An empty room is kept for 30 s, so a quick reconnect lands on the same planet.
 - **Each client simulates its own skater** and sends its state 15 times a second: its frame, its board pack and its
   PM position. The room relays those to the others and uses the position for its own rules.
 - **The room decides everything shared.** A client reports what it did (a banked combo, a bail, a level-up choice);

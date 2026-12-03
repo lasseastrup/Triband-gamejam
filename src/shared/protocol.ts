@@ -12,6 +12,9 @@ import type { RoundPhase, Stats } from './rules';
 /** A mismatch is refused at `hello`. */
 export const PROTOCOL_VERSION = 1;
 
+/** What a game server answers as `game` on `/health`, so a client can tell it from anything else on the origin. */
+export const GAME_ID = 'shred-planet';
+
 export const NAME_MAX = 20;
 
 // --- Client to room ----------------------------------------------------------------------------------------------

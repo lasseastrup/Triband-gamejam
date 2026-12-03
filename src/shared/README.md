@@ -88,8 +88,8 @@ Room to client (to all unless private):
 
 | `t` | When | Body |
 |---|---|---|
-| `welcome` | private, on admission | `you`, `time`, `round`, `players`, `snap`, `orbs`, `fires`, `me`, `scores`, `offer` |
-| `refused` | private, bad version | `reason`; close the connection |
+| `welcome` | private, on admission | `v`, `you`, `time`, `round`, `players`, `snap`, `orbs`, `fires`, `me`, `scores`, `offer` |
+| `refused` | private, bad version | `reason`; the transport then closes the connection (the server with code 4001: do not retry) |
 | `join` / `leave` | a player arrives / goes | `player` (`PlayerInfo`) / `id` |
 | `snap` | 10 Hz | `time`; `p`: `[id, status, hpShare, level, report, pack]`; `e`: `[id, kind, dx, dy, dz, hpShare, status]`; `s` (blobs): `[id, dx, dy, dz, heightM]` |
 | `me` | private, on change (≤ 5 Hz, at once for big changes) | `PrivateState`: hp, maxHp, score, level, xp, xpNext, shield, respawnIn, upgrades, stats, … |
