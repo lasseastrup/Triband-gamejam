@@ -172,8 +172,10 @@ and the room build the same one, because a rail has to be in the same place on e
   reach, overlaps and wet concrete. `world.walkable(dir)` is the one rule for where something can stand: never on
   a lot, anywhere on poured ground, otherwise on dry natural ground of the city's landmass. `world.streets` names
   the streets, and `world.openGround` lists the open paved ground (every square, pocket plaza and open cell: its
-  centre, the largest circle that fits, its kind, outline and mouths onto the streets). `dev/planet.html` shows it
-  all. A world is poured exactly when its spec says so
+  centre, the largest circle that fits, its kind, outline and mouths onto the streets, and a market's stall rows).
+  The skate pieces of the town are planned from that list (`landforms/squares.ts`: lines of pieces by kind of
+  place, never on a lot, on a carriageway or within a metre of a kerb, the ground lifted to meet each), and the park
+  is a raised mound with pools sunk into its top (`landforms/park.ts`). `dev/planet.html` shows it all. A world is poured exactly when its spec says so
   (`WorldSpec.terraform`), and `world.fingerprint` hashes what was planned to the millimetre, so two machines can
   tell whether they built the same planet. Planning must come out the same on a phone and on the server, whose
   maths differ in the last bit: no choice in it may rest on a float landing exactly on a boundary (`plan.test.ts`
@@ -185,7 +187,9 @@ and the room build the same one, because a rail has to be in the same place on e
   how busy the machine is. A tile built within 20 m of the board refreshes the physics queries in the same tick
   (`refreshQueries`), because a collider added in a tick is invisible to the board's probes until the next step.
   `liveLandformResources()` counts what is built and not yet disposed, and is 0 once the last `PlanetWorld` is
-  disposed.
+  disposed. The street paint (`world/cityPaint.ts`) is drawn only and collides with nothing: the Loop as one broad
+  line with arrows through town, lane lines on boulevards and avenues, crossings at junctions, all following
+  `world.loop`, the roads and the kerb field.
 - **The city in a round and on the title** (`game/Match.ts`, `game/TitleCity.ts`, `game/StreetCamera.ts`): a round
   bakes its buildings and dressing behind the loading screen (`Buildings.prewarmAsync` in slices of 12 ms,
   `Dressing.prewarm`), so the frame that shows the planet only makes GPU objects. The title shows its planet's
@@ -235,6 +239,11 @@ to it through a few objects:
   it makes, gives the board a `railOf` of its own for its rail sweeps: a kerb rail is hidden unless `kerbTakes`
   (an ollie, a jump off a rail, a launch off a lip, a grind already going, or longer off the ground than a fall of
   two kerb heights takes). `park.railOf` itself answers for every rail, so contacts and impacts still know a kerb.
+- **A scripted ride starts from nothing.** A board carries its timers from ride to ride, the stick is read against a
+  camera that is only posed when the rig draws, and the rider's push clip sets the push cadence. So the dev page's
+  placing helpers place with `SkaterRig.fresh` (a new board and a new rider, handed to the camera, the audio and the
+  scorer): the same ride then gives the same events whatever was ridden before. `rig.board` and `rig.rider` are
+  getters for that reason: never keep them. A respawn in the game still moves the board it has.
 - `Rider` (`rider.js`): Featherless's Skateboard animator layer as a state machine over the skate clips. It needs an
   avatar with `mixer` and bones named `Root`, `Skateboard`, `Spine_02`, `Spine_03`, `Head`. **It is not only
   drawing**: the push clip's foot-down frame is what makes the board push, so a board never runs without a `Rider`.

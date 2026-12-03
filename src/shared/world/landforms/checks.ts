@@ -105,7 +105,9 @@ export function levelDesign(world: GameWorld, samples = 6000): LevelDesign {
       const A = lfs[a];
       const B = lfs[b];
       const meant = (x: Landform, y: Landform) =>
-        (x as { joinStart?: Landform | null }).joinStart === y || (x.kind === 'link' && x.name === `Link to ${y.name}`) || (x.kind === 'loop' && y.kind === 'city');
+        (x as { joinStart?: Landform | null }).joinStart === y || (x.kind === 'link' && x.name === `Link to ${y.name}`) || (x.kind === 'loop' && y.kind === 'city') ||
+        // The park's mound stands on the city, its bowls are dug into the mound's top.
+        (x.kind === 'park' && y.kind === 'city') || (x.kind === 'bowl' && y.kind === 'park' && (y as { bowls?: readonly Landform[] }).bowls?.includes(x) === true);
       if (!meant(A, B) && !meant(B, A)) overlaps.push(`${A.name} / ${B.name}`);
     }
   }

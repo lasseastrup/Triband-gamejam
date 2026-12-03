@@ -58,6 +58,8 @@ export class CityMap {
   /** True metres from the centre to the outline per bearing sample. */
   private readonly radii: Float64Array;
   private readonly shore: Uint8Array;
+  /** Holes cut in the city's ground (the park's mound), each a signed distance out of it. */
+  private holes: readonly { holeDistance(dir: Vec3): number }[] = [];
 
   constructor(plan: CityPlan) {
     this.plan = plan;
@@ -126,7 +128,24 @@ export class CityMap {
     const metres = Number.isFinite(best) ? best * ((2 * Math.PI) / n) * circ : 1000;
     out.side = own ? metres : -metres;
     out.shore = own;
+    // A hole counts as outside, inland: its edge is poured like the outline's (a feather down under the mound).
+    for (let h = 0; h < this.holes.length; h++) {
+      const hd = -this.holes[h].holeDistance(dir);
+      if (hd > out.d) {
+        out.d = hd;
+        out.shore = false;
+        out.side = -1000;
+      }
+    }
     return out;
+  }
+
+  /**
+   * Cuts holes in the city's ground: where something poured over it stands high (the park's mound), the street ends in
+   * its feather under it, and `boundary` counts the hole as outside (inland).
+   */
+  setHoles(holes: readonly { holeDistance(dir: Vec3): number }[]): void {
+    this.holes = holes.slice();
   }
 
   /**

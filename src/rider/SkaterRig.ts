@@ -73,8 +73,18 @@ export interface RiderInput {
 type Listener = (e: BoardEvent) => void;
 
 export class SkaterRig {
-  readonly board: Skateboard;
-  readonly rider: Rider;
+  /** The board (a new one after `fresh`: read it through the rig, never keep it). */
+  get board(): Skateboard {
+    return this._board;
+  }
+  private _board: Skateboard;
+  private readonly makeSkateboard: (at: { x: number; y?: number; z: number }, yaw: number) => Skateboard;
+  /** The rider's animator (a new one after `fresh`: its push clips time the board's pushes). */
+  get rider(): Rider {
+    return this._rider;
+  }
+  private _rider: Rider;
+  private readonly clips: THREE.AnimationClip[];
   readonly avatar: RiderAvatar;
   /** The bear, when the bear rides (null for the headless stand-in or another avatar). */
   readonly bear: BearAvatar | null;
@@ -110,17 +120,22 @@ export class SkaterRig {
     this.input = input;
     this.model = model;
     parent.add(model);
-    this.board = new Skateboard({ RAPIER, world, park, at, yaw });
-    park.gateBoard?.(this.board);
-    // Mounted for good: what upstream's mount() ends in, without the hop or a walking player to hide.
-    this.board.riding = true;
-    this.board.input.hasDriver = true;
-    this.board.chassis.setRiderCollider(true);
+    this.makeSkateboard = (at, yaw) => {
+      const board = new Skateboard({ RAPIER, world, park, at, yaw });
+      park.gateBoard?.(board);
+      // Mounted for good: what upstream's mount() ends in, without the hop or a walking player to hide.
+      board.riding = true;
+      board.input.hasDriver = true;
+      board.chassis.setRiderCollider(true);
+      return board;
+    };
+    this._board = this.makeSkateboard(at, yaw);
 
     this.avatar = rider?.avatar ?? headlessAvatar();
     this.bear = this.avatar instanceof BearAvatar ? this.avatar : null;
-    this.rider = new Rider({ avatar: this.avatar, board: this.board, boardModel: model, clips: rider?.clips ?? headlessClips() });
-    this.rider.attach();
+    this.clips = rider?.clips ?? headlessClips();
+    this._rider = new Rider({ avatar: this.avatar, board: this.board, boardModel: model, clips: this.clips });
+    this._rider.attach();
     // A real rider is drawn with the board; the headless one only feeds the state machine and stays out of the scene.
     if (rider) parent.add(this.avatar.root);
 
@@ -199,6 +214,41 @@ export class SkaterRig {
   place(at: { x: number; y?: number; z: number }, yaw = 0): void {
     this.board.place(at, yaw);
     this.skateCamera.started = false;
+  }
+
+  /**
+   * A new board in place of this one, still at `at` facing `yaw`: nothing of the last ride comes along (drive and
+   * push cadence (the rider's animator is new too), pump, ollie and vert timers, grind cooldowns, the dead stop's window, the board's clock, the
+   * chassis's body and its contacts). `place` only moves the board. The rider, camera, sounds and scorer stay, and
+   * ride the new board, and the camera frames it at once; the tricks it may land (`unlocked`) and its buttons come
+   * along. A test calls this before
+   * each scripted ride, so a ride is the same whatever was ridden before it on the page.
+   */
+  fresh(at: { x: number; y?: number; z: number }, yaw = 0): void {
+    const old = this._board;
+    // The old body goes first: the new one then takes its place in the physics world's sets (handles are reused).
+    old.chassis.dispose();
+    const board = this.makeSkateboard(at, yaw);
+    board.unlocked = old.unlocked;
+    board.buttons = old.buttons;
+    this._board = board;
+    type Holder = { board: Skateboard };
+    for (const h of [this.skateCamera, this.audio, this.scorer] as unknown as Holder[]) h.board = board;
+    // A new animator too: the push clips' foot-down frame is what pushes (rider.js), so the old one's clip times would
+    // carry the last ride's push cadence over. The old one's actions leave the avatar's mixer.
+    const before = this._rider as unknown as { detach(): void; actions: Map<string, THREE.AnimationAction> };
+    before.detach();
+    for (const a of before.actions.values()) {
+      a.stop();
+      this.avatar.mixer.uncacheAction(a.getClip());
+      this.avatar.mixer.uncacheClip(a.getClip());
+    }
+    this._rider = new Rider({ avatar: this.avatar, board, boardModel: this.model, clips: this.clips });
+    this._rider.attach();
+    // The stick is read against the skate camera, which is posed when the rig is drawn: framed now, so the first tick
+    // steers by the new board's camera and not by where the last ride left it.
+    this.skateCamera.started = false;
+    this.render(1, 0);
   }
 
   dispose(): void {

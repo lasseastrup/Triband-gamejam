@@ -29,6 +29,8 @@ import { cubeCell } from './field';
 import { CityMap, type Boundary } from './cityMap';
 import { EDGE, PAINT, type EdgeHit, type Landform, type LandformMesh, type RailSpec, type SurfaceTag } from './types';
 import type { CityPlan } from '../city/sphere';
+import { SPOT_SHAPES, type Spot } from '../spots';
+import { PIECE_BLEND } from './squares';
 
 /**
  * The kerb: 8 cm (rolled up or down at speed without a slam, like the Loop's curbs; src/skate/GEOMETRY.md 4) with a
@@ -63,6 +65,9 @@ export const CITY_GROUND = {
  * between neighbouring blocks, and keeps the field a metre under the kerb's there, so no cell is cut finer for it.
  */
 const GAP = 1;
+/** Cube-map cells per face edge of the pieces' index, and how many times a mesh cell is halved round a piece. */
+const PIECE_CELLS = 40;
+const PIECE_DEPTH = 3;
 const BIG = 1000;
 /** Metres past the outline and the feather's end the surface still answers, for points a mesh chord puts there. */
 const SLACK = 0.02;
@@ -132,7 +137,8 @@ export class CityGround implements Landform {
   readonly reach: number;
   readonly shapeWidth = CITY_GROUND.shapeWidth;
   readonly bank = CITY_GROUND.bank;
-  readonly spots = [];
+  /** The skate pieces standing on the squares (squares.ts), set by the planner: the ground rises to each one's plane. */
+  spots: Spot[] = [];
   readonly rim: Vec3[] = [];
   readonly map: CityMap;
   readonly level: number;
@@ -159,6 +165,9 @@ export class CityGround implements Landform {
   private readonly cc: Vec3 = [0, 0, 0];
   /** The block of the last `field` answer (-1: carriageway). */
   private blk = -1;
+  /** The block nearest the last `field` call's point (its own, or the one whose kerb is nearest), and per block its district's colour slot. */
+  private nearBlk = -1;
+  private blockColour: Int8Array | null = null;
   /** Mesh tiles. */
   private readonly NF: number;
   private readonly NT: number;
@@ -168,6 +177,13 @@ export class CityGround implements Landform {
   private groups: { of: Int32Array; count: number; tiles: Map<number, number[]> } | null = null;
   private groupCache: (RailSpec[] | undefined)[] | null = null;
   private cover: Landform[] = [];
+  /**
+   * The pieces as the ground sees them, 9 numbers each: centre (unit), its forward (unit tangent), half extents across
+   * and along (true metres); and a cube-map index of them (cells of PIECE_CELLS per face edge).
+   */
+  private pc = new Float64Array(0);
+  private pStart = new Int32Array(6 * PIECE_CELLS * PIECE_CELLS + 1);
+  private pItems = new Int32Array(0);
   private meshes = new Map<number, LandformMesh>();
 
   constructor(
@@ -388,6 +404,7 @@ export class CityGround implements Landform {
     if (a0 === a1) {
       const st = this.state[c];
       this.blk = st;
+      this.nearBlk = st;
       return st >= 0 ? -BIG : BIG;
     }
     const px = dir[0];
@@ -456,15 +473,135 @@ export class CityGround implements Landform {
     for (let q = 0; q < nb; q++) {
       if (flags[q]) {
         this.blk = this.bItems[b0 + q] >> 1;
+        this.nearBlk = this.blk;
         // Inside, the kerb line lies the nearest edge's pavement beyond it: the field keeps falling inward.
         return -near - nearPav;
       }
     }
     this.blk = best <= 0 ? bestBlk : -1;
+    this.nearBlk = bestBlk;
     return best;
   }
 
+  /**
+   * The colour slot (DISTRICT_COLOURS) of the district whose block is nearest the last `field` call's point: kerbs,
+   * kerb rails and the pavement's paint take it, so the ground says which district you are in. -1: none.
+   */
+  nearColour(): number {
+    if (!this.blockColour) {
+      const plan = this.map.plan;
+      this.blockColour = Int8Array.from(plan.blocks.map((b) => plan.districts[b.district]?.colour ?? -1));
+    }
+    return this.nearBlk >= 0 ? this.blockColour[this.nearBlk] : -1;
+  }
+
+  /** The colour slot of the district nearest `p` (any length). */
+  colourAt(p: Vec3): number {
+    const l = Math.hypot(p[0], p[1], p[2]) || 1;
+    this.field([p[0] / l, p[1] / l, p[2] / l]);
+    return this.nearColour();
+  }
+
   /** The height of the street surface for kerb field `s` (`blk` set by `field`). */
+  /**
+   * How far the ground at `dir` rises over the level to meet a piece standing near it: to the piece's flat plane (its
+   * centre at the level) under its footprint grown by half a metre, blending back to 0 over PIECE_BLEND; where two
+   * blends meet they add (squares.ts keeps pieces far enough apart that no blend reaches another footprint). Allocation-free.
+   */
+  lift(dir: Vec3): number {
+    const c = cubeCell(dir[0], dir[1], dir[2], PIECE_CELLS);
+    const a = this.pStart[c];
+    const b = this.pStart[c + 1];
+    if (a === b) return 0;
+    const P = this.pc;
+    let best = 0;
+    for (let k = a; k < b; k++) {
+      const o = this.pItems[k] * 9;
+      // Only on the piece's own block: the blend ends at its outline (squares.ts keeps it inside).
+      if (P[o + 8] !== this.blk) continue;
+      const cx = P[o];
+      const cy = P[o + 1];
+      const cz = P[o + 2];
+      const cd = dir[0] * cx + dir[1] * cy + dir[2] * cz;
+      if (cd <= 0.5) continue;
+      // Gnomonic: the point on the piece's tangent plane under dir, in metres from its centre.
+      const gx = (dir[0] / cd - cx) * this.Rm;
+      const gy = (dir[1] / cd - cy) * this.Rm;
+      const gz = (dir[2] / cd - cz) * this.Rm;
+      const fx = P[o + 3];
+      const fy = P[o + 4];
+      const fz = P[o + 5];
+      const along = gx * fx + gy * fy + gz * fz;
+      // Across: the forward turned a quarter about the centre (c × f).
+      const across = gx * (cy * fz - cz * fy) + gy * (cz * fx - cx * fz) + gz * (cx * fy - cy * fx);
+      const ox = Math.max(0, Math.abs(across) - P[o + 6] - 0.5);
+      const oz = Math.max(0, Math.abs(along) - P[o + 7] - 0.5);
+      const out = Math.sqrt(ox * ox + oz * oz);
+      // On its own (grown) footprint a piece's plane is the ground: a neighbour's blend never lifts it.
+      if (out === 0) return this.level / cd - this.level;
+      if (out >= PIECE_BLEND) continue;
+      const u = out / PIECE_BLEND;
+      const w = 1 - u * u * (3 - 2 * u);
+      // Summed, not the larger: the larger of two blends is a crease where they cross, which a mesh cuts 2 cm under.
+      best += w * (this.level / cd - this.level);
+    }
+    return best;
+  }
+
+  /** True when the blend round a piece (where the ground curves) comes within `metres` of `dir` (mesh refinement). */
+  nearPiece(dir: Vec3, metres: number): boolean {
+    const c = cubeCell(dir[0], dir[1], dir[2], PIECE_CELLS);
+    const P = this.pc;
+    for (let k = this.pStart[c]; k < this.pStart[c + 1]; k++) {
+      const o = this.pItems[k] * 9;
+      const cd = dir[0] * P[o] + dir[1] * P[o + 1] + dir[2] * P[o + 2];
+      if (cd <= 0.5) continue;
+      const gx = (dir[0] / cd - P[o]) * this.Rm;
+      const gy = (dir[1] / cd - P[o + 1]) * this.Rm;
+      const gz = (dir[2] / cd - P[o + 2]) * this.Rm;
+      const along = gx * P[o + 3] + gy * P[o + 4] + gz * P[o + 5];
+      const across = gx * (P[o + 1] * P[o + 5] - P[o + 2] * P[o + 4]) + gy * (P[o + 2] * P[o + 3] - P[o] * P[o + 5]) + gz * (P[o] * P[o + 4] - P[o + 1] * P[o + 3]);
+      const ox = Math.abs(across) - P[o + 6] - 0.5;
+      const oz = Math.abs(along) - P[o + 7] - 0.5;
+      // Signed distance off the grown footprint (negative inside it).
+      const out = ox > 0 || oz > 0 ? Math.hypot(Math.max(0, ox), Math.max(0, oz)) : Math.max(ox, oz);
+      if (out > -metres && out < PIECE_BLEND + metres) return true;
+    }
+    return false;
+  }
+
+  /** The pieces standing on the city's ground (the planner's, from squares.ts): indexed for `lift`. */
+  setPieces(spots: Spot[], blocks: readonly number[]): void {
+    this.spots = spots;
+    const n = spots.length;
+    const pc = new Float64Array(n * 9);
+    const lists: number[][] = Array.from({ length: 6 * PIECE_CELLS * PIECE_CELLS }, () => []);
+    spots.forEach((sp, i) => {
+      const sh = SPOT_SHAPES[sp.kind];
+      pc.set([...sp.dir, ...sp.heading, sh.halfWidth, sh.halfLength, blocks[i]], i * 9);
+      const reach = Math.hypot(sh.halfWidth, sh.halfLength) + 0.5 + PIECE_BLEND;
+      // Every index cell whose centre is within the reach plus a cell's half diagonal.
+      const cellMax = (2 * this.Rm) / PIECE_CELLS;
+      const cos = Math.cos((reach + cellMax) / this.Rm);
+      const d: Vec3 = [0, 0, 0];
+      for (let f = 0; f < 6; f++) {
+        for (let a = 0; a < PIECE_CELLS; a++) {
+          for (let b = 0; b < PIECE_CELLS; b++) {
+            gridDir(f, a + 0.5, b + 0.5, PIECE_CELLS, d);
+            if (d[0] * sp.dir[0] + d[1] * sp.dir[1] + d[2] * sp.dir[2] > cos) lists[(f * PIECE_CELLS + a) * PIECE_CELLS + b].push(i);
+          }
+        }
+      }
+    });
+    const start = new Int32Array(lists.length + 1);
+    for (let c = 0; c < lists.length; c++) start[c + 1] = start[c] + lists[c].length;
+    const items = new Int32Array(start[lists.length]);
+    for (let c = 0; c < lists.length; c++) items.set(lists[c], start[c]);
+    this.pc = pc;
+    this.pStart = start;
+    this.pItems = items;
+  }
+
   private zone(s: number): number {
     if (s >= KERB.face) return this.road;
     const top = this.blk >= 0 ? this.blockLevel[this.blk] : this.level;
@@ -476,7 +613,7 @@ export class CityGround implements Landform {
   vertexHeight(d: Vec3, bd: number, shore: boolean, s: number): number {
     if (bd > SLACK && !shore) return this.level - EDGE.featherDrop * Math.min(1, bd / EDGE.featherWidth);
     this.field(d);
-    return this.zone(s);
+    return this.zone(s) + (s < 0 && this.blk >= 0 ? this.lift(d) : 0);
   }
 
   /** The poured radius at `dir` given its boundary distance `bd` (inland feather beyond it; shore: none). */
@@ -486,7 +623,8 @@ export class CityGround implements Landform {
       if (shore || bd > EDGE.featherWidth + SLACK) return NaN;
       return this.level - EDGE.featherDrop * Math.min(1, bd / EDGE.featherWidth);
     }
-    return this.zone(this.streetS(dir, bd));
+    const s = this.streetS(dir, bd);
+    return this.zone(s) + (s < 0 && this.blk >= 0 ? this.lift(dir) : 0);
   }
 
   /**
@@ -519,7 +657,8 @@ export class CityGround implements Landform {
     // ground left standing by the wall would poke up through the quay in the coarse triangles across the outline).
     if (b.d > 0 && b.shore) out.dip = this.level - EDGE.grassDrop - (this.seaRadius - CITY_GROUND.wallFoot);
     if (b.d < 0) {
-      out.surface = this.zone(this.streetS(dir, b.d));
+      const s = this.streetS(dir, b.d);
+      out.surface = this.zone(s) + (s < 0 && this.blk >= 0 ? this.lift(dir) : 0);
       out.sink = -b.d < EDGE.sinkBand ? EDGE.sink : EDGE.sinkDeep;
     }
     return true;
@@ -552,6 +691,8 @@ export class CityGround implements Landform {
       for (const p of b.ring) out.push(p[0] * this.R, p[1] * this.R, p[2] * this.R);
       for (let e = 0; e < b.roads.length; e++) out.push(b.roads[e], b.pavements[e]);
     }
+    out.push(this.spots.length);
+    for (const sp of this.spots) out.push(...sp.dir.map((v) => v * this.R), ...sp.heading);
     return out;
   }
 
@@ -808,7 +949,7 @@ export class CityGround implements Landform {
       if (len < 1.5) continue;
       const knots = simplify(pts, ch.closed, CITY_GROUND.knotTolerance, CITY_GROUND.knotMax);
       if (knots.length < (ch.closed ? 3 : 2)) continue;
-      rails.push({ name: `kerb ${g}.${rails.length}`, points: knots, closed: ch.closed, radius: KERB.railRadius, surfaceOffset: KERB.surfaceOffset, district: -1, kerb: true });
+      rails.push({ name: `kerb ${g}.${rails.length}`, points: knots, closed: ch.closed, radius: KERB.railRadius, surfaceOffset: KERB.surfaceOffset, district: this.colourAt(knots[knots.length >> 1]), kerb: true });
     }
     return rails;
   }
@@ -1175,6 +1316,8 @@ class TileBuilder {
     const m = hd + 0.1;
     const bc = this.map.boundary(mid, this.bd);
     if (bc.d > m + (bc.shore ? 0 : EDGE.featherWidth)) return false;
+    // Round a piece the ground blends up to its plane: cells of 0.6 m or less there keep the mesh on the function.
+    if (l < PIECE_DEPTH && this.g.nearPiece(mid, hd)) return true;
     const near = [false, false, Math.abs(bc.d) < m, !bc.shore && Math.abs(bc.d - EDGE.featherWidth) < m, Math.abs(bc.side) < m];
     if (bc.d < m) {
       const s = this.g.streetS(mid, bc.d);
@@ -1467,6 +1610,7 @@ class TileBuilder {
     const V = this.dirs.length / 3;
     const positions = new Float32Array(V * 3);
     const paint = new Uint8Array(V);
+    const district = new Int8Array(V);
     const d: Vec3 = [0, 0, 0];
     const g = this.g;
     for (let v = 0; v < V; v++) {
@@ -1476,6 +1620,9 @@ class TileBuilder {
       let r = this.foot.get(v);
       const bd = this.bv[v];
       if (r === undefined) r = g.vertexHeight(d, bd, this.shore[v] > 1e-3, this.sv[v]);
+      // (vertexHeight read the field unless the vertex is on the inland feather or the sea wall's foot.)
+      if (this.foot.has(v) || (bd > 1e-6 && this.shore[v] <= 1e-3)) g.field(d);
+      district[v] = g.nearColour();
       positions[v * 3] = d[0] * r;
       positions[v * 3 + 1] = d[1] * r;
       positions[v * 3 + 2] = d[2] * r;
@@ -1483,6 +1630,6 @@ class TileBuilder {
       paint[v] = this.foot.has(v) || bd > 1e-3 ? PAINT.rim : s <= 1e-4 ? PAINT.concrete : s >= KERB.face - 1e-4 ? PAINT.gap : PAINT.wall;
     }
     const tag: SurfaceTag = { name: `city ${this.f}.${this.i0}.${this.j0}`, transition: null, topRadius: null };
-    return { positions, paint, district: new Int8Array(V).fill(-1), parts: [{ tag, indices: Uint32Array.from(this.idx) }] };
+    return { positions, paint, district, parts: [{ tag, indices: Uint32Array.from(this.idx) }] };
   }
 }

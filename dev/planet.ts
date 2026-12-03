@@ -196,6 +196,7 @@ async function main(): Promise<void> {
     skater.render(alpha, frameDt);
     if (lookFrom) lookAtBoard(lookFrom);
     if (orbitView) orbitCamera(orbitView.view, orbitView.distance);
+    if (overheadView) overheadCamera(overheadView.dir, overheadView.metres, overheadView.tilt);
     if (!nearDetail) app.planet.uniforms.uNearDetail.value.y = 0;
     if (riderStates[riderStates.length - 1]?.state !== rig.riderState) {
       riderStates.push({ t: round(skater.time), state: rig.riderState });
@@ -224,6 +225,29 @@ async function main(): Promise<void> {
       drawFrame(0, PHYSICS_DT);
     }
     return state();
+  }
+
+  /**
+   * Tests: the camera `metres` over a direction of the planet looking down at it (tilted `tilt` metres back toward the
+   * planet's north so it reads as a view, not a map), or null: screenshots of a square, the park, a junction.
+   */
+  let overheadView: { dir: Vec3; metres: number; tilt: number } | null = null;
+  function overheadCamera(dir: Vec3, metres: number, tilt: number): void {
+    const centre = app.planet.uniforms.uPlanetCenter.value;
+    const toScene = app.planet.spin.matrixWorld;
+    const R = pw.R;
+    const r = world.groundRadius(dir) / R;
+    const at = new THREE.Vector3(dir[0] * r, dir[1] * r, dir[2] * r).applyMatrix4(toScene);
+    const up = at.clone().sub(centre).normalize();
+    const side = new THREE.Vector3(0, 1, 0).cross(up);
+    if (side.lengthSq() < 1e-6) side.set(1, 0, 0);
+    const back = up.clone().cross(side.normalize());
+    const unit = at.distanceTo(centre) / r / R;
+    app.camera.position.copy(at).addScaledVector(up, metres * unit).addScaledVector(back, tilt * unit);
+    app.camera.up.copy(back).negate();
+    app.camera.lookAt(at);
+    app.camera.near = Math.min(app.camera.near, 0.01);
+    app.camera.updateMatrixWorld();
   }
 
   /** Tests: the camera in orbit (screenshots of the whole planet), or null. */
@@ -359,7 +383,7 @@ async function main(): Promise<void> {
     const h0: Vec3 = [0, 1, 2].map((i) => forward[i] * Math.cos(a) + right[i] * Math.sin(a)) as Vec3;
     const h = normalize(sub3(h0, scale3(d, dot(h0, d))));
     void up;
-    skater.placeAt(scale3(d, r), h, o.speed ?? 0);
+    skater.placeAt(scale3(d, r), h, o.speed ?? 0, true);
     return { dir: d, heading: h };
   }
 
@@ -383,7 +407,7 @@ async function main(): Promise<void> {
     const d = normalize(start);
     // Dropped from the rail's height (the pad under it stands above the terrain): it settles before the crouch.
     const settle = 0.4;
-    skater.placeAt(scale3(d, Math.max(world.groundRadius(d), length(a) - 0.3) + 0.05), along, o.speed ?? 5);
+    skater.placeAt(scale3(d, Math.max(world.groundRadius(d), length(a) - 0.3) + 0.05), along, o.speed ?? 5, true);
     const hold = o.hold ?? 0.55;
     let t = -settle;
     input.override = (dt) => {
@@ -563,7 +587,7 @@ async function main(): Promise<void> {
   function placeLoop(s: number, t = 0, speed = 0, angle = 0) {
     const { dir, heading } = loopPoint(s, t);
     const h = turnTangent(dir, heading, (-angle * Math.PI) / 180);
-    skater.placeAt(scale3(dir, world.groundRadius(dir) + 0.05), h, speed);
+    skater.placeAt(scale3(dir, world.groundRadius(dir) + 0.05), h, speed, true);
     return { dir, heading: h, normal: normalize(cross(dir, h)) };
   }
 
@@ -669,6 +693,26 @@ async function main(): Promise<void> {
   }
 
   /** The Ring (its roads chained end to end, unit directions) and its right-hand lane's offset; null without a city. */
+  /**
+   * Where the Loop's paint can be seen: its gate (the first town knot, where the street meets the poured Loop) and
+   * the junction its town stretch passes closest to, as unit directions; null without a city.
+   */
+  function paintPlaces(): { gate: Vec3; junction: Vec3; arms: number } | null {
+    const loop = world.loop;
+    const plan = world.city;
+    if (!loop || !plan || world.loopTown < 2) return null;
+    let best = { d: Infinity, at: plan.junctions[0]?.dir ?? loop.knot(0), arms: 0 };
+    for (const j of plan.junctions) {
+      if (j.arms.length < 3) continue;
+      for (let i = 0; i < world.loopTown; i++) {
+        const k = loop.knot(i);
+        const d = Math.acos(Math.min(1, dot(k, j.dir))) * world.radius;
+        if (d < best.d) best = { d, at: j.dir, arms: j.arms.length };
+      }
+    }
+    return { gate: loop.knot(0), junction: best.at, arms: best.arms };
+  }
+
   function cityRing(): { line: Vec3[]; right: number; length: number } | null {
     const plan = world.city;
     if (!plan) return null;
@@ -786,7 +830,7 @@ async function main(): Promise<void> {
     const sign = city.field(moveAlong(up, across, side / R)) > city.field(moveAlong(up, across, -side / R)) ? 1 : -1;
     const d = moveAlong(up, across, (sign * side) / R);
     const settle = 0.1;
-    skater.placeAt(scale3(d, world.groundRadius(d) + 0.05), along, o.speed ?? 8);
+    skater.placeAt(scale3(d, world.groundRadius(d) + 0.05), along, o.speed ?? 8, true);
     const hold = o.hold ?? 0.25;
     let t = -settle;
     input.override = (dt) => {
@@ -895,6 +939,9 @@ async function main(): Promise<void> {
         /** A bowl's lip: metres from its centre along local +x. */
         lipX: typeof any.lipAt === 'function' ? round((any.lipAt as (phi: number) => number)(Math.PI / 2)) : null,
         length: typeof any.length === 'number' ? round(any.length) : null,
+        /** A park mound's top: its half length and its radius (metres). */
+        half: lf.kind === 'park' && typeof any.half === 'number' ? round(any.half) : null,
+        radius: lf.kind === 'park' && typeof any.radius === 'number' ? round(any.radius) : null,
         features: lf.kind === 'loop' && world.loop ? world.loop.features.map((f) => ({ ...f, s0: round(f.s0), s1: round(f.s1) })) : undefined,
       };
     });
@@ -913,7 +960,7 @@ async function main(): Promise<void> {
     const d = plane.toDir(x, z);
     const ahead = plane.toDir(x + hx * 0.5, z + hz * 0.5);
     const h = normalize(sub3(ahead, scale3(d, dot(ahead, d))));
-    skater.placeAt(scale3(d, world.groundRadius(d) + lift), h, speed);
+    skater.placeAt(scale3(d, world.groundRadius(d) + lift), h, speed, true);
     return { dir: d, heading: h, normal: normalize(cross(d, h)) };
   }
 
@@ -936,7 +983,7 @@ async function main(): Promise<void> {
    * anywhere on land; each hit on the terrain or a landform's surface (no props, spots or rails) against
    * `world.groundRadius`: the worst differences, and how many missed.
    */
-  function groundRays(n = 2000, seedR = 1) {
+  function groundRays(n = 2000, seedR = 1, near: Vec3 | null = null, metres = 8) {
     let x = seedR >>> 0 || 1;
     const rnd = () => (x = (Math.imul(x, 1664525) + 1013904223) >>> 0) / 4294967296;
     const allowed = new Set<number>([pw.terrainCollider.handle]);
@@ -946,7 +993,10 @@ async function main(): Promise<void> {
     let tries = 0;
     while (dirs.length < n && tries++ < n * 50) {
       let d: Vec3;
-      if (lfs.length && dirs.length % 2 === 0) {
+      if (near) {
+        // Round one place (a bowl, a piece): a random direction within `metres` of it.
+        d = moveAlong(near, turnTangent(near, anyTangent(near), rnd() * Math.PI * 2), (Math.sqrt(rnd()) * metres) / pw.R);
+      } else if (lfs.length && dirs.length % 2 === 0) {
         // Near a landform: a random direction near its centre (or a knot of a ribbon), kept within 10 m of poured ground.
         const lf = lfs[Math.floor(rnd() * lfs.length)];
         const rib = lf as unknown as { n?: number; knot?(i: number): Vec3 };
@@ -969,7 +1019,7 @@ async function main(): Promise<void> {
     let sum = 0;
     let hits = 0;
     let misses = 0;
-    const worstAt: { dir: Vec3; diff: number; poured: boolean }[] = [];
+    const worstAt: { dir: Vec3; diff: number; poured: boolean; terrain: boolean }[] = [];
     for (const d of dirs) {
       const g = world.groundRadius(d);
       const o = toFlat(f, scale3(d, g + 3));
@@ -988,7 +1038,7 @@ async function main(): Promise<void> {
       hits++;
       sum += Math.abs(diff);
       worst = Math.max(worst, Math.abs(diff));
-      if (Math.abs(diff) > 0.03) worstAt.push({ dir: d, diff: round(diff), poured: world.pouredDistance(d, 2) <= 0 });
+      if (Math.abs(diff) > 0.03) worstAt.push({ dir: d, diff: round(diff), poured: world.pouredDistance(d, 2) <= 0, terrain: (hit as unknown as { collider: { handle: number } }).collider.handle === pw.terrainCollider.handle });
     }
     worstAt.sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
     return { rays: dirs.length, hits, misses, worst: round(worst), mean: round6(sum / Math.max(1, hits)), over3cm: worstAt.length, worstAt: worstAt.slice(0, 8) };
@@ -1116,12 +1166,15 @@ async function main(): Promise<void> {
     /** Put the board at a planet direction, facing a planet tangent (null: any), on the ground and still. */
     place: (dir: Vec3, heading: Vec3 | null = null, speed = 0) => {
       const d = normalize(dir);
-      skater.placeAt(scale3(d, world.groundRadius(d) + 0.05), heading, speed);
+      skater.placeAt(scale3(d, world.groundRadius(d) + 0.05), heading, speed, true);
     },
     /** Put the board at a PM point (metres from the centre), facing `heading`, rolling at `speed`. */
-    placeAt: (pm: Vec3, heading: Vec3 | null, speed = 0) => skater.placeAt(pm, heading, speed),
+    placeAt: (pm: Vec3, heading: Vec3 | null, speed = 0) => skater.placeAt(pm, heading, speed, true),
     /** A respawn at a direction (or the first spawn point). */
-    spawn: (dir: Vec3 | null = null, heading: Vec3 | null = null) => skater.spawn(dir ?? world.spawnPoints[0], heading),
+    spawn: (dir: Vec3 | null = null, heading: Vec3 | null = null) => {
+      const d = normalize(dir ?? world.spawnPoints[0]);
+      skater.placeAt(scale3(d, world.groundRadius(d)), heading, 0, true);
+    },
     spotRun,
     railJump,
     /** The grind jump assist on or off (Featherless's GrindJumpAssist, GRIND.jumpAssist). */
@@ -1159,6 +1212,9 @@ async function main(): Promise<void> {
     loopPoint,
     loopPilot,
     placeLocal,
+    /** A landform's local (x, z) as a unit direction (landforms with a plane: plazas, bowls, the park). */
+    localDir: (id: number, x: number, z: number) => planeOf(id).toDir(x, z),
+    paintPlaces,
     groundRays,
     groundSpeed,
     seamPlan,
@@ -1166,7 +1222,7 @@ async function main(): Promise<void> {
     /** The board on the ground at a unit direction, heading along a tangent there, rolling at `speed`. */
     placeOn: (dir: Vec3, heading: Vec3, speed = 0) => {
       const h = normalize(sub3(heading, scale3(dir, dot(heading, dir))));
-      skater.placeAt(scale3(dir, world.groundRadius(dir) + 0.05), h, speed);
+      skater.placeAt(scale3(dir, world.groundRadius(dir) + 0.05), h, speed, true);
     },
     linePilotProgress: () => (pilot ? round(pilot.progress) : null),
     cityRing,
@@ -1243,6 +1299,10 @@ async function main(): Promise<void> {
         return v.z > 1 ? null : [(v.x + 1) / 2, (1 - v.y) / 2];
       });
     },
+    overhead: (dir: Vec3 | null, metres = 60, tilt = 20) => {
+      overheadView = dir ? { dir, metres, tilt } : null;
+    },
+    openGround: () => world.openGround,
     look: (offset: [number, number, number] | null) => {
       lookFrom = offset ? new THREE.Vector3(...offset) : null;
     },

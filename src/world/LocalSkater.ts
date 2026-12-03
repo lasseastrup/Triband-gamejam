@@ -132,16 +132,21 @@ export class LocalSkater {
     this.placeAt(scaleTo(d, this.world.world.groundRadius(d)), heading, 0);
   }
 
-  /** Puts the board at a PM point (on the ground or above it), facing the PM tangent `heading`, moving at `speed`. */
-  placeAt(pm: Vec3, heading: Vec3 | null, speed: number): void {
+  /**
+   * Puts the board at a PM point (on the ground or above it), facing the PM tangent `heading`, moving at `speed`.
+   * `fresh`: a new board (SkaterRig.fresh), so nothing of the last ride comes along; tests place this way. Without it
+   * (a respawn in the game) the board keeps its timers and cadence and is only moved.
+   */
+  placeAt(pm: Vec3, heading: Vec3 | null, speed: number, fresh = false): void {
     const R = this.world.R;
     const r = length(pm);
     const dir = normalize(pm);
     // A grind holds the board to its rail, which is somewhere else now: left on, it drags the board back across the
     // planet the next tick (a 'flew' bail every tick until the grind gives up). board.place leaves it on.
-    this.rig.board.grind.endGrind(false);
+    if (!fresh) this.rig.board.grind.endGrind(false);
     this.setFrame(spawnFrame(dir, heading, R), true);
-    this.rig.place({ x: 0, y: r - R, z: 0 }, 0);
+    if (fresh) this.rig.fresh({ x: 0, y: r - R, z: 0 }, 0);
+    else this.rig.place({ x: 0, y: r - R, z: 0 }, 0);
     if (speed !== 0) this.rig.board.chassis.setLinearVelocity(new THREE.Vector3(0, 0, speed));
     // The skate camera frames afresh behind the board (a cut, not a swing round from where it was).
     this.rig.skateCamera.warp();

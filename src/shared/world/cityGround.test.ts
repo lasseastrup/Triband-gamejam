@@ -53,7 +53,8 @@ describe.each(SEEDS)('the city of seed %i', (seed) => {
       if (w.landformAt(d) !== c) continue;
       const s = c.field(d);
       const g = w.groundRadius(d);
-      if (s <= -0.01 && Math.abs(g - c.level) > 1e-3 && !w.lotAt(d)) bad.push(`pavement ${(g - c.level).toFixed(3)} m off at s ${s.toFixed(2)}`);
+      // (Under and round a skate piece the pavement rises to the piece's plane: `lift`.)
+      if (s <= -0.01 && Math.abs(g - c.level - c.lift(d)) > 1e-3 && !w.lotAt(d)) bad.push(`pavement ${(g - c.level).toFixed(3)} m off at s ${s.toFixed(2)}`);
       if (s >= KERB.face + 0.01 && Math.abs(g - (c.level - KERB.height)) > 1e-3) bad.push(`carriageway ${(g - c.level).toFixed(3)} m at s ${s.toFixed(2)}`);
     }
     expect(bad.slice(0, 5)).toEqual([]);

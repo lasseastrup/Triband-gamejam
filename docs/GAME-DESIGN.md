@@ -160,8 +160,11 @@ The above is the first planet: a nature map with skate pieces on pads (`?terrafo
 rebuilt into a planet the skaters have poured, paved and built on. The game plays on the city now: its streets,
 kerbs and squares are poured, a building stands on every lot, lamps line the streets and the open ground has its
 benches, trees and market stalls. The Loop is the main street, and you start on a street. Between buildings the
-camera pulls in rather than end up inside one. Still to come: skate pieces on the squares, bowls in the park,
-paint, and a layout that looks grown rather than drawn. Where it is going:
+camera pulls in rather than end up inside one. Every square has something to skate, set out in lines: a kicker
+into a quarter pipe, ledges and manual pads, a street course on the big plaza, aisles of ledges at the market. The
+park is a concrete mound with pools sunk into its top, and the Loop is painted through town as one broad line with
+arrows. Still to come: raised medians to grind, dropped kerbs at the corners, and a layout that looks grown rather
+than drawn. Where it is going:
 
 1. **From orbit** you can tell at a glance who owns it: three quarters of it is city, with rings of streets round
    one big landmark, a concrete line right round the planet, bowls sunk in like craters, painted lines and coloured

@@ -17,7 +17,12 @@ import { aboveSea, awayFromLoop, clearOfHouses, clearOfLandforms, median } from 
 import { EDGE, PAINT, type EdgeHit, type Landform, type LandformKind, type LandformMesh, type Paint, type PlanContext, type RailSpec } from './types';
 import type { Spot } from '../spots';
 
-export type BowlShape = 'round' | 'peanut' | 'capsule';
+/**
+ * 'pool': a round bowl of POOL_LIP for the city's park. 5 m (the tightest lip GEOMETRY.md section 3 allows) left a
+ * floor 2.1 m across the middle: ridden from the middle at 7 m/s the first wall threw the board out over the lip.
+ */
+export const POOL_LIP = 5.5;
+export type BowlShape = 'round' | 'peanut' | 'capsule' | 'pool';
 
 export const BOWL = {
   /** The transition: radius and lip angle of the walls (GEOMETRY.md section 2: R 2-4 m, lip 70-80°). */
@@ -70,7 +75,7 @@ export class Bowl implements Landform {
 
   signature(): number[] {
     const P = this.plane;
-    return [...scale(P.up, this.R), ...scale(P.forward, this.R), ['round', 'peanut', 'capsule'].indexOf(this.shape), this.level, this.maxRho];
+    return [...scale(P.up, this.R), ...scale(P.forward, this.R), ['round', 'peanut', 'capsule', 'pool'].indexOf(this.shape), this.level, this.maxRho];
   }
 
   constructor(
@@ -83,6 +88,10 @@ export class Bowl implements Landform {
     /** The deck's level (radius, metres). */
     readonly level: number,
     readonly R: number,
+    /** The level deck round the lip (metres): BOWL.deck, less in the city's park where room is short. */
+    readonly deck: number = BOWL.deck,
+    /** The feather past the deck (0: none, the deck ends where something else takes over: the park's mound). */
+    readonly feather: number = EDGE.featherWidth,
   ) {
     this.plane = new TangentPlane(centre, forward, R);
     this.centre = this.plane.up;
@@ -108,10 +117,10 @@ export class Bowl implements Landform {
     }
     this.rho = rho;
     this.maxRho = Math.max(...rho);
-    this.reach = (this.maxRho + BOWL.deck + EDGE.shoulder + this.shapeWidth + 25) / R;
+    this.reach = (this.maxRho + this.deck + EDGE.shoulder + this.shapeWidth + 25) / R;
     for (let k = 0; k < 8; k++) {
       const phi = ((k + 0.5) / 8) * Math.PI * 2;
-      const r = this.lipAt(phi) + BOWL.deck + 1.2;
+      const r = this.lipAt(phi) + this.deck + 1.2;
       this.rim.push(this.plane.toDir(Math.sin(phi) * r, Math.cos(phi) * r));
     }
     if (id >= 0) this.buildCoping();
@@ -120,6 +129,8 @@ export class Bowl implements Landform {
   /** The outline's signed distance (metres, negative inside). */
   sdf(x: number, z: number): number {
     switch (this.shape) {
+      case 'pool':
+        return Math.hypot(x, z) - POOL_LIP;
       case 'round':
         return Math.hypot(x, z) - 8.5;
       case 'capsule': {
@@ -173,12 +184,12 @@ export class Bowl implements Landform {
   /** The surface at local (x, z), or NaN beyond the feather. */
   private at(x: number, z: number): number {
     const dist = Math.hypot(x, z);
-    if (dist > this.maxRho + BOWL.deck + EDGE.featherWidth + 0.01) return NaN;
+    if (dist > this.maxRho + this.deck + this.feather + 0.01) return NaN;
     const phi = Math.atan2(x, z);
     const e = dist - this.lipAt(phi);
     // (A millimetre of slack: the mesh puts its last ring on the feather's outer edge exactly.)
-    if (e > BOWL.deck + EDGE.featherWidth + 1e-3) return NaN;
-    if (e > BOWL.deck) return this.level - EDGE.featherDrop * Math.min(1, (e - BOWL.deck) / EDGE.featherWidth);
+    if (e > this.deck + this.feather + 1e-3) return NaN;
+    if (e > this.deck) return this.feather > 0 ? this.level - EDGE.featherDrop * Math.min(1, (e - this.deck) / this.feather) : this.level;
     if (e >= 0) return this.level;
     return this.level - this.depth(Math.max(0, -this.sdf(x, z)), phi);
   }
@@ -194,7 +205,7 @@ export class Bowl implements Landform {
     const [x, z] = l;
     const dist = Math.hypot(x, z);
     const e = dist - this.lipAt(Math.atan2(x, z));
-    out.d = e - BOWL.deck;
+    out.d = e - this.deck;
     out.slope = 0;
     out.dip = 0;
     if (out.d > EDGE.shoulder + this.shapeWidth + 25) return false;
@@ -203,17 +214,17 @@ export class Bowl implements Landform {
       out.surface = e >= 0 ? this.level : this.at(x, z);
       // The coarse ground under the hole lies below the floor, and under the deck near the lip deep too: a coarse
       // triangle's straight chord across the concave wall would otherwise stand above it.
-      out.sink = e >= 0 ? (e < BOWL.deck - BOWL.shallowBand ? BOWL.sink : EDGE.sink) : out.surface - (this.level - BOWL_DEPTH - BOWL.sink);
+      out.sink = e >= 0 ? (e < this.deck - BOWL.shallowBand ? BOWL.sink : EDGE.sink) : out.surface - (this.level - BOWL_DEPTH - BOWL.sink);
     }
     return true;
   }
 
   footprint(step: number, visit: (dir: Vec3, knot: number) => void): void {
-    const ext = this.maxRho + BOWL.deck + EDGE.featherWidth + 0.6;
+    const ext = this.maxRho + this.deck + this.feather + 0.6;
     for (let x = -ext; x <= ext + 1e-6; x += step) {
       for (let z = -ext; z <= ext + 1e-6; z += step) {
         const dist = Math.hypot(x, z);
-        if (dist - this.lipAt(Math.atan2(x, z)) > BOWL.deck + EDGE.featherWidth + 0.6) continue;
+        if (dist - this.lipAt(Math.atan2(x, z)) > this.deck + this.feather + 0.6) continue;
         visit(this.plane.toDir(x, z), -1);
       }
     }
@@ -246,9 +257,10 @@ export class Bowl implements Landform {
   }
 
   mesh(): LandformMesh {
-    const angles = this.outlineAngles(BOWL.step);
+    // (A pool's lip turns faster: a finer step round it keeps the wall's chords on the function.)
+    const angles = this.outlineAngles(this.shape === 'pool' ? BOWL.step / 2 : BOWL.step);
     const K = angles.length;
-    const outer = [0, 0.12, 0.5, 1.2, 2, BOWL.deck - LINE.in, BOWL.deck - LINE.out, BOWL.deck, BOWL.deck + EDGE.featherWidth];
+    const outer = [...new Set([0, 0.12, 0.5, 1.2, 2, this.deck - LINE.in, this.deck - LINE.out, this.deck, this.deck + this.feather].filter((v) => v <= this.deck + this.feather))].sort((a, b) => a - b);
     const inner = BOWL.wallRings + 1 + BOWL.floorRings;
     const positions: number[] = [];
     const paint: number[] = [];
@@ -289,8 +301,8 @@ export class Bowl implements Landform {
       for (const e of outer) {
         const x = sx * (rho + e);
         const z = cz * (rho + e);
-        positions.push(...this.plane.point(x, z, e > BOWL.deck ? this.at(x, z) : this.level));
-        paint.push(e > BOWL.deck + 1e-3 ? PAINT.rim : e >= BOWL.deck - LINE.in - 1e-3 && e <= BOWL.deck - LINE.out + 1e-3 ? PAINT.line : PAINT.concrete);
+        positions.push(...this.plane.point(x, z, e > this.deck ? this.at(x, z) : this.level));
+        paint.push(e > this.deck + 1e-3 ? PAINT.rim : e >= this.deck - LINE.in - 1e-3 && e <= this.deck - LINE.out + 1e-3 ? PAINT.line : PAINT.concrete);
       }
     }
     const bowlIdx: number[] = [];
@@ -337,7 +349,7 @@ export class Bowl implements Landform {
 }
 
 const SHAPES: BowlShape[] = ['round', 'peanut', 'capsule'];
-const SHAPE_NAMES: Record<BowlShape, string> = { round: 'Round Bowl', peanut: 'Peanut Bowl', capsule: 'Capsule Bowl' };
+const SHAPE_NAMES: Record<BowlShape, string> = { round: 'Round Bowl', peanut: 'Peanut Bowl', capsule: 'Capsule Bowl', pool: 'Pool' };
 
 export const bowlKind: LandformKind = {
   kind: 'bowl',

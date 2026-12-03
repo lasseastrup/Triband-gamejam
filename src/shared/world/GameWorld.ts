@@ -16,7 +16,7 @@ import { CityGround, Fingerprint, KERB, LandformField, planLandforms, type Distr
 import { lotAxes, lotContains, lotPoint, type Lot, type LotAxes } from './lots';
 import { cubeCell } from './landforms/field';
 import { worldSpec, type WorldSpec } from './spec';
-import { openGroundOf, type OpenGround } from './landforms/openGround';
+import type { OpenGround } from './landforms/openGround';
 import { layoutSpots, SPOT_SHAPES, SPOT_SKIRT, type Spot } from './spots';
 
 /** The sea is out of bounds, so play happens on one connected landmass; these say when it is big enough. */
@@ -282,7 +282,6 @@ export class GameWorld {
         this.cityIndex = new CityIndex(city);
         this.lots = city.lots;
         this.indexLots();
-        this.openGround = openGroundOf(city);
       }
       const plan = planLandforms({ ...this.planWorld(), city }, spec.params.seed);
       this.landforms = plan.landforms;
@@ -290,6 +289,7 @@ export class GameWorld {
       this.districts = plan.districts;
       this.loop = plan.loop;
       this.loopTown = plan.loopTown;
+      this.openGround = plan.openGround;
       // The city replaces the villages: their houses and towers go with them (grade() takes them out of the props).
       if (city) this.villages = [];
       this.terraformNotes = plan.notes;

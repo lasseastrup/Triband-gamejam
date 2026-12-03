@@ -45,6 +45,10 @@ export interface OpenGround {
   mouths: { dir: Vec3; length: number }[];
   /** Lots standing on it (a landmark), ids into `plan.lots`: the circle keeps clear of them. */
   lots: number[];
+  /** How many skate pieces stand on it (squares.ts). */
+  pieces: number;
+  /** The market only: where its stalls stand, as lines end to end (unit directions); keep pieces 1.2 m off them. */
+  rows?: [Vec3, Vec3][];
 }
 
 /** Every open block of the plan, in block order. */
@@ -75,12 +79,12 @@ export function openGroundOf(plan: CityPlan): OpenGround[] {
       if (lb === b.id) lots.push(li);
     });
     const holes = lots.map((li) => lotQuad(ch!, plan.lots[li]).flat());
-    out.push({ ...measure(out.length, kind, b.id, b.cell, b.district, b.area, b.outline, b.roads, ch, holes), lots });
+    out.push({ ...measure(out.length, kind, b.id, b.cell, b.district, b.area, b.outline, b.roads, ch, holes), lots, pieces: 0 });
   }
   return out;
 }
 
-function measure(id: number, kind: OpenKind, block: number, cell: number, district: number, area: number, poly: number[], roads: number[], ch: CityChart, holes: number[][]): Omit<OpenGround, 'lots'> {
+function measure(id: number, kind: OpenKind, block: number, cell: number, district: number, area: number, poly: number[], roads: number[], ch: CityChart, holes: number[][]): Omit<OpenGround, 'lots' | 'pieces' | 'rows'> {
   const n = poly.length / 2;
   // Area moments of the polygon (chart metres): its centroid and principal axis.
   let A = 0;
@@ -112,7 +116,9 @@ function measure(id: number, kind: OpenKind, block: number, cell: number, distri
     szz += (z0 * z0 + z0 * z1 + z1 * z1) * c;
     sxz += (x0 * z1 + 2 * x0 * z0 + 2 * x1 * z1 + x1 * z0) * c;
   }
-  const theta = 0.5 * Math.atan2(2 * (sxz / 2), sxx - szz);
+  // Snapped (1e-4 rad), so a last bit never turns the axis: where the moments tie (a round block) atan2 is still
+  // a function of the same snapped numbers on every machine.
+  const theta = Math.round(0.5 * Math.atan2(Math.round(sxz * 1e3) / 1e3, Math.round((sxx - szz) * 1e3) / 1e3) * 1e4) / 1e4;
   const ax = Math.cos(theta);
   const az = Math.sin(theta);
   let lo = Infinity;
@@ -130,18 +136,14 @@ function measure(id: number, kind: OpenKind, block: number, cell: number, distri
     whi = Math.max(whi, v);
   }
   const k = ch.scaleAt(cx, cz);
-  // The largest circle: a coarse grid over the box, then finer round the best.
-  let best = -Infinity;
-  let bx = cx;
-  let bz = cz;
-  const tryAt = (x: number, z: number) => {
+  // The largest circle, as a continuous function of the outline (an argmax over a grid flips between near-equal
+  // points on a last bit, and a rectangle's medial axis is a whole ridge of equals): the centroid of the grid points
+  // within 15 % of the best clearance, weighted by how far they are over that, so a point crossing in or out moves
+  // it by nothing. Its clearance is then measured where it lands.
+  const room = (x: number, z: number): number => {
     let d = inside(poly, x, z) ? edgeDistance(poly, x, z) : -1;
     for (const h of holes) d = inside(h, x, z) ? -1 : Math.min(d, edgeDistance(h, x, z));
-    if (d > best) {
-      best = d;
-      bx = x;
-      bz = z;
-    }
+    return d;
   };
   let minX = Infinity;
   let maxX = -Infinity;
@@ -153,12 +155,48 @@ function measure(id: number, kind: OpenKind, block: number, cell: number, distri
     minZ = Math.min(minZ, poly[i * 2 + 1]);
     maxZ = Math.max(maxZ, poly[i * 2 + 1]);
   }
-  const step = Math.max(0.5, Math.max(maxX - minX, maxZ - minZ) / 40);
-  for (let x = minX + step / 2; x < maxX; x += step) for (let z = minZ + step / 2; z < maxZ; z += step) tryAt(x, z);
-  for (let s = step / 2; s > 0.02; s /= 2) {
-    const x0 = bx;
-    const z0 = bz;
-    for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) tryAt(x0 + i * s, z0 + j * s);
+  const G = 28;
+  const pts: number[] = [];
+  let top = 0;
+  for (let i = 0; i < G; i++) {
+    for (let j = 0; j < G; j++) {
+      const x = minX + ((i + 0.5) / G) * (maxX - minX);
+      const z = minZ + ((j + 0.5) / G) * (maxZ - minZ);
+      const d = room(x, z);
+      if (d <= 0) continue;
+      pts.push(x, z, d);
+      if (d > top) top = d;
+    }
+  }
+  let sw = 0;
+  let bx = cx;
+  let bz = cz;
+  let sx = 0;
+  let sz = 0;
+  for (let q = 0; q < pts.length; q += 3) {
+    const w = (pts[q + 2] - 0.85 * top) ** 2;
+    if (pts[q + 2] <= 0.85 * top) continue;
+    sw += w;
+    sx += pts[q] * w;
+    sz += pts[q + 1] * w;
+  }
+  if (sw > 0) {
+    bx = sx / sw;
+    bz = sz / sw;
+  }
+  let best = room(bx, bz);
+  if (best < 0.5 * top) {
+    // A ring (the middle plaza round its landmark): out from the centroid along the long axis to the widest place.
+    let bt = 0;
+    for (let t = 0; t < maxX - minX + maxZ - minZ; t += 0.1) {
+      const d = room(bx + ax * t, bz + az * t);
+      if (d > best) {
+        best = d;
+        bt = t;
+      }
+    }
+    bx += ax * bt;
+    bz += az * bt;
   }
   const centre = ch.toDir(bx, bz);
   const ahead = ch.toDir(bx + ax, bz + az);

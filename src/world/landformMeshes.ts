@@ -4,6 +4,8 @@ import { toonGradient } from '@engine/render/look.js';
 import { GROUND_GROUPS, RAIL_GROUPS } from '../skate/chassis.js';
 import { Rail } from '../skate/rail.js';
 import { SHADOW_LAYER } from '../render/SunShadow';
+import { cityPaint } from './cityPaint';
+import type { GameWorld } from '../shared/world';
 import { CityGround, DISTRICT_COLOURS, PAINT, type Landform, type RailSpec } from '../shared/world/landforms';
 
 import type { PlanetPark, PlanetRail } from './PlanetPark';
@@ -236,7 +238,8 @@ export function buildLandforms(
   body: RAPIER.RigidBody,
   landforms: readonly Landform[],
   park: PlanetPark,
-  options: { lazyCity?: boolean } = {},
+  /** `paint`: the world whose city gets its street paint (cityPaint.ts), drawn only. */
+  options: { lazyCity?: boolean; paint?: GameWorld } = {},
 ): BuiltLandforms {
   const group = new THREE.Group();
   group.name = 'Landforms';
@@ -318,13 +321,34 @@ export function buildLandforms(
   };
   add(positions, colours, indices, 'LandformSurfaces', false);
   add(tubePositions, tubeColours, tubeIndices, 'LandformRails', true);
+  let paintTriangles = 0;
+  if (options.paint) {
+    const p = cityPaint(options.paint);
+    if (p.indices.length) {
+      // Lifted a centimetre and offset in depth: paint never fights the street under it.
+      const pm = new THREE.MeshToonMaterial({ vertexColors: true, gradientMap: toonGradient(), polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -4 });
+      disposables.push(pm);
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(Float32Array.from(p.positions), 3));
+      g.setAttribute('color', new THREE.BufferAttribute(Float32Array.from(p.colours), 3));
+      g.setIndex(new THREE.BufferAttribute(Uint32Array.from(p.indices), 1));
+      g.computeVertexNormals();
+      g.computeBoundingSphere();
+      disposables.push(g);
+      const mesh = new THREE.Mesh(g, pm);
+      mesh.name = 'CityPaint';
+      mesh.receiveShadow = true;
+      group.add(mesh);
+      paintTriangles = p.indices.length / 3;
+    }
+  }
   return {
     group,
     colliders,
     rails,
     city,
     get triangles() {
-      return (indices.length + tubeIndices.length) / 3 + (city?.triangles ?? 0);
+      return (indices.length + tubeIndices.length) / 3 + paintTriangles + (city?.triangles ?? 0);
     },
     dispose: () => {
       city?.close();

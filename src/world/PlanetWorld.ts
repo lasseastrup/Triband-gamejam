@@ -98,7 +98,7 @@ export class PlanetWorld {
     this.visuals.add(this.spots.group);
     const spotsMs = performance.now() - t0;
     t0 = performance.now();
-    this.landforms = buildLandforms(RAPIER, this.physics, this.planetBody, world.landforms, this.park, { lazyCity: true });
+    this.landforms = buildLandforms(RAPIER, this.physics, this.planetBody, world.landforms, this.park, { lazyCity: true, paint: world });
     this.visuals.add(this.landforms.group);
     this.buildMs = { terrain: terrainMs, props: propsMs, spots: spotsMs, landforms: performance.now() - t0 };
     this.setFrame(this.frame);

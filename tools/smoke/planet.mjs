@@ -596,6 +596,10 @@ async function terraformed({ browser, base }) {
       const least = Math.min(...builds);
       (least <= 1500 ? c.pass : c.fail)(`seed ${seed}: the shared world builds in ${least} ms, the least of ${builds.join(', ')} (budget 1500)`);
 
+      // The same ride, whatever was ridden before: the wild bowl ridden first thing on the page, after the rays and
+      // spawns, and after a lap (`sameRide`), compared at the end of the lap part.
+      const sameBowl = want('same') ? (lfs.find((l) => l.kind === 'bowl' && l.shape !== 'pool') ?? lfs.find((l) => l.kind === 'bowl')) : null;
+      const same = sameBowl ? [await sameRide(page, sameBowl, 'alone')] : [];
       // Ground truth: the colliders and groundRadius agree.
       if (want('rays')) {
         const rays = await g(page, () => window.__game.groundRays(3000, 7));
@@ -615,6 +619,7 @@ async function terraformed({ browser, base }) {
           `seed ${seed}: a 3 s push from each of the first spawns: ${n.spawnRuns.map((r) => `${r.metres} m${r.walls ? `, ${r.walls} wall hits` : ''}`).join('; ')}`,
         );
       }
+      if (sameBowl && (want('rays') || want('spawns'))) same.push(await sameRide(page, sameBowl, 'after the rays and spawns'));
       // From orbit, on the day side and at the terminator.
       if (want('orbit')) {
         for (const view of ['day', 'terminator']) {
@@ -630,6 +635,15 @@ async function terraformed({ browser, base }) {
         const L = n.lap;
         (L.progress >= loop.length && L.offLoop === 0 && L.maxOff <= 3 && L.bails === 0 && L.minSpeed >= 5 ? c.pass : c.fail)(
           `seed ${seed}: a lap of the Loop (${loop.length} m) on the autopilot: ${L.progress} m in ${L.seconds} s, at most ${L.maxOff} m off its centre line, ${L.offLoop} ticks off it${L.firstOff ? ` (first ${JSON.stringify(L.firstOff)})` : ''}, slowest ${L.minSpeed} m/s (at s ${L.slowAt}), ${L.bails} bails, ${L.walls} wall impacts, ${L.airTicks} ticks in the air`,
+        );
+        if (sameBowl) same.push(await sameRide(page, sameBowl, 'after a lap'));
+      }
+      if (same.length > 1) {
+        n.same = same;
+        const first = same[0];
+        const differ = same.filter((r) => r.events !== first.events || r.end !== first.end);
+        (differ.length === 0 ? c.pass : c.fail)(
+          `seed ${seed}: bowl ${sameBowl.id} ridden ${same.map((r) => r.label).join(', ')}: ${differ.length === 0 ? `the same ride every time (${first.count} events, first pop at ${first.firstPop} s, ends at r ${first.end})` : same.map((r) => `${r.label}: first pop ${r.firstPop} s, ${r.count} events, ends at ${r.end}${r === first || differ.includes(r) ? '' : ' (same)'}`).join('; ')}`,
         );
       }
       // Seams: on and off the Loop's poured edge.
@@ -655,7 +669,8 @@ async function terraformed({ browser, base }) {
       }
       // A bowl: wall to wall, an air back in, the coping.
       if (want('bowl')) {
-        const bowl = lfs.find((l) => l.kind === 'bowl');
+        // A wild bowl (the park's pool is ridden in squareChecks).
+        const bowl = lfs.find((l) => l.kind === 'bowl' && l.shape !== 'pool') ?? lfs.find((l) => l.kind === 'bowl');
         if (!bowl) c.fail(`seed ${seed}: no bowl`);
         else {
           n.bowl = await bowlChecks(page, c, seed, bowl, shot);
@@ -663,6 +678,8 @@ async function terraformed({ browser, base }) {
       }
       // The city: the Ring lapped, kerbs met and a kerb grinded round a corner.
       if (hasCity && want('city')) n.city = await cityChecks(page, c, seed, shot);
+      // The city's skate shapes: square lines, a ledge, the park; and the paint and kerbs from above.
+      if (hasCity && want('squares')) n.squares = await squareChecks(page, c, seed, shot);
       // A plaza: the jump assist on a flat bar on level ground (a planet with a city has no plazas: its squares are).
       if (!hasCity && want('plaza')) {
         const spots = await g(page, () => window.__game.spots());
@@ -924,6 +941,215 @@ async function cityChecks(page, c, seed, shot) {
   return out;
 }
 
+/** Pieces a board rolls over (or into and back) without an ollie: what a line can be ridden through on the ground. */
+const ROLL_OVER = new Set(['manual', 'kicker', 'rollers', 'funbox', 'spine', 'pyramid', 'quarter', 'bigQuarter', 'miniramp']);
+
+/**
+ * The city's skate shapes (landforms/squares.ts, landforms/park.ts) and its paint (src/world/cityPaint.ts), every place
+ * found from the world (its open ground, spots and landforms), never from a seed's coordinates:
+ * - a square's line ridden into its quarter pipe, turned there and rolled back out, with no bail and no wall hit;
+ * - a ledge on a square grinded;
+ * - the park: its pool bowl wall to wall (bowlChecks), and the mound ridden across, up a bank, over the deck, down;
+ * - screenshots from above: the middle plaza, a square, the big plaza, the market, the park, the Loop's paint at a
+ *   junction and at a gate, the kerbs' district colours, and high over the centre and the park.
+ */
+async function squareChecks(page, c, seed, shot) {
+  const out = {};
+  const G = (fn, arg) => g(page, fn, arg);
+  const lfs = await G(() => window.__game.landforms());
+  const cityId = lfs.find((l) => l.kind === 'city')?.id;
+  const open = await G(() => window.__game.openGround().map((o) => ({ id: o.id, kind: o.kind, centre: o.centre, radius: o.radius, pieces: o.pieces })));
+  const spots = (await G(() => window.__game.spots())).filter((s) => s.landform === cityId);
+  const count = open.reduce((o, x) => ({ ...o, [x.kind]: (o[x.kind] ?? 0) + 1 }), {});
+  out.pieces = spots.length;
+  out.open = count;
+  (spots.length > 0 ? c.pass : c.fail)(
+    `seed ${seed}: ${spots.length} pieces on the city's open ground (${Object.entries(count)
+      .map(([k, v]) => `${v} ${k}`)
+      .join(', ')})`,
+  );
+  const look = async (dir, metres, tilt, name) => {
+    await G((a) => window.__game.overhead(a.dir, a.metres, a.tilt), { dir, metres, tilt });
+    await page.waitForTimeout(300);
+    await shot(name);
+    await G(() => window.__game.overhead(null));
+  };
+  const near = (a, b) => Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
+  // The open places from above.
+  for (const kind of ['middle', 'bigPlaza', 'market']) {
+    const o = open.find((x) => x.kind === kind);
+    if (o) await look(o.centre, Math.max(30, o.radius * 2.6), Math.max(10, o.radius), kind);
+  }
+
+  // A square's line: the longest end of one that rolls (no rail or ledge in it) into its quarter pipe.
+  const lines = new Map();
+  for (const s of spots) if (s.line >= 1000) lines.set(s.line, [...(lines.get(s.line) ?? []), s]);
+  let pick = null;
+  for (const [line, list] of lines) {
+    if (list.length < 1) continue;
+    const ends = list.filter((s) => s.kind === 'quarter' || s.kind === 'bigQuarter');
+    if (!ends.length) continue;
+    const end = ends[0];
+    // Along the line toward its quarter: the pieces in order of distance from it, farthest first.
+    const order = [...list].sort((a, b) => near(b.dir, end.dir) - near(a.dir, end.dir));
+    let from = order.length - 1;
+    while (from > 0 && ROLL_OVER.has(order[from - 1].kind)) from--;
+    const run = order.slice(from);
+    const where = open.reduce((best, o) => (near(o.centre, end.dir) < near(best.centre, end.dir) ? o : best), open[0]);
+    const score = run.length + (where.kind === 'square' ? 0.5 : 0);
+    if (!pick || score > pick.score) pick = { line, run, all: order.map((s) => s.kind), where, score };
+  }
+  if (!pick) c.fail(`seed ${seed}: no square line ends in a quarter pipe`);
+  else {
+    await look(pick.where.centre, Math.max(30, pick.where.radius * 2.6), 12, 'square');
+    const first = pick.run[0];
+    const end = pick.run[pick.run.length - 1];
+    // From 3 m before the first piece of the run (in the gap before it), straight at the quarter.
+    const ride = await G(
+      (a) => {
+        const W = window.__game;
+        const R = W.state().R;
+        const unit = (v) => v.map((x) => x / Math.hypot(...v));
+        const toward = (d, to) => {
+          const k = d[0] * to[0] + d[1] * to[1] + d[2] * to[2];
+          return unit(to.map((x, i) => x - d[i] * k));
+        };
+        const single = a.first.i === a.end.i;
+        const h = single ? unit(a.end.heading) : toward(a.first.dir, a.end.dir);
+        const back = single ? 8 : 3 + a.firstHalf;
+        const start = unit(a.first.dir.map((x, i) => x - (h[i] * back) / R));
+        W.placeOn(start, toward(start, a.end.dir), 6.5);
+        // Pushed down the line at 6.5 m/s (a board coasting loses it to the kicker and the rolling), on its own from the
+        // quarter pipe's foot.
+        const metres = Math.acos(Math.min(1, start[0] * a.end.dir[0] + start[1] * a.end.dir[1] + start[2] * a.end.dir[2])) * R;
+        const line = [];
+        for (let m = 0; m <= metres; m += 1) {
+          const t = m / metres;
+          line.push(unit(start.map((x, i) => x * (1 - t) + a.end.dir[i] * t)));
+        }
+        W.linePilot({ line, closed: false, right: 0, speed: 6.5 });
+        W.record(true);
+        return { start, metres };
+      },
+      { first, end, firstHalf: first.kind === 'quarter' || first.kind === 'bigQuarter' ? 0 : { manual: 3, kicker: 1.8, rollers: 2.9, funbox: 6.4, spine: 2.5, pyramid: 4.3, miniramp: 6.5 }[first.kind] ?? 3 },
+    );
+    const foot = ({ quarter: 2.6, bigQuarter: 3.1 }[end.kind] ?? 2.6) + 1;
+    const t0 = (await state(page)).time;
+    let shotTaken = false;
+    for (;;) {
+      const x = await G(() => window.__game.advance(0.1));
+      if (!shotTaken && x.time > t0 + 1.4) {
+        await shot('square-line');
+        shotTaken = true;
+      }
+      if (near(x.dir, end.dir) * x.R < foot || x.time > t0 + ride.metres / 4 + 3) break;
+    }
+    await G(() => window.__game.linePilot(null));
+    await runGameTime(page, 4);
+    if (!shotTaken) await shot('square-line');
+    const { ticks, events } = await G(() => ({ ticks: window.__game.recorded(), events: window.__game.recordedEvents() }));
+    await G(() => window.__game.record(false));
+    const bails = events.filter((e) => e.type.startsWith('bail')).length;
+    const walls = impacts(events).filter(([, up]) => up < 0.5);
+    const dists = ticks.map((x) => near(x.d, end.dir) * x.r);
+    const closest = Math.min(...dists);
+    const at = dists.indexOf(closest);
+    const back = Math.max(...dists.slice(at)) - closest;
+    const floor = ticks[0].r;
+    const climb = Math.max(...ticks.map((x) => x.r)) - floor;
+    out.line = { kinds: pick.all, ridden: pick.run.map((s) => s.kind), square: pick.where.kind, bails, walls: walls.length, climb: round(climb, 2), rolledBack: round(back, 1) };
+    out.line.trace = ticks.filter((_, i) => i % 10 === 0).map((x, i) => `${round(dists[i * 10], 1)}m/${round(x.r - floor, 1)}@${round(x.speed, 1)}${x.airborne ? 'A' : ''}`).join(' ');
+    (bails === 0 && walls.length === 0 && back >= 4 ? c.pass : c.fail)(
+      `seed ${seed}: a ${pick.where.kind}'s line (${pick.all.join(' → ')}) ridden ${pick.run.map((s) => s.kind).join(' → ')} at 6.5 m/s: ${bails} bails, ${walls.length} wall hits${walls.length ? ` (${walls.map(([v, u]) => `${v} m/s up ${u}`).join('; ')})` : ''}, ${out.line.climb} m up the ${end.kind}, then ${out.line.rolledBack} m back out; metres to it/height@speed every 0.2 s: ${out.line.trace}`,
+    );
+  }
+
+  // A ledge (or a rail) on a square, grinded.
+  const ledge = spots.find((s) => s.kind === 'ledge' && s.rails.length) ?? spots.find((s) => s.kind === 'rail' && s.rails.length);
+  if (!ledge) c.fail(`seed ${seed}: no ledge or rail on the squares`);
+  else {
+    const r = await grindOnto(page, ledge.rails[0]);
+    out.grind = { kind: ledge.kind, rail: ledge.rails[0].name, ...r };
+    (r.locked && (r.seconds ?? 0) >= 0.3 ? c.pass : c.fail)(
+      `seed ${seed}: a ${ledge.kind} on a square grinded (${ledge.rails[0].name}): ${r.locked ? `locked (${r.style}) for ${r.seconds} s, ${r.off ? 'off at the end' : 'still on'}` : 'never locked'}`,
+    );
+  }
+
+  // The park.
+  const mound = lfs.find((l) => l.kind === 'park');
+  if (!mound) c.pass(`seed ${seed}: no park on this planet (its park cell has no room for a mound: said, not failed)`);
+  else {
+    const pools = lfs.filter((l) => l.kind === 'bowl' && l.shape === 'pool');
+    out.park = { bowls: pools.length };
+    const centre = await G((id) => window.__game.localDir(id, 0, 0), mound.id);
+    await look(centre, (mound.half + mound.radius) * 2 + 30, 18, 'park');
+    if (pools.length) await look(await G((id) => window.__game.localDir(id, 0, 0), pools[0].id), 9, 3, 'park-pool');
+    // Ground truth round the park: its colliders against groundRadius (the city's ground is cut under the mound).
+    const rays = await G((a) => window.__game.groundRays(1500, 11, a.centre, a.metres), { centre, metres: mound.half + mound.radius + 8 });
+    out.park.rays = rays;
+    (rays.misses === 0 && rays.worst <= GROUND_TRUTH ? c.pass : c.fail)(
+      `seed ${seed}: ${rays.rays} rays down onto the park: worst ${rays.worst} m from groundRadius (mean ${rays.mean}), ${rays.over3cm} over 3 cm, ${rays.misses} missed${rays.worstAt.length ? `; worst at ${JSON.stringify(rays.worstAt.slice(0, 3))}` : ''}`,
+    );
+    if (pools.length) out.park.bowl = await bowlChecks(page, c, seed, pools[0], (w) => shot(`park-${w}`));
+    // Across the mound along its short axis, over the deck beside a bowl (a deck chord): up a bank, over, down.
+    const z = mound.half + mound.radius - 1;
+    const reach = Math.sqrt(Math.max(0, mound.radius * mound.radius - (mound.radius - 1) ** 2)) + 6 + 1 + 4;
+    const line = await G(
+      (a) => {
+        const W = window.__game;
+        const pts = [];
+        for (let x = -a.reach; x <= a.reach + 1e-9; x += 1) pts.push(W.localDir(a.id, x, a.z));
+        W.placeOn(pts[0], pts[2].map((v, i) => v - pts[0][i]), 7);
+        W.linePilot({ line: pts, closed: false, right: 0, speed: 7 });
+        W.record(true);
+        return pts;
+      },
+      { id: mound.id, z, reach },
+    );
+    const t0 = (await state(page)).time;
+    let progress = 0;
+    for (;;) {
+      const x = await G(() => ({ time: window.__game.advance(1).time, progress: window.__game.linePilotProgress() }));
+      progress = x.progress;
+      if (progress >= 2 * reach - 2 || x.time > t0 + 12) break;
+    }
+    const { ticks, events } = await G(() => ({ ticks: window.__game.recorded(), events: window.__game.recordedEvents() }));
+    await G(() => {
+      window.__game.linePilot(null);
+      window.__game.record(false);
+    });
+    void line;
+    const bails = events.filter((e) => e.type.startsWith('bail')).length;
+    const walls = impacts(events).filter(([, up]) => up < 0.5);
+    const rise = Math.max(...ticks.map((x) => x.r)) - ticks[0].r;
+    out.park.crossing = { metres: round(progress, 1), of: round(2 * reach, 1), bails, walls: walls.length, rise: round(rise, 2), air: ticks.filter((x) => x.airborne).length };
+    (progress >= 2 * reach - 2 && bails === 0 && walls.length === 0 ? c.pass : c.fail)(
+      `seed ${seed}: the park mound ridden across on its deck (${out.park.crossing.of} m at 7 m/s): ${out.park.crossing.metres} m, up ${out.park.crossing.rise} m, ${bails} bails, ${walls.length} wall hits, ${out.park.crossing.air} ticks in the air`,
+    );
+    await look(centre, 260, 90, 'orbit-park');
+  }
+  const middle = open.find((o) => o.kind === 'middle');
+  if (middle) {
+    await look(middle.centre, 260, 90, 'orbit-centre');
+    // The middle plaza from a board: stood 7 m back from one of its pieces, looking at it.
+    const R = (await state(page)).R;
+    const piece = spots.find((s) => near(s.dir, middle.centre) < (middle.radius + 12) / R);
+    if (piece) {
+      await G((n) => window.__game.spotRun(n, { back: 7, speed: 0 }), piece.i);
+      await runGameTime(page, 1);
+      await shot('middle-board');
+    }
+  }
+  // The Loop's paint, and the kerbs' colours, at a junction and at a gate.
+  const paint = await G(() => window.__game.paintPlaces());
+  if (paint) {
+    await look(paint.junction, 26, 10, 'paint-junction');
+    await look(paint.gate, 26, 10, 'paint-gate');
+    await look(paint.junction, 60, 25, 'kerbs');
+  }
+  return out;
+}
+
 /** The Loop's longest stretch with no feature: the middle of it (arc length). */
 function quietS(loop) {
   const f = [...loop.features].sort((a, b) => a.s0 - b.s0);
@@ -1112,16 +1338,45 @@ async function seamRide(page, angle, shot) {
  * travel (the transition pump needs it, src/skate/GEOMETRY.md 2): wall to wall three times without losing speed (or
  * twice and then onto the coping: see below), and airs off the lip that land back in. Then its coping, got onto from the deck rolling in at 20° (GEOMETRY.md 4): a grind of 2 s or more.
  */
-async function bowlChecks(page, c, seed, bowl, shot) {
-  const out = {};
+/**
+ * The bowl ride of `bowlChecks` (from the centre at `speed`, the stick along travel), its first 8 s: the board's
+ * events (type and time from the start) and where it ends, as text to compare between rides.
+ */
+async function sameRide(page, bowl, label, speed = 7) {
   await g(
     page,
-    (id) => {
-      window.__game.placeLocal(id, 0, 0, 1, 0, 7);
+    ({ id, speed }) => {
+      window.__game.placeLocal(id, 0, 0, 1, 0, speed);
       window.__game.record(true);
       window.__game.input.stick(0, 1, 12);
     },
-    bowl.id,
+    { id: bowl.id, speed },
+  );
+  await runGameTime(page, 8);
+  const { ticks, events } = await g(page, () => ({ ticks: window.__game.recorded(), events: window.__game.recordedEvents() }));
+  await g(page, () => window.__game.record(false));
+  const t0 = ticks[0]?.t ?? 0;
+  const last = ticks[ticks.length - 1];
+  const pop = events.find((e) => e.type === 'vertPop' || e.type === 'ollie');
+  return {
+    label,
+    count: events.length,
+    firstPop: pop ? round(pop.t - t0, 2) : null,
+    events: events.map((e) => `${e.type}@${round(e.t - t0, 2)}`).join(' '),
+    end: last ? `${last.r} ${last.d.join(',')}` : '',
+  };
+}
+
+async function bowlChecks(page, c, seed, bowl, shot, speed = 7) {
+  const out = {};
+  await g(
+    page,
+    ({ id, speed }) => {
+      window.__game.placeLocal(id, 0, 0, 1, 0, speed);
+      window.__game.record(true);
+      window.__game.input.stick(0, 1, 12);
+    },
+    { id: bowl.id, speed },
   );
   await runGameTime(page, 1.5);
   await shot('bowl');
@@ -1171,7 +1426,7 @@ async function bowlChecks(page, c, seed, bowl, shot) {
   const W = out.ride;
   // Speed kept: every pass over the floor between walls at least the 7 m/s it started with (less 10 %: the pump's gain varies with the line). A climb that ends in
   // a grind on the coping (grind.js) is a wall reached, with no pass after it.
-  const kept = W.floorSpeeds.length >= 1 && W.floorSpeeds.every((v) => v >= 0.9 * 7);
+  const kept = W.floorSpeeds.length >= 1 && W.floorSpeeds.every((v) => v >= 0.9 * speed);
   W.trace = ticks
     .filter((_, i) => i % 10 === 0)
     .map((x) => `${round(x.r - floor, 1)}m@${round(x.speed, 1)}${x.lf === bowl.id ? '' : '*'}${x.grinding ? 'G' : x.airborne ? 'A' : ''}`)
@@ -1187,7 +1442,7 @@ async function bowlChecks(page, c, seed, bowl, shot) {
   W.copingGrind = round(longest * 0.02, 1);
   const walls = climbs.length >= 3 || (climbs.length >= 2 && W.copingGrind >= 2);
   (walls && kept && W.bails === 0 ? c.pass : c.fail)(
-    `seed ${seed}: ${bowl.shape} bowl ${bowl.name}, stick along travel from 7 m/s: climbs ${W.climbs.join(', ')} m${W.copingGrind ? ` (then grinds the coping ${W.copingGrind} s)` : ''}, speed over the floor ${W.floorSpeeds.join(', ')} m/s, ${W.bails} bails, impacts ${W.impacts.length ? W.impacts.join('; ') : 'none'}; height@speed every 0.2 s (* off the bowl, G grinding, A in the air): ${W.trace}; events ${events.filter((e) => !['push', 'pump'].includes(e.type)).map((e) => `${e.type}@${round(e.t - ticks[0].t, 1)}`).join(' ')}`,
+    `seed ${seed}: ${bowl.shape} bowl ${bowl.name}, stick along travel from ${speed} m/s: climbs ${W.climbs.join(', ')} m${W.copingGrind ? ` (then grinds the coping ${W.copingGrind} s)` : ''}, speed over the floor ${W.floorSpeeds.join(', ')} m/s, ${W.bails} bails, impacts ${W.impacts.length ? W.impacts.join('; ') : 'none'}; height@speed every 0.2 s (* off the bowl, G grinding, A in the air): ${W.trace}; events ${events.filter((e) => !['push', 'pump'].includes(e.type)).map((e) => `${e.type}@${round(e.t - ticks[0].t, 1)}`).join(' ')}`,
   );
   (W.pops > 0 && W.landedIn === W.pops ? c.pass : c.fail)(`seed ${seed}: airs in the ${bowl.shape} bowl: ${W.pops} vert pops, ${W.landedIn} landed back in`);
   await g(page, () => window.__game.input.stick(0, 0, 0.1));
