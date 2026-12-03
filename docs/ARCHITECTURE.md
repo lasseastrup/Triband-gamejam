@@ -93,6 +93,13 @@ So the ground under the board stands still, gravity is exactly −Y at the board
 speed, as it does in Featherless. The frame is parallel-transported along the path, so yaw angles and stored
 directions inside the skate code stay valid without being touched.
 
+Because `c.y = −R`, flat-frame `y = 0` is the sphere of radius `R`: the ground under the board is at
+`groundRadius(dir) − R`. F's x and z grow without limit as the board travels (a few kilometres in a round), which is
+well within what Rapier's 32-bit floats carry at millimetre precision.
+
+Measured (a test body riding a 184,000-triangle planet mesh plus 800 other colliders, re-posed every tick): the
+physics step costs about 0.3 ms, and the body stays on the surface for a full lap.
+
 Consequences every part must respect:
 
 - **The local Rapier world is the local skater's flat frame.** It holds one kinematic "planet" body carrying every
@@ -154,9 +161,12 @@ hand-built path: the build is served from a sub-folder and has pages at two dept
 
 Our own, small, and the same code online and offline.
 
-- **`Room`** (`shared/room`) is the authority. It is plain logic with no I/O: `join`, `leave`, `receive(playerId,
-  message)`, `tick(dt)` at 20 Hz, and a queue of outgoing messages. It owns the round, the world seed, enemies,
-  pickups, health, score, XP, levels, upgrades, damage and respawns.
+- **`Room`** (`shared/room`) is the authority. It is plain logic with no I/O, timers or randomness of its own:
+  `new Room({ seed, buildWorld? })`, `join(id)` (a connection; the player is admitted when its `hello` arrives, so a
+  transport never parses messages), `receive(id, raw)`, `leave(id)`, `tick(dt)` at 20 Hz, and `drain()`, which
+  returns each outgoing message with the ids it goes to. It owns the round, the world seed, enemies, pickups, health,
+  score, XP, levels, upgrades, damage and respawns. **`src/shared/README.md` is the reference** for the messages and
+  for what a client must do.
 - **Transports.** `server/` runs rooms behind a WebSocket. `net/LoopbackConnection` runs a `Room` inside the page,
   which is how solo play and the static (GitHub Pages) build work. The client only ever sees a `Connection`.
 - **Each client simulates its own skater** and sends its state 15 times a second: its frame, its board pack and its

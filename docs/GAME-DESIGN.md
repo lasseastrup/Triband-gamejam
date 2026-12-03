@@ -57,11 +57,14 @@ heelflip, ↓↑ 360 shove-it, ←·← double kickflip, →·→ double heelfli
 ## Tricks and points
 
 Base points (before repeats decay within a combo): ollie 50, flip 200, varial 350, big flip 600, a 180 of spin 150,
-grind 150 plus 120 per second, air off a transition 300 plus 100 per metre. A repeat within one combo is worth 75 %
-of the last time. Link window 1.6 s.
+a grind 150 to 225 by style (50-50 and boardslide 150, 5-0 and nosegrind 175, noseslide and tailslide 200, smith and
+crooked 225) plus 120 per second, air off a transition 300 plus 100 per metre. A repeat within one combo is worth
+75 % of the last time. Link window 1.6 s.
 
-You start with: ollie, kickflip, pop shove-it, spins, the 50-50 and the boardslide. Everything else is unlocked by
-upgrades.
+You start with: ollie, kickflip, pop shove-it, spins, the 50-50, the boardslide and airs off transitions.
+Everything else is unlocked by upgrades.
+
+The numbers themselves are in `src/shared/rules/`; where this page and the code disagree, the code is right.
 
 ## Health, damage, death
 
@@ -74,8 +77,8 @@ upgrades.
 - **Bailing** (a flip landed before the board came round, water, a hard slam into a wall) loses the combo and stuns
   you for 0.8 s. Water puts you back on the nearest shore.
 - **Dying** drops 25 % of your score as orbs where you fell (you lose them), keeps your level and upgrades for the
-  round, and you respawn after 3 s somewhere away from the fight with 2 s of shield. Whoever landed the last hit
-  within 5 s gets a 300-point kill bonus as orbs on top.
+  round, and you respawn after 3 s somewhere away from the fight with 2 s of shield. The last player who hit you
+  within 5 s gets a 300-point kill bonus as orbs on top, kept for them alone for 8 s.
 
 ## Enemies
 
@@ -85,10 +88,12 @@ over the horizon, never in view.
 | | HP | Speed | What it does |
 |---|---|---|---|
 | **Grub** | 30 | 4.5 m/s | Swarms the nearest skater. 8 damage by touch. Drops 20. |
-| **Brute** | 160 | 3 m/s | Slow, wide, shrugs off small waves (takes none under 15). 20 damage. Drops 120. |
-| **Spitter** | 50 | 3.5 m/s | Keeps 12 m away and lobs a slow blob every 2.5 s (12 damage). Drops 60. |
+| **Brute** | 160 | 3 m/s | Slow, wide, shrugs off small hits (a single hit under 15 does nothing). 20 damage. Drops 120. |
+| **Spitter** | 50 | 3.5 m/s | Keeps 12 m away and lobs a slow blob every 2.5 s (12 damage; 6 by touch). Drops 60. |
 
-Enemy HP and count scale with the minute of the round and the number of players. At most 120 alive.
+Enemy HP and count scale with the minute of the round and the number of players: HP × (1 + 0.2 × minute) × (1 + 0.1
+per extra player); the count aims at (8 + 6 × minute) × (1 + 0.5 per extra player). A wave arrives every 5 s,
+spitters from 0:45, brutes from 1:30. At most 120 alive.
 
 ## Orbs
 
@@ -100,7 +105,8 @@ Worth 20 to 300 points. They lie where they dropped for 40 s, blinking for the l
 Level `n` to `n + 1` costs `400 + 250 × n` points (level 1 → 2: 650). Each level-up offers three different cards drawn
 by weight from what you can still take.
 
-Upgrade families (about 24 cards to start, each with up to 3–5 levels where it makes sense):
+Upgrade families (39 cards: every trick unlock is a card of its own; the others have up to 3–5 levels where it
+makes sense):
 
 - **Tricks.** Unlock a flip or a grind style (heelflip, varials, 360 shove-it, doubles, 360 flip, laser flip,
   hardflip, inward heelflip, impossible; 5-0, nosegrind, crooked, smith, noseslide, tailslide). Harder tricks score
@@ -120,7 +126,8 @@ Upgrade families (about 24 cards to start, each with up to 3–5 levels where it
 ## The planet
 
 A fresh random Pocket world each round (Tinyplanet's Pocket preset with its Meadow, Autumn and Highland
-environments), sized tiny to small: a radius of roughly 80 to 110 m, a lap in about a minute.
+environments), sized tiny to small: a radius of 78 to 112 m, a lap in about a minute. A world whose biggest piece
+of land is too small or too broken up is rolled again, because the sea is out of bounds.
 
 - **The ground** is the terrain itself: hills to pump and jump.
 - **Skate spots** are scattered over the land and gathered at villages, deterministic from the world seed: rails,

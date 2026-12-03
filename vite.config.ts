@@ -7,6 +7,7 @@ const root = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 const PAGES = {
   main: root('./index.html'),
   yard: root('./dev/yard.html'),
+  planet: root('./dev/planet.html'),
 };
 
 export default defineConfig({
@@ -28,7 +29,15 @@ export default defineConfig({
     },
   },
   // Every page's imports are pre-bundled at start, so the dev server never reloads a page to add one.
-  optimizeDeps: { entries: ['index.html', 'dev/yard.html'] },
+  optimizeDeps: { entries: ['index.html', 'dev/yard.html', 'dev/planet.html'] },
   worker: { format: 'es' },
-  server: { host: true },
+  // The multiplayer server (npm run server) listens on 8787; in development its socket and health check are reached
+  // through the page's own origin, as they are when the server itself serves the build.
+  server: {
+    host: true,
+    proxy: {
+      '/ws': { target: 'http://localhost:8787', ws: true },
+      '/health': { target: 'http://localhost:8787' },
+    },
+  },
 });
