@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { SkateAudio } from '../skate/audio.js';
 import { Skateboard } from '../skate/board.js';
 import { SkateCamera } from '../skate/camera.js';
-import { loadBoardModel, makeBoard } from '../skate/look.js';
+import { loadBoardModel, makeBoard, spinBoardWheels } from '../skate/look.js';
 import { Rider } from '../skate/rider.js';
 import { TrickScorer } from '../skate/tricks.js';
 import { toBoardInput, type GroundBasis, type InputSource } from '../game/input/Input';
@@ -182,6 +182,9 @@ export class SkaterRig {
   render(alpha: number, frameDt: number): void {
     this.avatar.resetPose?.();
     this.rider.render(alpha, frameDt);
+    // The wheels roll with the board (look.js spinBoardWheels; a board drawn from network packs calls it the same way).
+    const st = this.board.state;
+    spinBoardWheels(this.model, st.forwardSpeed, frameDt, st.anyProbeGrounded && !st.isGrinding);
     this.skateCamera.render(alpha, frameDt);
     this.audio.update(frameDt);
     this.cameraPose.position.copy(this.camera.position);
