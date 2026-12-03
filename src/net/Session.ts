@@ -167,7 +167,10 @@ export class Session {
     return this.clock.roomTime(this.now());
   }
 
-  /** Others, enemies and blobs at `time` (default: `interpDelay` behind the room's clock). */
+  /**
+   * Others, enemies and blobs at `time` (default: `interpDelay` behind the room's clock). Allocates nothing once warm:
+   * the same Sample, arrays and rows come back rewritten, so the result is valid until the next `sample()` (one frame).
+   */
   sample(time = this.roomTime() - this.interpDelay): Sample {
     return this.snapshots.sample(time);
   }

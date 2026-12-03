@@ -26,7 +26,7 @@ session.on('offer', (o) => hud.showCards(o.cards, (i) => session.pick(i)));
 function frame(dt: number) {                             // every animation frame
   session.report(skater.report(), packBoard(skater.board));
   session.update(dt);                                    // sends at 15 Hz, pings, ticks a loopback room
-  const view = session.sample();                         // others, enemies, blobs ~0.15 s ago, interpolated
+  const view = session.sample();                         // others, enemies, blobs ~0.15 s ago; valid this frame only
   for (const p of view.players) if (p.id !== session.you) remotes.draw(p);
   for (const e of view.enemies) enemies.draw(e.id, e.kind, e.dir, e.hp, e.status);
   hud.draw(session.me, session.scores, session.roomTime());
@@ -55,8 +55,14 @@ another protocol version). `?room=<code>` picks a room on a server (a-z, 0-9, `-
 | `report(d, pack)` | the newest skater state; sent at `REPORT_HZ` by `update`, never twice |
 | `combo(tricks)`, `bail(water?)`, `pick(card)` | `ComboTrick[]` or `WireTrick[]`; `combo` and `pick` return false when the room would refuse |
 | `roomTime()` | the room's clock now (pings plus every stamped message) |
-| `sample(time?)` | `{ players, enemies, shots, alpha, time }` at `roomTime() - interpDelay` |
+| `sample(time?)` | `{ players, enemies, shots, alpha, time }` at `roomTime() - interpDelay`; reused, valid until the next `sample()` |
 | `close()` | leave for good |
+
+**`sample()` allocates nothing once warm, so what it returns is valid until the next `sample()` call (one frame).**
+The session hands out the same `Sample`, the same arrays and the same row objects every time, rewritten in place;
+a row's `pos` / `dir` arrays are rewritten too. Copy anything you keep longer (an enemy's id is fine, its `dir` is
+not). `from` / `to` / `packFrom` / `packTo` are the snapshots' own arrays: read them, never write them. You may change
+the rows you are handed, or swap or extend the arrays for one frame: the next call writes everything again.
 
 `sample()`: enemies and blobs travel as unit directions and are slerped. A player's `pos` is slerped by direction and
 lerped by radius; their reports and board packs come as `from` / `to` / `packFrom` / `packTo` with `alpha`, so the
