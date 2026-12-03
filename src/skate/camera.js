@@ -17,6 +17,13 @@ const flat = (v) => {
 	const f = new THREE.Vector3(v.x, 0, v.z);
 	return f.lengthSq() > 1e-6 ? f.normalize() : null;
 };
+// FEATHERLESS 2026-11-09 (port gap; SkateFramingExtension.UpdateHeading): Unity's Vector3.Slerp between two flat unit
+// headings is a turn about up by a share of the angle between them. A lerp then normalize barely turns at first when the
+// two are nearly opposite (a rail reversing, a respawn facing back), and is not a share of the angle.
+const slerpFlat = (from, to, t) => {
+	const a = Math.atan2(from.z * to.x - from.x * to.z, from.dot(to));
+	return from.applyAxisAngle(UP, a * t).normalize();
+};
 
 export class SkateCamera {
 	constructor(cam, board) {
@@ -53,6 +60,16 @@ export class SkateCamera {
 		cam.groundBasis = () => (this.w > 0.5 ? this.groundBasis() : original());
 	}
 
+	// FEATHERLESS 2026-11-30: new method (camera warp).
+	/**
+	 * FEATHERLESS 2026-11-30: SkateFramingExtension's WarpCount (e412c8f71/0a9fb5633) with ActorVehicleCameraModule's
+	 * PreviousStateIsValid = false. "Picked up and put down (turned round at the hard border, placed on a start line):
+	 * frame the new pose at once, as on a mount." Call it after a respawn or any teleport of the board.
+	 */
+	warp() {
+		this.started = false;
+	}
+
 	/** On when riding, off when you step off; the blend follows. */
 	set(on) {
 		if (on && !this.on) this.started = false;
@@ -73,6 +90,13 @@ export class SkateCamera {
 		this.inTransitionAir = false;
 		this.airTime = this.groundedTime = 0;
 		this.wasGrounded = true;
+		// FEATHERLESS 2026-11-09 (port gap; SkateFramingExtension.HandleMountEdge, VehicleCameraDynamicsExtension's snap on
+		// a fresh camera): the takeoff memory starts over and the speed FOV starts at its target, not where the last ride
+		// left it.
+		this.recentGroundNormal.set(0, 1, 0);
+		this.takeoffNormal.set(0, 1, 0);
+		this.takeoffUpSpeed = 0;
+		this.snapSpeedFov = true;
 		this.followRot.setFromUnitVectors(new THREE.Vector3(0, 0, 1), this.heading);
 		this._anchorUpdate(0, true);
 		this.pos.copy(this._desiredPos());
@@ -98,11 +122,9 @@ export class SkateCamera {
 		// Heading: faces travel; side-on in pipe air.
 		const travel = flat(onRail ? B.chassis.linearVelocity : S.travelForward);
 		if (this.inTransitionAir) {
-			this.heading.lerp(this.airHeadingTarget, snap ? 1 : rate(C.sideOnSmoothness, dt)).normalize();
+			slerpFlat(this.heading, this.airHeadingTarget, snap ? 1 : rate(C.sideOnSmoothness, dt)); // FEATHERLESS 2026-11-09: Vector3.Slerp
 		} else if (planarSpeed >= C.minHeadingSpeed && travel) {
-			this.heading.lerp(travel, snap ? 1 : rate(C.headingSmoothness, dt));
-			if (this.heading.lengthSq() < 1e-6) this.heading.copy(travel);
-			this.heading.normalize();
+			slerpFlat(this.heading, travel, snap ? 1 : rate(C.headingSmoothness, dt)); // FEATHERLESS 2026-11-09: Vector3.Slerp
 		}
 		// Look ahead along the heading, more with speed.
 		const lookTarget = new THREE.Vector3();
@@ -149,7 +171,9 @@ export class SkateCamera {
 		if (shouldBeOn && !this.inTransitionAir) {
 			const basis = this.heading.clone();
 			const side = new THREE.Vector3().crossVectors(UP, basis).normalize();
-			this.airHeadingTarget.copy(basis).lerp(side, C.sideOnAmount).normalize();
+			// FEATHERLESS 2026-11-09 (port gap): "Vector3.Slerp(basis, side, _sideOnAmount)", 0.7 of the 90 deg (63 deg), where
+			// the lerp gave 66.8 deg.
+			this.airHeadingTarget.copy(slerpFlat(basis.clone(), side, C.sideOnAmount));
 		}
 		this.inTransitionAir = shouldBeOn;
 	}
@@ -181,7 +205,8 @@ export class SkateCamera {
 		this.look.lerp(this.anchor, damp(C.aimDamping, frameDt));
 		const speed = Math.abs(B.state.forwardSpeed);
 		const speedFov = C.speedFovWiden * Math.min(1, speed / Math.max(0.01, C.fovSpeedReference));
-		this.speedFov += (speedFov - this.speedFov) * rate(C.fovSmoothness, frameDt);
+		this.speedFov += (speedFov - this.speedFov) * (this.snapSpeedFov ? 1 : rate(C.fovSmoothness, frameDt));
+		this.snapSpeedFov = false;
 		const fov = C.fov + this.speedFov + this.extFov;
 		// The diorama's pose this frame, then the blend (ease in-out, as the mount's custom blend).
 		this.diorama.pos.copy(camera.position);

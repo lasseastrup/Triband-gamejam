@@ -15,7 +15,7 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 |---|---|---|
 | `audio.js` | `skateshop/src/skate/audio.js` | Featherless changes, see below |
 | `board.js` | `skateshop/src/skate/board.js` | Featherless changes, see below |
-| `camera.js` | `skateshop/src/skate/camera.js` | none |
+| `camera.js` | `skateshop/src/skate/camera.js` | Featherless changes, see below |
 | `chassis.js` | `skateshop/src/skate/chassis.js` | none |
 | `drive.js` | `skateshop/src/skate/drive.js` | Featherless changes, see below |
 | `flips.js` | `skateshop/src/skate/flips.js` | none |
@@ -75,6 +75,7 @@ merging upstream, keep them unless upstream has made the same change.
 | `audio.js` (`update`), `tuning.js` (`AUDIO.rollLevel`, `chargeRollLevel`) | Roll levels 1 and 1 without the ×2 (the port had the blades' 0.55 and 0.9), grind effect eased by speed | `SkateboardAudioData.asset` (`_grindBySpeed`) |
 | `rider.js` (`TRANSITIONS`, `ANY`, `enter`, `_params`, `_poseLayers`, `render`, `setBoneWorldQuaternion`) | Animator details the port missed: 0.15 offset into the charge, 0.25 s blends into 5-0 / Nosegrind / 50-50, the fakie blend at rate 8 with its snap, deck roll from the applied steer and the board's own yaw rate (none in a launch), lean keeping the head, the rail frame held through fades and turned for the Tailslide switch. Checked headless only (no NaN, states and pushes run); the visual pass waits for the bear | Skateboard animator controller, `RiderPose`, `DeckRoll`, `RiderLean`, `BoardPose` (present before the port) |
 | `look.js` (`makeBoard`) | The trucks hang on a frame outside the deck's roll node, so the deck rolls over the trucks (measured: 15.8° deck against trucks in a carve, trucks within 3° of the chassis) | Skateboard prefab `TrucksFrame`, `DeckRoll` (present before the port) |
+| `camera.js` (`slerpFlat`, `warp`, `_start`, `_anchorUpdate`, `_transitionState`, `render`) | The heading turns as Unity's `Vector3.Slerp` (the lerp never turned round on an exact reversal: measured 0° in 1.2 s, now 15.5° in the first tick, 9.5 % of what is left each tick after); `warp()` frames a teleported board at once; a fresh start resets the takeoff memory and snaps the speed FOV | `SkateFramingExtension` (`UpdateHeading`, `HandleMountEdge`, `WarpCount` e412c8f71 / 0a9fb5633, 2026-11-30), `VehicleCameraDynamicsExtension` |
 
 ## Updating from upstream
 
