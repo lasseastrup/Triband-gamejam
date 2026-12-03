@@ -1,0 +1,171 @@
+# Architecture
+
+Read this before you change anything. It is the contract between the parts of the game, and between the people and
+agents building them. If the code and this file disagree, fix one of them in the same change.
+
+Working title: **Shred Planet**. Multiplayer roguelike skateboarding on a tiny planet ("Vampire Survivors meets Tony
+Hawk's Pro Skater"). The design is in [GAME-DESIGN.md](GAME-DESIGN.md).
+
+## Where the code comes from
+
+| Part | Source | How it is kept |
+|---|---|---|
+| Planet generation and rendering | `github.com/lasseastrup/Tinyplanet` (`src/core`, `src/planet`, `src/render`, `src/app`, parts of `src/game`) | Copied in, TypeScript, changed as little as possible. |
+| The skateboard | Triband's `flamingo-jobs-web`, `skateshop/src/skate` at commit `fa6d1a2` (itself a function-by-function port of Featherless's skateboard), plus `skatepark/src/tricks.js` and `skatepark/src/together/mirror.js` | Vendored as JavaScript in `src/skate/`. Every local change carries a `// PLANET:` comment, and `src/skate/UPSTREAM.md` lists them, so an upstream fix can be merged later. |
+| Engine pieces the skateboard imports | Triband's `flamingo-web-engine` at `0aed330` | Only what the skate code needs, under `src/engine/`, reached through the `@engine` alias. |
+| The bear | `BearGeneric.fbx` (Triband, "versus" project), re-rigged and given the skate takes in Blender | `art/bear/` holds the script and sources, `public/models/bear.glb` the result. |
+
+Everything else is new and written in TypeScript.
+
+## Stack
+
+- TypeScript (strict), Vite, three.js, `@dimforge/rapier3d-compat` (physics), `ws` (server), `vitest` (tests), `tsx`
+  (runs the server in development). Node 22 or newer.
+- The vendored skateboard stays JavaScript (`allowJs`, not type-checked). New code is TypeScript.
+- No other runtime dependencies without a reason written in the commit.
+
+## Layout
+
+```
+index.html            the game
+dev/                  development pages (dev/yard.html: the skateboard on flat ground, for regression)
+src/
+  core/ planet/ render/ app/    Tinyplanet (generator, renderer, render loop)
+  skate/                        the vendored skateboard (JS) and its UPSTREAM.md
+  engine/                       the few engine modules the skateboard imports
+  shared/                       isomorphic: runs in the browser AND in Node. No DOM, no three.js.
+    math.ts                     vec3 / quaternion helpers on plain arrays
+    frame.ts                    the rolling frame maths (see "Frames")
+    protocol.ts                 every network message, typed
+    rules/                      numbers and pure functions: tricks, XP curve, upgrades, damage, enemies, rounds
+    room/                       the authoritative room simulation (Room), transport-agnostic
+    world/                      what a world is: seed -> params, radius in metres, spawn points, skate spots layout
+  net/                          Connection (WebSocket or in-page loopback), snapshot buffers
+  world/                        the planet as a skate world on the client: colliders, frame, spots, water
+  rider/                        the bear, the skater rig (board + rider + camera + audio), remote skaters
+  game/                         composition root: states, local player, round flow, input
+  gameplay/                     drawing the shared state: enemies, pickups, blasts, damage numbers
+  hud/                          combo, XP bar, level-up cards, health, timer, scoreboard
+server/                         Node entry: HTTP + WebSocket, the rooms registry
+public/                         models, sounds, icons
+art/                            Blender sources and scripts
+docs/
+```
+
+`src/shared` is imported by both sides. It may import `src/planet` and `src/core` (they have no DOM or three.js
+dependency), and nothing else outside itself.
+
+## Frames
+
+This is the idea the whole game rests on. Get it wrong and nothing lines up.
+
+The skateboard code is tuned for a flat world with gravity along −Y, and it is full of that assumption (yaw angles,
+`velocity.y`, `UP`). We do not rewrite it. Instead **each skater rides in a flat frame of their own, and the planet
+rolls under them** like a ball rolling under a ceiling.
+
+Four spaces:
+
+1. **Planet space (P).** The planet's centre is the origin and its radius is 1. This is Tinyplanet's
+   `PlanetView.spin` local space, and where Tinyplanet's shaders work.
+2. **Planet metres (PM).** Planet space times the world's radius in metres `R` (`shared/world`: a typical tree is
+   4.5 m tall, so `R = 4.5 / propScale(size)`, about 80 m on a tiny world). **Every position on the wire and on the
+   server is PM**: a vector from the planet's centre, in metres.
+3. **A skater's flat frame (F).** Y up, metres. The skate simulation, the rider, the skate camera and the skate
+   sounds of one skater all work here and never know about the planet. A skater's frame is a rigid transform
+   `(q, c)`: `x_F = q · x_PM + c`.
+4. **Scene space.** The three.js scene. Game objects are parented under `planet.spin`. A skater's visuals sit in a
+   group whose matrix is `Scale(1/R) · Rotate(q⁻¹) · Translate(−c)`, so its children are placed in flat-frame
+   coordinates.
+
+The rolling rule, applied once per fixed tick after the physics step (`shared/frame.ts`):
+
+```
+d      = (board.x − c.x, 0, board.z − c.z)        horizontal travel this tick
+r      = clamp(board.y − c.y, 0.5 R, 2 R)         roll radius: the board's distance from the centre
+q      = axisAngle(normalize(d × ŷ), |d| / r) · q   (skip when |d| is ~0; renormalise q)
+c      = (board.x, −R, board.z)                   the centre stays straight below the board
+```
+
+So the ground under the board stands still, gravity is exactly −Y at the board, and a jump feels the same at any
+speed, as it does in Featherless. The frame is parallel-transported along the path, so yaw angles and stored
+directions inside the skate code stay valid without being touched.
+
+Consequences every part must respect:
+
+- **The local Rapier world is the local skater's flat frame.** It holds one kinematic "planet" body carrying every
+  static collider (terrain trimesh, props, skate spots), defined in PM as that body's local coordinates and posed at
+  `(q, c)`, plus the local board's chassis. Nothing else simulates.
+- **Anything the skate code remembers about static geometry across ticks must be stored in PM and converted on use**
+  (a rail's knots, a transition's top edge). A world position kept in F goes stale at `speed / R` radians per second.
+  Values re-read every tick (probe hits) are fine.
+- **A remote skater is drawn in the sender's flat frame.** The sender ships its frame `(q, c)` with its board pack
+  (in its own F). The receiver parents the ghost board and rider under a group built from that frame. The rider and
+  board code runs unchanged for remote skaters too.
+- **Things bound to the ground travel as directions.** Enemies, pickups and spawn points are unit vectors from the
+  planet's centre; each client seats them on its own terrain mesh (render quality changes the mesh slightly). Players
+  travel as full PM positions because they jump.
+- **The sun stands still in the local flat frame** (as Tinyplanet's flight game keeps it in the ship's sky), so it is
+  always day where you skate: `sunDir_P = q⁻¹ · sunDir_F`, set on the planet's uniforms every frame.
+- The scene camera is not scaled. The skate camera works out a pose in F; the game converts it to scene space
+  (position through the frame group's matrix, rotation `spin · q⁻¹ · pose`) and sets near/far in planet radii.
+
+## The skateboard (`src/skate`)
+
+Kept as upstream wrote it. The game talks to it through a few objects:
+
+- `Skateboard` (`board.js`): `step(dt)`, then `world.step()`, then `afterWorldStep()`, `takeEvents()`. Its `state`
+  is the port of Featherless's `ActorVehicleData`. Events: `ollie`, `flipLanded`, `grindStart`, `grindEnd`, `land`,
+  `ollieLanded`, `vertPop`, `vertLanded`, `push`.
+- `SkatePark` (`park.js`): tells the board what a collider is (`surfaceOf`, `railOf`). On the planet its colliders
+  hang on the planet body and its rails answer in the current frame.
+- `Rider` (`rider.js`): Featherless's Skateboard animator layer as a state machine over the skate clips. It needs an
+  avatar with `mixer` and bones named `Root`, `Skateboard`, `Spine_02`, `Spine_03`, `Head`.
+- `SkateCamera`, `SkateAudio`, `TrickScorer` (`tricks.js`), `packBoard` / `GhostBoard` (`mirror.js`).
+
+Nobody gets off the board in this game: the walking player, the Ride pin and the leave button are not brought over.
+The skater is mounted at spawn and stays mounted.
+
+## Multiplayer
+
+Our own, small, and the same code online and offline.
+
+- **`Room`** (`shared/room`) is the authority. It is plain logic with no I/O: `join`, `leave`, `receive(playerId,
+  message)`, `tick(dt)` at 20 Hz, and a queue of outgoing messages. It owns the round, the world seed, enemies,
+  pickups, health, score, XP, levels, upgrades, damage and respawns.
+- **Transports.** `server/` runs rooms behind a WebSocket. `net/LoopbackConnection` runs a `Room` inside the page,
+  which is how solo play and the static (GitHub Pages) build work. The client only ever sees a `Connection`.
+- **Each client simulates its own skater** and sends its state 15 times a second: its frame, its board pack and its
+  PM position. The room relays those to the others and uses the position for its own rules.
+- **The room decides everything shared.** A client reports what it did (a banked combo, a bail, a level-up choice);
+  the room checks it is plausible, applies it and tells everyone. A client never tells the room what happened to
+  somebody else.
+- **Messages are JSON** with compact arrays for the hot ones, all typed in `shared/protocol.ts`. The protocol has a
+  version number; a mismatch is refused at `hello`.
+- Late joiners get the whole state in `welcome`. Anything they must see is state, not a one-off event.
+
+## Rules live in one place
+
+Every number that affects play (trick points, XP per level, upgrade effects, damage, enemy stats, wave timing, round
+length) is in `src/shared/rules/`, as data plus pure functions. The server applies them; the client reads the same
+files to draw the HUD and predict. No gameplay number is written anywhere else.
+
+## Testing and debugging
+
+- `npm run typecheck`, `npm test`, `npm run build` must pass before work is called done.
+- `src/shared` is tested headless with vitest: frame maths, rules, and the room driven by scripted bot players.
+- The game exposes `window.__game` (development and production):
+  - `state()`: a plain JSON snapshot (phase, fps, the local skater's PM position, speed, grounded / grinding /
+    airborne, combo, score, hp, level, counts of players, enemies and pickups, recent errors);
+  - `input.hold(action, seconds)`, `input.stick(x, y, seconds)`, `input.tap(action)`: scripted input, so a browser
+    test can ride, ollie and grind without a human.
+- `dev/yard.html` rides the board on flat ground with the upstream park pieces. If skating feels different on the
+  planet than in the yard, the planet is wrong.
+
+## Conventions
+
+- New TypeScript follows Tinyplanet's style: two spaces, single quotes, semicolons, `strict`, no unused locals.
+  Vendored JavaScript keeps its own (tabs).
+- Comments say why, not what. No commented-out code, no speculative options.
+- Every model, texture and sound added gets a line in [ASSETS.md](ASSETS.md): what it is, where it came from, how it
+  was made.
+- Stay inside the folders your task names. If you need a change elsewhere, say so in your report instead of making it.

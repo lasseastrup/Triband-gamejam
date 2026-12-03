@@ -1,0 +1,139 @@
+# Game design
+
+Working title: **Shred Planet**.
+
+## The pitch (Lasse, 2026-12-03)
+
+Multiplayer roguelike skateboarding game on a small planet. Vampire Survivors meets Tony Hawk's Pro Skater. Players
+skate around the planet doing tricks to get points. Points are experience: fill the bar, level up, choose one of three
+power-ups or skill upgrades. Power-ups can be new tricks, new skateboards, new skateboard accessories, stat upgrades
+and other exciting stuff. Doing tricks is also the main way of dealing damage to other players or enemies. Killed
+enemies or players give points too. Points drop on the ground and have to be picked up to be earned. Tricks and
+combos are shown the way most skating games show them.
+
+Decisions made with Lasse the same day:
+
+- A web app (TypeScript, three.js), built on Tinyplanet's Pocket world and the web port of Featherless's skateboard.
+- Nobody gets off their board.
+- The player is a bear (`BearGeneric`), with a helmet.
+- Our own multiplayer: a small Node server runs each room.
+- Timed rounds with respawns; the highest score wins.
+
+Everything below is the first version's reading of that pitch. The numbers are starting points and all live in
+`src/shared/rules/`.
+
+## The loop
+
+1. **Skate.** Push, carve, ollie, flip, grind, pop off transitions. The controls and feel are Featherless's.
+2. **Combo.** Each trick adds its points and one to the multiplier. Land and you have a moment (the link window) to
+   start the next trick; let it run out and the combo is **banked**: points × multiplier. Bail and it is lost.
+3. **Banking is the attack.** A banked combo goes off as a **shockwave** around the skater. The bigger the combo, the
+   wider and harder it hits. Enemies and other players in it take damage.
+4. **Kills drop points.** A dead enemy or player leaves **orbs** on the ground. Skate over them to earn them.
+5. **Points are XP.** Banked combos and collected orbs both add to your score, and the same number fills the XP bar.
+6. **Level up.** A full bar offers three cards. Pick one. The world does not pause; you are shielded while you choose
+   (at most 6 s, then the first card is taken for you).
+7. **The round ends** after 5 minutes. Highest score wins. Levels and upgrades reset for the next round, on a new
+   planet.
+
+## Controls
+
+The web skateboard's own, unchanged, on keyboard, gamepad and touch.
+
+| | Keyboard | Gamepad | Touch |
+|---|---|---|---|
+| Steer and push (camera-relative) | WASD / arrows | left stick | floating stick, left half |
+| Crouch and charge an ollie | hold Space | hold A | hold the Action button |
+| Ollie | release | release | release |
+| Flip trick | draw it on the stick just before releasing | same | same |
+| Spin in the air | stick left / right | same | same |
+| Grind | land on a rail; the board's angle picks the style | | |
+| Level-up card | 1 / 2 / 3, or ← → then Space | d-pad, A | tap the card |
+
+Stick gestures (on screen, any stance): ← kickflip, → heelflip, ↓ pop shove-it, ↓← varial kickflip, ↓→ varial
+heelflip, ↓↑ 360 shove-it, ←·← double kickflip, →·→ double heelflip, ↓←↑ 360 flip, ↓→↑ laser flip, ↑←↓ hardflip,
+↑→↓ inward heelflip, ↑↓ impossible. A gesture for a trick you have not unlocked is a plain ollie.
+
+## Tricks and points
+
+Base points (before repeats decay within a combo): ollie 50, flip 200, varial 350, big flip 600, a 180 of spin 150,
+grind 150 plus 120 per second, air off a transition 300 plus 100 per metre. A repeat within one combo is worth 75 %
+of the last time. Link window 1.6 s.
+
+You start with: ollie, kickflip, pop shove-it, spins, the 50-50 and the boardslide. Everything else is unlocked by
+upgrades.
+
+## Health, damage, death
+
+- 100 HP. A hit gives 0.6 s of mercy. Out of combat for 6 s, you regenerate 4 HP a second.
+- **Shockwave** on banking `total` points: damage `total × 0.06`, radius `clamp(4 + total / 400, 4, 16)` metres,
+  falling off linearly to half at the edge. Other players take 40 % of it. A combo under 150 points makes no wave.
+- **Grinding** throws sparks: 20 damage a second to enemies within 2.5 m.
+- **Ramming** an enemy at over 6 m/s: 15 damage and it is knocked back; you take nothing.
+- **Enemies** hurt by touch (and the spitter by its shots).
+- **Bailing** (a flip landed before the board came round, water, a hard slam into a wall) loses the combo and stuns
+  you for 0.8 s. Water puts you back on the nearest shore.
+- **Dying** drops 25 % of your score as orbs where you fell (you lose them), keeps your level and upgrades for the
+  round, and you respawn after 3 s somewhere away from the fight with 2 s of shield. Whoever landed the last hit
+  within 5 s gets a 300-point kill bonus as orbs on top.
+
+## Enemies
+
+Low-poly creatures in the planet's style, built in code. They come in waves that grow over the round and they spawn
+over the horizon, never in view.
+
+| | HP | Speed | What it does |
+|---|---|---|---|
+| **Grub** | 30 | 4.5 m/s | Swarms the nearest skater. 8 damage by touch. Drops 20. |
+| **Brute** | 160 | 3 m/s | Slow, wide, shrugs off small waves (takes none under 15). 20 damage. Drops 120. |
+| **Spitter** | 50 | 3.5 m/s | Keeps 12 m away and lobs a slow blob every 2.5 s (12 damage). Drops 60. |
+
+Enemy HP and count scale with the minute of the round and the number of players. At most 120 alive.
+
+## Orbs
+
+Worth 20 to 300 points. They lie where they dropped for 40 s, blinking for the last 8. Within your magnet radius
+(3 m to start) they fly to you. The server decides who got one.
+
+## Levelling
+
+Level `n` to `n + 1` costs `400 + 250 × n` points (level 1 → 2: 650). Each level-up offers three different cards drawn
+by weight from what you can still take.
+
+Upgrade families (about 24 cards to start, each with up to 3–5 levels where it makes sense):
+
+- **Tricks.** Unlock a flip or a grind style (heelflip, varials, 360 shove-it, doubles, 360 flip, laser flip,
+  hardflip, inward heelflip, impossible; 5-0, nosegrind, crooked, smith, noseslide, tailslide). Harder tricks score
+  more, so they hit harder.
+- **Boards.** One at a time; taking another swaps it. *Cruiser* (top speed up, wider turns), *Popsicle* (higher
+  ollies, faster flips), *Fire deck* (shockwaves leave burning ground), *Ice deck* (shockwaves slow what they hit),
+  *Heavy deck* (ramming does triple, and stuns).
+- **Accessories.** Stack with anything. *Spiked wheels* (touching enemies hurts them), *Magnet trucks* (magnet
+  radius), *Sparkler rails* (bigger, hotter grind sparks), *Rocket tail* (a burst of speed after every landed
+  combo), *Bell* (your wave pulls orbs in).
+- **Stats.** Max HP, regeneration, armour, shockwave radius, shockwave damage, multiplier growth, link window, XP
+  gain, push speed.
+- **Wild.** *Aftershock* (a second, smaller wave half a second later), *Chain* (a wave that kills arcs to the nearest
+  enemy), *Orbit boards* (little boards circle you and cut), *Second wind* (once a round, survive a killing blow),
+  *Thorns helmet* (touch damage is reflected).
+
+## The planet
+
+A fresh random Pocket world each round (Tinyplanet's Pocket preset with its Meadow, Autumn and Highland
+environments), sized tiny to small: a radius of roughly 80 to 110 m, a lap in about a minute.
+
+- **The ground** is the terrain itself: hills to pump and jump.
+- **Skate spots** are scattered over the land and gathered at villages, deterministic from the world seed: rails,
+  ledges, kickers, quarter pipes, a funbox on each village square, and fences round the fields to grind.
+- **Trees, rocks and houses** are solid. Forests are thinned so there is room to ride.
+- **The sea** is out of bounds: ride in and you bail back to the shore.
+
+## What is on screen
+
+- **Combo**, centre-low: trick names joined with " + ", the running points and × multiplier, the link window as a
+  bar, the banked total popping, "Bail!" in red.
+- **XP bar** along the top with the level; it flashes on level-up.
+- **Health** bottom-left. **Timer and score** top-right, with the top three and your place.
+- **Level-up cards**: three across, name, family colour, one line of what it does, the level it would be.
+- **In the world**: damage numbers on what you hit, orbs, the wave as an expanding ring, names over other skaters.
+- **Round end**: the scoreboard, best combo, kills, then the next planet.
