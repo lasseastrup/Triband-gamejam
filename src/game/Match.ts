@@ -12,7 +12,7 @@ import type { BoardEvent } from '../rider/SkaterRig';
 import type { BearAvatar } from '../rider/bear';
 import type { NextWorld, PhaseMsg, PrivateState, Report, RoundInfo, SpawnMsg, WelcomeMsg } from '../shared/protocol';
 import { computeStats, REPORT_HZ, scoreCombo, type ComboScore, type ComboTrick, type Stats } from '../shared/rules';
-import type { Vec3 } from '../shared/math';
+import { normalize, scale, type Vec3 } from '../shared/math';
 import { GameWorld, worldSpec } from '../shared/world';
 import { LocalSkater, type BailEvent } from '../world/LocalSkater';
 import { PHYSICS_DT, PlanetWorld } from '../world/PlanetWorld';
@@ -200,6 +200,10 @@ export class Match {
   private buildToken = 0;
   private building = false;
   private pendingSpawn: SpawnMsg | null = null;
+  /** Tests only: false makes a spawn move the board it has (the old way), to show what a fresh one changes. */
+  freshSpawns = true;
+  /** Milliseconds the last spawn took (the place, the fresh board and rider, the camera framed). */
+  spawnMs = 0;
   private acc = 0;
   private sendClock = 0;
   /** The sender's clock stamped on every pack: game ticks since this match began (never resets with a round). */
@@ -538,7 +542,17 @@ export class Match {
     const view = this.view;
     if (!s || !view || this.building) return;
     this.pendingSpawn = null;
-    view.skater.spawn(s.dir, s.heading);
+    // A fresh board and rider (SkaterRig.fresh, through placeAt): nothing of the last ride comes along (the board's
+    // timers and cadence, the rider's clip times, the camera the stick is read against), so the first second after a
+    // spawn is the same ride whatever was ridden before. The rig hands the new board to its camera, audio and scorer;
+    // everything here reads `rig.board` afresh each tick. Costs 2 to 4 ms (`spawnMs`).
+    const t0 = performance.now();
+    const d = normalize(s.dir);
+    view.skater.placeAt(scale(d, view.world.groundRadius(d)), s.heading, 0, this.freshSpawns);
+    this.spawnMs = performance.now() - t0;
+    // The last board's events not yet sent are of a ride that is over; the street camera starts from no pull.
+    this.unsent.length = 0;
+    view.street.reset();
     view.skater.group.visible = true;
     view.skater.rig.audio.muted = this.host.sfx.muted;
     this.spawned = true;
@@ -549,6 +563,19 @@ export class Match {
     this.acc = 0;
     // Report the new place at once: the room takes this one as a teleport.
     this.sendClock = 1 / REPORT_HZ;
+  }
+
+  /**
+   * Tests: a spawn here as the room's `spawn` message makes one (the same code path), at `dir` facing `heading`; the
+   * room is told the jump is a teleport. False when there is no round view to spawn in.
+   */
+  respawnAt(dir: Vec3, heading: Vec3): boolean {
+    const you = this.session.you;
+    if (!this.view || !you || this.building) return false;
+    this.pendingSpawn = { t: 'spawn', id: you, dir, heading, shield: 0 };
+    this.applySpawn();
+    this.session.bail(true);
+    return true;
   }
 
   private died(): void {

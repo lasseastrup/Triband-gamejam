@@ -247,7 +247,8 @@ to it through a few objects:
   camera that is only posed when the rig draws, and the rider's push clip sets the push cadence. So the dev page's
   placing helpers place with `SkaterRig.fresh` (a new board and a new rider, handed to the camera, the audio and the
   scorer): the same ride then gives the same events whatever was ridden before. `rig.board` and `rig.rider` are
-  getters for that reason: never keep them. A respawn in the game still moves the board it has.
+  getters for that reason: never keep them. Every spawn in the game (a round's first and each respawn, `Match`)
+  places the same way, so the second after a respawn is the same ride whatever was ridden before it.
 - `Rider` (`rider.js`): Featherless's Skateboard animator layer as a state machine over the skate clips. It needs an
   avatar with `mixer` and bones named `Root`, `Skateboard`, `Spine_02`, `Spine_03`, `Head`. **It is not only
   drawing**: the push clip's foot-down frame is what makes the board push, so a board never runs without a `Rider`.

@@ -11,6 +11,7 @@
 // city (?terraform=1, ?calm): the title's planet shows its city; the round's as many buildings as lots, a street between
 //   fronts ridden with no slam, a wall met at speed is a slam and never ridden into; a grind is paid its first 8 s and a
 //   40 s one banks.
+// respawn (?calm): the second after a respawn is the same ride whatever came before it; respawns leave nothing behind.
 // sea (?calm: no enemies): riding into the sea puts you back on the shore, alive.
 // phone (844 x 390, touch): Play by a tap, the touch controls show, the Action button ollies, a card picked by a tap,
 //   the Action button hides while paused, the pause screen's sound button mutes and unmutes.
@@ -227,8 +228,8 @@ async function bankUntilOffer(page, seconds) {
 export default {
   name: 'game',
   async run({ browser, base }) {
-    // GAME_PARTS=desktop,poured,city,cityfight,sea,phone,load,rounds runs only those (while working on one).
-    const parts = process.env.GAME_PARTS?.split(',') ?? ['desktop', 'poured', 'city', 'cityfight', 'sea', 'phone', 'load', 'rounds'];
+    // GAME_PARTS=desktop,poured,city,cityfight,respawn,sea,phone,load,rounds runs only those (while working on one).
+    const parts = process.env.GAME_PARTS?.split(',') ?? ['desktop', 'poured', 'city', 'cityfight', 'respawn', 'sea', 'phone', 'load', 'rounds'];
     if (parts.includes('desktop')) await desktop(browser, base);
     // GAME_POURED_SEEDS=1234,52,22: the poured round on each of these page seeds (default 1234).
     if (parts.includes('poured')) for (const seed of (process.env.GAME_POURED_SEEDS ?? '1234').split(',').map(Number)) await poured(browser, base, seed);
@@ -238,6 +239,7 @@ export default {
     if (parts.includes('start')) for (const seed of (process.env.GAME_START_SEEDS ?? '1234').split(',').map(Number)) await roundStart(browser, base, seed);
     // Not in the default run (a measurement): GAME_PARTS=titleboot GAME_BOOT_SEEDS=1234,207 GAME_BOOT_RUNS=3, the boot to the title.
     if (parts.includes('titleboot')) for (const seed of (process.env.GAME_BOOT_SEEDS ?? '1234').split(',').map(Number)) await titleBoot(browser, base, seed);
+    if (parts.includes('respawn')) await respawn(browser, base);
     if (parts.includes('sea')) await sea(browser, base);
     if (parts.includes('phone')) await phone(browser, base);
     if (parts.includes('load')) await load(browser, base);
@@ -1381,6 +1383,92 @@ async function roundStart(browser, base, seed) {
     const over50 = playing.filter((x) => x[1] > 50).length;
     (worstPlaying < 120 ? c.pass.bind(c) : c.fail.bind(c))(`in control: the longest frame ${worstPlaying.toFixed(0)} ms over ${playing.length} frames, ${over50} over 50 ms`);
     c.pass(`round start on ${s.world.label} (R ${s.world.radiusMetres} m, ${s.city?.lots} lots) at medium: longest frames ${worst.join(', ')}; the load ${JSON.stringify(s.buildMs)}`);
+  } finally {
+    c.report(problems);
+    await context.close();
+  }
+}
+
+/**
+ * A respawn starts with a fresh board (?calm, on the fixed clock): at the round's first spawn point P, facing its H,
+ * the same second of input (forward, the stick a little right, an ollie at 0.6 s) is ridden after a spawn at P three
+ * times, each after a different ride (none, a right-hand carve with ollies, a long left-hand push); the board's planet
+ * position every tick of that second must be the same to the millimetre (`Match.respawnAt`: the room's spawn path).
+ * The same with the old spawn that moved the board it had (`freshSpawns = false`) is reported, to show what it
+ * changed. Then 20 respawns: geometries, textures and scene objects must be the same after as before. The spawn's own
+ * milliseconds (`spawnMs`) are reported (least and most of all of them).
+ */
+async function respawn(browser, base) {
+  const label = 'game-respawn';
+  const c = checks(label);
+  const { context, page, problems } = await open(browser, `${base}?seed=1234&solo&calm&terraform=1&quality=medium&name=Respawn`, label, DESKTOP);
+  try {
+    if (!(await waitFor(page, () => window.__game?.state().phase === 'title', null, 90000))) return c.fail('never reached the title');
+    await page.click('.sp-play');
+    if (!(await waitPlaying(page, 90000))) return c.fail('never played');
+    await fixedClock(page);
+    await tick(page, 500);
+    const at = await debug(page, () => ({ dir: window.__game.debug.dir(), heading: window.__game.debug.heading() }));
+    const RIDES = {
+      none: [],
+      carve: [{ at: 0, hold: ['forward', 2.5] }, { at: 0, stick: [0.8, 1, 2.5] }, { at: 0.8, tap: 'action' }, { at: 1.8, tap: 'action' }],
+      push: [{ at: 0, hold: ['forward', 3.5] }, { at: 0, stick: [-0.5, 1, 3.5] }],
+    };
+    const SECOND = [{ at: 0, hold: ['forward', 1] }, { at: 0, stick: [0.3, 1, 1] }, { at: 0.6, tap: 'action' }];
+    // A ride, then the spawn at P and a second of SECOND, its board position each tick (planet metres).
+    const trial = async (ride, fresh) => {
+      if (ride.length) {
+        await debug(page, (st) => window.__game.debug.script(st), ride);
+        await tick(page, 4000);
+      }
+      return debug(page, (x) => {
+        const g = window.__game;
+        const m = g.debug.game.match;
+        m.freshSpawns = x.fresh;
+        if (!m.respawnAt(x.at.dir, x.at.heading)) return null;
+        const ms = m.spawnMs;
+        g.debug.script(x.second);
+        const path = [];
+        const frames = [];
+        for (let i = 0; i < 50; i++) {
+          const t0 = performance.now();
+          g.debug.app.renderOnce(0.02);
+          frames.push(performance.now() - t0);
+          path.push(g.debug.skater().boardPM);
+        }
+        m.freshSpawns = true;
+        return { path, ms, first: frames[0], rest: frames.slice(1).sort((a, b) => a - b)[24], fresh: x.fresh };
+      }, { at, second: SECOND, fresh });
+    };
+    const apart = (a, b) => Math.max(...a.path.map((p, i) => Math.hypot(p[0] - b.path[i][0], p[1] - b.path[i][1], p[2] - b.path[i][2])));
+    const fresh = [];
+    for (const name of ['none', 'carve', 'push']) fresh.push(await trial(RIDES[name], true));
+    if (fresh.some((t) => !t)) return c.fail('a respawn could not be made');
+    await tick(page, 300);
+    const old = [];
+    for (const name of ['none', 'carve', 'push']) old.push(await trial(RIDES[name], false));
+    const worst = Math.max(apart(fresh[0], fresh[1]), apart(fresh[0], fresh[2]));
+    const oldWorst = Math.max(apart(old[0], old[1]), apart(old[0], old[2]));
+    const moved = Math.hypot(...fresh[0].path[49].map((v, i) => v - fresh[0].path[0][i]));
+    const line = `the board ${moved.toFixed(2)} m on in the second; the old spawn (the board moved) ${(oldWorst * 1000).toFixed(1)} mm apart`;
+    if (moved > 1 && worst < 0.001) c.pass(`the second after a respawn is the same ride whatever was ridden before: 50 ticks after no ride, a carve and a push at most ${(worst * 1000).toFixed(3)} mm apart; ${line}`);
+    else c.fail(`the second after a respawn differs: ${(worst * 1000).toFixed(1)} mm apart; ${line}`);
+
+    // Twenty respawns: nothing left behind by any of them.
+    const count = () => debug(page, () => {
+      const s = window.__game.state();
+      return { geometries: s.memory.geometries, textures: s.memory.textures, objects: s.memory.sceneObjects };
+    });
+    const before = await count();
+    const all = [...fresh, ...old];
+    for (let i = 0; i < 20; i++) all.push(await trial(i % 2 ? RIDES.none : [{ at: 0, hold: ['forward', 0.5] }], true));
+    const after = await count();
+    const same = before.geometries === after.geometries && before.textures === after.textures && before.objects === after.objects;
+    const span = (xs) => `${Math.min(...xs).toFixed(1)} to ${Math.max(...xs).toFixed(1)} ms`;
+    const fr = all.filter((t) => t.fresh);
+    const msLine = `a fresh spawn ${span(fr.map((t) => t.ms))}, then its first frame ${span(fr.map((t) => t.first))} against a median frame of ${span(fr.map((t) => t.rest))} (${fr.length} fresh spawns; first frames ${fr.map((t) => t.first.toFixed(0)).join(' ')}; old spawns' first frames ${old.map((t) => t.first.toFixed(0)).join(' ')}); the old spawn ${span(old.map((t) => t.ms))}`;
+    if (same) c.pass(`20 respawns leave nothing behind: ${JSON.stringify(after)}; ${msLine}`);
+    else c.fail(`20 respawns: before ${JSON.stringify(before)}, after ${JSON.stringify(after)}; ${msLine}`);
   } finally {
     c.report(problems);
     await context.close();

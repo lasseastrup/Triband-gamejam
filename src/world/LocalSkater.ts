@@ -126,7 +126,10 @@ export class LocalSkater {
 
   // ---- Placing ----------------------------------------------------------------------------------------------------
 
-  /** A (re)spawn: a new frame with `dir` under the origin and `heading` along +Z, the board at rest on the ground. */
+  /**
+   * Puts the board it has at rest on the ground at `dir`: a new frame with `dir` under the origin and `heading` along
+   * +Z. The first place of a new skater and a bail's put-back; the game's spawns place fresh (`placeAt`).
+   */
   spawn(dir: Vec3, heading: Vec3 | null): void {
     const d = normalize(dir);
     this.placeAt(scaleTo(d, this.world.world.groundRadius(d)), heading, 0);
@@ -134,8 +137,8 @@ export class LocalSkater {
 
   /**
    * Puts the board at a PM point (on the ground or above it), facing the PM tangent `heading`, moving at `speed`.
-   * `fresh`: a new board (SkaterRig.fresh), so nothing of the last ride comes along; tests place this way. Without it
-   * (a respawn in the game) the board keeps its timers and cadence and is only moved.
+   * `fresh`: a new board (SkaterRig.fresh), so nothing of the last ride comes along; the game's spawns and the tests
+   * place this way. Without it (a bail's put-back) the board keeps its timers and cadence and is only moved.
    */
   placeAt(pm: Vec3, heading: Vec3 | null, speed: number, fresh = false): void {
     const R = this.world.R;
