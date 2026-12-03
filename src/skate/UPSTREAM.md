@@ -25,7 +25,7 @@ a Rapier rigid body), vendored as JavaScript so upstream fixes can be merged in 
 | `park.js` | `skateshop/src/skate/park.js` | none |
 | `pump.js` | `skateshop/src/skate/pump.js` | none |
 | `rail.js` | `skateshop/src/skate/rail.js` | none |
-| `rider.js` | `skateshop/src/skate/rider.js` | none |
+| `rider.js` | `skateshop/src/skate/rider.js` | Featherless changes, see below |
 | `riding.js` | `skateshop/src/skate/riding.js` | none (not used: see below) |
 | `stickers.js` | `skateshop/src/skate/stickers.js` | none |
 | `tuning.js` | `skateshop/src/skate/tuning.js` | Featherless changes, see below |
@@ -73,6 +73,7 @@ merging upstream, keep them unless upstream has made the same change.
 | `audio.js` (`_tickAudible`, `_play`, `update`, `event`) | A board out of earshot plays nothing: checked ~3 times a second, staggered, with hysteresis; no listener means audible | `VehicleAudibleRange`, 557b1f745 (2026-11-25) |
 | `audio.js` (`_impact`, `event`), `tuning.js` (`AUDIO.impact*`, `AUDIO.cullAudio`) | Wall and prop bumps play the impact sound (floors and ceilings do not) | `ActorSkateboardAudioModule.TryPlayImpact`, 2026-11-06 |
 | `audio.js` (`update`), `tuning.js` (`AUDIO.rollLevel`, `chargeRollLevel`) | Roll levels 1 and 1 without the ×2 (the port had the blades' 0.55 and 0.9), grind effect eased by speed | `SkateboardAudioData.asset` (`_grindBySpeed`) |
+| `rider.js` (`TRANSITIONS`, `ANY`, `enter`, `_params`, `_poseLayers`, `render`, `setBoneWorldQuaternion`) | Animator details the port missed: 0.15 offset into the charge, 0.25 s blends into 5-0 / Nosegrind / 50-50, the fakie blend at rate 8 with its snap, deck roll from the applied steer and the board's own yaw rate (none in a launch), lean keeping the head, the rail frame held through fades and turned for the Tailslide switch. Checked headless only (no NaN, states and pushes run); the visual pass waits for the bear | Skateboard animator controller, `RiderPose`, `DeckRoll`, `RiderLean`, `BoardPose` (present before the port) |
 
 ## Updating from upstream
 

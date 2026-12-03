@@ -88,14 +88,22 @@ const LAND_OUT = [
 ];
 TRANSITIONS['Land Low'] = LAND_OUT;
 TRANSITIONS['Land High'] = LAND_OUT;
-for (const s of [...Object.keys(GRIND_CLIP), 'Grind']) TRANSITIONS[s] = [['Grind Ollie Charge Up', (p) => p.grindCharging, 0.08], ['Cruise', (p) => !p.grind, 0.25]];
+// FEATHERLESS 2026-11-09 (port gap; PlayerController.controller): Grind* -> Grind Ollie Charge Up starts the Charge clip
+// 0.15 in (transition offset 0.15). The fifth entry is the offset (the fourth, the exit time, is unused here).
+for (const s of [...Object.keys(GRIND_CLIP), 'Grind']) TRANSITIONS[s] = [['Grind Ollie Charge Up', (p) => p.grindCharging, 0.08, undefined, 0.15], ['Cruise', (p) => !p.grind, 0.25]];
 // Any-state transitions, checked first, in the controller's order (never into the state already playing).
+// FEATHERLESS 2026-11-09 (port gap; PlayerController.controller): AnyState -> Ollie Charge Up has offset 0.15 (the fourth
+// entry), and AnyState -> Grind 5-0 / Nosegrind / 50-50 blend in over 0.25 s, the other five styles over 0.15 s.
 const ANY = [
 	['Grind', (p) => p.grind && !p.grindCharging && !p.grindState, 0.25],
 	['Ollie Jump', (p) => p.jumping && !p.airborne, 0.06],
-	['Ollie Charge Up', (p) => p.ollieCharging && !p.jumping, 0.08],
-	['$grind', (p) => p.grind && !p.grindCharging && !!p.grindState, 0.15],
+	['Ollie Charge Up', (p) => p.ollieCharging && !p.jumping, 0.08, 0.15],
+	['$grind', (p) => p.grind && !p.grindCharging && !!p.grindState, (state) => (GRIND_SLOW_BLEND.has(state) ? 0.25 : 0.15)],
 ];
+const GRIND_SLOW_BLEND = new Set(['Grind 5-0', 'Grind Nosegrind', 'Grind 50-50']);
+// FEATHERLESS 2026-11-09 (port gap; ActorVehicleBoardPoseModule): the state tagged RailFrameSwitch, whose clip stands the
+// rider the other way round on the board.
+const RAIL_FRAME_SWITCH = 'Grind Tailslide';
 
 const _m = new THREE.Matrix4(), _m2 = new THREE.Matrix4(), _q = new THREE.Quaternion(), _v = new THREE.Vector3();
 
@@ -146,12 +154,13 @@ export class Rider {
 		return a;
 	}
 
-	enter(name, duration) {
+	enter(name, duration, offset = 0) {
 		if (this.current?.name === name) return;
 		this.fade = Math.max(1e-3, duration);
 		const existing = this.playing.findIndex((s) => s.name === name);
 		const st = existing >= 0 ? this.playing.splice(existing, 1)[0] : { name, w: 0 };
-		st.time = 0;
+		// FEATHERLESS 2026-11-09 (port gap): a transition's offset starts the destination that far into its clip.
+		st.time = offset > 0 ? offset * this._duration(name) : 0;
 		st.lastFrac = 0;
 		this.playing.push(st);
 		this.current = st;
@@ -186,7 +195,16 @@ export class Rider {
 		const B = this.board, S = B.state, p = this.params;
 		const k = 1 - Math.exp(-10 * dt);
 		p.fakie = S.isFakie ? 1 : 0;
-		p.fakieBlend += ((S.isFakie ? 1 : 0) - p.fakieBlend) * clamp01(dt / Math.max(0.01, RIDER.stanceBlendSeconds));
+		// FEATHERLESS 2026-11-09 (port gap; ActorVehicleRiderPoseModule.UpdateFootRelease/UpdateStanceFeet): the stance blend
+		// eases at 8/s (_stanceFootSmoothing) and snaps once the feet are 95% off the board (in the air or on a rail, whose
+		// clips are all animated), so a spin in the air lands in the new stance at once. The feet's release eases at 16/s
+		// toward released and 5/s back (_ollieFootReleaseSmoothing, _ollieFootReturnSmoothing). RIDER.stanceBlendSeconds
+		// is no longer read.
+		const release = (!S.isGrinding && S.inAir) || S.isGrinding;
+		this.footRelease = this.footRelease ?? 0;
+		this.footRelease += ((release ? 1 : 0) - this.footRelease) * (1 - Math.exp(-(release ? 16 : 5) * dt));
+		const stanceTarget = S.isFakie ? 1 : 0;
+		p.fakieBlend = this.footRelease >= 0.95 ? stanceTarget : p.fakieBlend + (stanceTarget - p.fakieBlend) * (1 - Math.exp(-8 * dt));
 		p.pump = B.pump.intent;
 		p.pumpSpeed = B.pump.pumpSpeed;
 		p.moveEffort = B.pump.effort;
@@ -206,17 +224,17 @@ export class Rider {
 
 	_transitions() {
 		const p = this.params, cur = this.current;
-		for (const [to, cond, dur] of ANY) {
+		for (const [to, cond, dur, offset] of ANY) {
 			if (!cond(p)) continue;
 			const target = to === '$grind' ? p.grindState : to;
 			if (target && target !== cur.name) {
-				this.enter(target, dur);
+				this.enter(target, typeof dur === 'function' ? dur(target) : dur, offset);
 				return;
 			}
 		}
 		const list = TRANSITIONS[cur.name] ?? [];
 		const def = STATES[cur.name];
-		for (const [to, cond, dur, exitTime] of list) {
+		for (const [to, cond, dur, exitTime, offset] of list) {
 			if (exitTime !== undefined) {
 				const clipLen = this._duration(cur.name);
 				const norm = cur.time / Math.max(1e-3, clipLen);
@@ -224,7 +242,7 @@ export class Rider {
 				if (frac < exitTime && !(def.loop && cur.lastFrac > frac)) continue;
 			}
 			if (cond(p)) {
-				this.enter(to, dur);
+				this.enter(to, dur, offset);
 				return;
 			}
 		}
@@ -312,23 +330,35 @@ export class Rider {
 	_poseLayers(dt) {
 		if (!this._bonesReady()) return;
 		const B = this.board, S = B.state, av = this.avatar;
-		const steer = this.params.moveBlendX;
-		const yawRate = B.chassis.angularVelocity.y * (180 / Math.PI);
+		// FEATHERLESS 2026-11-09 (port gap; ActorVehicleSkateboardDeckRollModule/ActorVehicleRiderLeanModule.OnLateUpdate):
+		// both read the drive's EffectiveSteer (steer x carve authority: none standing still), unsmoothed (their own
+		// smoothing is the only one), not the blend bridge's smoothed MoveBlendX. The deck's yaw rate is about the
+		// board's own up; the lean's about world up.
+		const steer = S.effectiveSteer;
+		const boardUp = new THREE.Vector3(0, 1, 0).applyQuaternion(B.chassis.rotation);
+		const yawRate = B.chassis.angularVelocity.dot(boardUp) * (180 / Math.PI);
+		const leanYawRate = B.chassis.angularVelocity.y * (180 / Math.PI);
 		// DeckRoll and RiderLean: steer plus a share of the yaw rate, smoothed, inverted as on the prefab. Both turn about
 		// the board's length axis, which points backwards in fakie, so the stance flips them ("In fakie the board's length
 		// axis points backwards, so the roll flips sign"): riding fakie the deck and the rider tip into the turn, not out.
 		const stance = S.stanceSign < 0 ? -1 : 1;
 		const carve = THREE.MathUtils.clamp(steer * RIDER.rollSteerWeight + (yawRate / RIDER.rollYawRateReference) * RIDER.rollYawRateWeight, -1, 1);
-		const grounded = S.anyProbeGrounded && !S.isGrinding;
+		// FEATHERLESS 2026-11-09 (port gap; DeckRoll): "IsGrounded && !BallisticLaunchActive" (and not on a rail, where the
+		// grind suspends DeckRoll).
+		const grounded = S.anyProbeGrounded && !S.isGrinding && !S.ballisticLaunchActive;
 		const rollTarget = grounded ? -carve * RIDER.maxRollAngle * stance : 0;
 		this.deckRoll += (rollTarget - this.deckRoll) * (1 - Math.exp(-RIDER.rollSmoothness * dt));
-		const leanCarve = THREE.MathUtils.clamp(steer * RIDER.leanSteerWeight + (yawRate / RIDER.rollYawRateReference) * RIDER.leanYawRateWeight, -1, 1);
+		const leanCarve = THREE.MathUtils.clamp(steer * RIDER.leanSteerWeight + (leanYawRate / RIDER.rollYawRateReference) * RIDER.leanYawRateWeight, -1, 1);
 		const leanTarget = grounded ? -leanCarve * RIDER.maxLeanAngle * stance : 0;
 		this.lean += (leanTarget - this.lean) * (1 - Math.exp(-RIDER.leanSmoothness * dt));
 		if (this.bones.spine && Math.abs(this.lean) > 0.01) {
 			// Lean the spine sideways over the board: about the board's forward axis, in world terms.
 			const axis = new THREE.Vector3(0, 0, 1).applyQuaternion(av.root.quaternion);
+			// FEATHERLESS 2026-11-09 (port gap; ActorVehicleRiderLeanModule.OnLateUpdate): the head keeps its world rotation
+			// through the lean, so it stays level while the spine banks (the look then turns it).
+			const headQ = this.bones.head ? this.bones.head.getWorldQuaternion(new THREE.Quaternion()) : null;
 			rotateBoneWorld(this.bones.spine, _q.setFromAxisAngle(axis, (this.lean * Math.PI) / 180 * this.weight));
+			if (headQ) setBoneWorldQuaternion(this.bones.head, headQ);
 		}
 		if (RIDER.lookAlongTravel && this.bones.head && this.weight > 0) this._look(dt);
 	}
@@ -404,17 +434,45 @@ export class Rider {
 		const bone = this._boneInRoot(new THREE.Matrix4());
 		if (!this.restBone) this.restBone = bone.clone();
 		const delta = new THREE.Matrix4().multiplyMatrices(bone, new THREE.Matrix4().copy(this.restBone).invert());
-		if (STATES[this.current.name]?.rail && B.state.isGrinding) {
+		// FEATHERLESS 2026-11-09 (port gap; ActorVehicleBoardPoseModule.RailFrameActive): "True while a rail-frame state is in
+		// the board layer's blend. switchWeight = the switch states' share of it." Not only while the current state is a
+		// rail state and the board grinds: the frame holds through the blend out, so the clip's board turn doesn't snap back.
+		let railFrame = false, switchWeight = 0;
+		const blendTotal = this.playing.reduce((n, st) => n + st.w, 0) || 1;
+		for (const st of this.playing) {
+			if (st.w <= 0 && st !== this.current) continue;
+			if (STATES[st.name]?.rail) railFrame = true;
+			if (st.name === RAIL_FRAME_SWITCH) switchWeight += st.w / blendTotal;
+		}
+		if (railFrame) {
 			// Rail frame: the clip's board turn about up and slide along the ground move onto the rider, the other way.
 			const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
 			delta.decompose(p, q, s);
 			const e = new THREE.Euler().setFromQuaternion(q, 'YXZ');
 			const yawSlide = new THREE.Matrix4().compose(new THREE.Vector3(p.x, 0, p.z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), e.y), new THREE.Vector3(1, 1, 1));
 			const inv = yawSlide.clone().invert();
-			const riderM = new THREE.Matrix4().compose(av.root.position, av.root.quaternion, new THREE.Vector3(1, 1, 1)).multiply(inv);
+			let rigFrame = inv;
+			// FEATHERLESS 2026-11-09 (port gap; UpdateRigFrame): "A switch clip stands the rider the other way round on the
+			// board. Turning the rig round as it blends in, the short way past the clip's turn, keeps them in stance; the
+			// board's tilt turns round with them." The turn is about the bone's rest point in the rig.
+			let halfTurn = null;
+			if (switchWeight > 0) {
+				const pivot = new THREE.Vector3().setFromMatrixPosition(this.restBone);
+				const turnRound = new THREE.Matrix4().makeRotationY(((e.y >= 0 ? 180 : -180) * switchWeight * Math.PI) / 180);
+				rigFrame = new THREE.Matrix4().makeTranslation(pivot.x, pivot.y, pivot.z).multiply(turnRound)
+					.multiply(new THREE.Matrix4().makeTranslation(-pivot.x, -pivot.y, -pivot.z)).multiply(inv);
+				halfTurn = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI);
+			}
+			const riderM = new THREE.Matrix4().compose(av.root.position, av.root.quaternion, new THREE.Vector3(1, 1, 1)).multiply(rigFrame);
 			riderM.decompose(av.root.position, av.root.quaternion, s);
 			av.root.updateMatrixWorld(true);
 			delta.premultiply(inv);
+			if (halfTurn) {
+				const dp = new THREE.Vector3(), dq = new THREE.Quaternion(), ds = new THREE.Vector3();
+				delta.decompose(dp, dq, ds);
+				const turned = halfTurn.clone().multiply(dq).multiply(halfTurn.clone().invert());
+				delta.compose(dp, dq.slerp(turned, switchWeight), ds);
+			}
 		}
 		// Board model = chassis pose x (bone delta) x roll x flip (about the deck's middle).
 		const base = new THREE.Matrix4().compose(boardAt, this.drawRot, new THREE.Vector3(1, 1, 1)).multiply(delta);
@@ -433,6 +491,14 @@ export class Rider {
 		const roll = model.userData.rollNode;
 		if (roll) roll.rotation.z = (this.deckRoll * Math.PI) / 180;
 	}
+}
+
+// FEATHERLESS 2026-11-09: for RiderLean's "keep the head" (sets a bone's world rotation, its parent's as it is now).
+function setBoneWorldQuaternion(bone, worldQ) {
+	bone.parent.updateWorldMatrix(true, false);
+	const parentQ = bone.parent.getWorldQuaternion(new THREE.Quaternion());
+	bone.quaternion.copy(parentQ.invert().multiply(worldQ));
+	bone.updateMatrixWorld(true);
 }
 
 function rotateBoneWorld(bone, delta) {
