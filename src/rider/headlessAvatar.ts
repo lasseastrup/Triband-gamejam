@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { SKATE_CLIPS } from '../skate/rider.js';
 
 /**
- * A stand-in rider for the vendored `Rider` (rider.js) until a real one (the bear) rides the board.
+ * A stand-in rider for the vendored `Rider` (rider.js) where no character is drawn (`SkaterRig` with
+ * `rider: 'headless'`; the bear, src/rider/bear.ts, is the default).
  *
  * Upstream, the rider is not only looks: its animator state machine decides when the skater pushes (the push clips'
  * foot-down frame calls `board.pump.handlePump()`), poses the board model on the chassis (the deck roll in a carve, a

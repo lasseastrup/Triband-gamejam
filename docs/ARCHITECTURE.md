@@ -49,7 +49,7 @@ src/
                                 (starts from Tinyplanet's flight game: Effects, materials, Sfx)
   hud/                          combo, XP bar, level-up cards, health, timer, scoreboard
 server/                         Node entry: HTTP + WebSocket, the rooms registry, the built client; bots.ts (scripted players)
-tools/                          tools/smoke.mjs: opens the pages in a real browser and checks them
+tools/                          tools/smoke.mjs and tools/smoke/: open the pages in a real browser and check them
 public/                         models, sounds, icons
 art/                            Blender sources and scripts
 docs/
@@ -151,6 +151,16 @@ tick (0.02 s, as upstream) so it can step the physics world between the board's 
 `world.step()`, `rig.afterWorldStep()`; then `rig.render(alpha, frameDt)` every frame. The rig never touches the
 real camera: it hands out `cameraPose`, which the planet carries through the frame.
 
+The rider is the bear (`src/rider/bear.ts`): `bear.glb` is loaded once and cloned per skater with a skeleton of its
+own, the clips are shared, and a toon material paints the helmet's shell in the player's colour
+(`src/rider/playerColors.ts`, `setHelmetColor`). `SkaterRig` takes `rider: 'bear' | 'headless'` and `helmet`.
+
+Another player is a `RemoteSkater` (`src/rider/RemoteSkater.ts`): the same bear and the same `Rider`, on a
+`GhostBoard` posed from board packs instead of physics. `push(time, pack, frame?)` hands it each stamped pack with
+the sender's frame; `render(now, frameDt)` plays them back a little in the past through its own buffer
+(`SnapshotBuffer`: the delay follows the packs' spacing and jitter); `frame` is the sender's frame at that playout
+time, for the group it is drawn under; `onEvent` passes on the board's events and `speed` its signed speed.
+
 Nobody gets off the board in this game: the walking player, the Ride pin and the leave button are not brought over.
 The skater is mounted at spawn and stays mounted.
 
@@ -193,8 +203,10 @@ files to draw the HUD and predict. No gameplay number is written anywhere else.
 
 - `npm run typecheck`, `npm test`, `npm run build` must pass before work is called done.
 - `npm run smoke` (`tools/smoke.mjs`) opens the pages in the system's Chrome with real WebGL, fails on any console
-  error or failed request, and rides the board through `window.__game`. Whoever changes what a page does extends it.
-  `--dist` checks the build served from a sub-folder; screenshots land in `tmp/smoke/`.
+  error or failed request, and rides the board through `window.__game`. Each page's checks are a module in
+  `tools/smoke/`, listed in `tools/smoke/pages.mjs`; whoever changes what a page does extends its module.
+  `--only=yard,title` runs some of them, `--dist` checks the build served from a sub-folder; screenshots land in
+  `tmp/smoke/`. Bounds are loose or relative to the yard, never today's exact speeds.
 - `src/shared` is tested headless with vitest: frame maths, rules, and the room driven by scripted bot players.
 - The game exposes `window.__game` (development and production):
   - `state()`: a plain JSON snapshot (phase, fps, the local skater's PM position, speed, grounded / grinding /

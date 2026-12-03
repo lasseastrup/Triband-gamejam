@@ -5,6 +5,9 @@ import { SkatePark } from '../src/skate/park.js';
 import { TrickHud } from '../src/skate/tricks.js';
 import { GameInput } from '../src/game/input/Input';
 import { collectErrors, scriptedInput } from '../src/game/testing';
+import { packBoard } from '../src/skate/mirror.js';
+import { playerColor } from '../src/rider/playerColors';
+import { RemoteSkater } from '../src/rider/RemoteSkater';
 import { SkaterRig, type BoardEvent } from '../src/rider/SkaterRig';
 import { buildYard, YARD_SPAWN } from './yardScene';
 
@@ -13,12 +16,26 @@ import { buildYard, YARD_SPAWN } from './yardScene';
  * it (skateshop/src/main.js): a 50 Hz fixed step with the world stepped between the board's two halves, interpolated
  * drawing, the skate camera, the sounds, the trick HUD. It defines how skating should feel; if the planet rides
  * differently, the planet is wrong.
+ *
+ * Query options: `?rider=headless` rides without the bear (the stand-in that only keeps the push timing);
+ * `?ghosts=<n>` (up to 8) adds n other players' bears that replay this skater's own board packs, sent at 15 Hz as
+ * the game will send them, each a little later than the last and beside it: a stand-in for the network, to see
+ * remote skaters (src/rider/RemoteSkater.ts) move and animate.
  */
 
 /** Upstream's fixed step (the engine's TUNING.dt) and the most steps one frame may take (TUNING.maxSteps). */
 const DT = 0.02;
 const MAX_STEPS = 5;
 const SUN_OFFSET = new THREE.Vector3(-6, 14, -5);
+/** The game's send rate for a skater's state (docs/ARCHITECTURE.md, "Multiplayer"). */
+const SEND_HZ = 15;
+/** The ghosts' stand-in network: the first one's latency, each next one's extra, the jitter on top (seconds). */
+const GHOST_LATENCY = 0.08;
+const GHOST_LATENCY_STEP = 0.12;
+const GHOST_JITTER = 0.03;
+/** How far beside the skater each next ghost rides (metres, along +X). */
+const GHOST_SPACING = 1.4;
+const params = new URLSearchParams(location.search);
 
 interface LoggedEvent {
   t: number;
@@ -56,7 +73,9 @@ async function main(): Promise<void> {
   await buildYard(scene, park);
 
   const input = new GameInput();
-  const rig = await SkaterRig.create({ RAPIER, world, park, parent: scene, input, at: YARD_SPAWN, yaw: YARD_SPAWN.yaw });
+  const headless = params.get('rider') === 'headless';
+  const rig = await SkaterRig.create({ RAPIER, world, park, parent: scene, input, at: YARD_SPAWN, yaw: YARD_SPAWN.yaw, rider: headless ? 'headless' : 'bear', helmet: playerColor(0) });
+  const ghosts = await makeGhosts(scene, Math.min(8, Math.max(0, Number(params.get('ghosts')) || 0)));
   const hud = new TrickHud(rig.scorer);
 
   // ---- What the page shows and tells tests ----------------------------------------------------------------------
@@ -65,10 +84,28 @@ async function main(): Promise<void> {
   const log: LoggedEvent[] = [];
   let lastAirborneAt = -1;
   let airborneTicks = 0;
+  /** The rider's animator states as they changed, for tests (the state machine's path through a move). */
+  const riderStates: { t: number; state: string }[] = [];
+  let unsent: string[] = [];
   rig.onEvent((e: BoardEvent) => {
     log.push({ t: round(time), type: e.type, detail: describe(e) });
     if (log.length > 40) log.shift();
+    if (unsent.length < 12) unsent.push(e.type);
+    if (pauseOn === e.type) {
+      paused = true;
+      pauseOn = null;
+    }
   });
+  // Where the board was, by game time: what each ghost should be showing a moment later.
+  const trail: { t: number; x: number; y: number; z: number }[] = [];
+  let sendClock = 0;
+  let paused = false;
+  /** An event type or a rider state to stop the clock at (a test's still of a moment). */
+  let pauseOn: string | null = null;
+  let timeScale = 1;
+  let lookFrom: THREE.Vector3 | null = null;
+  /** Per drawn frame, while a test traces: the frame's game time and where the skater's and each ghost's board are drawn. */
+  let tracing: { dt: number; t: number; local: number[]; ghosts: number[][] }[] | null = null;
   const debugEl = document.getElementById('debug') as HTMLPreElement;
 
   function step(dt: number): void {
@@ -80,13 +117,58 @@ async function main(): Promise<void> {
       lastAirborneAt = time;
       airborneTicks++;
     }
+    const p = rig.board.chassis.position;
+    trail.push({ t: time, x: p.x, y: p.y, z: p.z });
+    if (trail.length > 400) trail.shift();
+    // 15 Hz from 50 Hz ticks: every third or fourth tick, as the game's sender will do.
+    sendClock += dt;
+    if (ghosts.length && sendClock >= 1 / SEND_HZ) {
+      sendClock -= 1 / SEND_HZ;
+      // (packBoard's JS default `events = []` types the option as never[]; event type strings are meant.)
+      const pack = packBoard(rig.board, { events: unsent as never[] });
+      unsent = [];
+      for (const g of ghosts) g.send(time, pack);
+    }
+  }
+
+  /** The board's position at game time `t` (from the trail, blended). */
+  function trailAt(t: number): THREE.Vector3 | null {
+    for (let i = trail.length - 1; i > 0; i--) {
+      const a = trail[i - 1];
+      const b = trail[i];
+      if (a.t <= t && t <= b.t) {
+        const k = (t - a.t) / Math.max(1e-6, b.t - a.t);
+        return new THREE.Vector3(a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k);
+      }
+    }
+    return null;
   }
 
   function render(alpha: number, frameDt: number): void {
     rig.render(alpha, frameDt);
+    const now = time + alpha * DT;
+    for (const g of ghosts) g.render(now, frameDt);
+    if (tracing && frameDt > 0 && tracing.length < 20000) {
+      const xyz = (v: THREE.Vector3) => [round(v.x), round(v.y), round(v.z)];
+      tracing.push({ dt: round(frameDt), t: round(now), local: xyz((rig.rider as unknown as { drawPos: THREE.Vector3 }).drawPos), ghosts: ghosts.map((g) => xyz(g.remote.ghost.chassis.position)) });
+    }
+    if (riderStates[riderStates.length - 1]?.state !== rig.riderState) {
+      riderStates.push({ t: round(time), state: rig.riderState });
+      if (pauseOn === rig.riderState) {
+        paused = true;
+        pauseOn = null;
+      }
+      if (riderStates.length > 60) riderStates.shift();
+    }
     const pose = rig.cameraPose;
     camera.position.copy(pose.position);
     camera.quaternion.copy(pose.quaternion);
+    if (lookFrom) {
+      // A test's fixed view of the rider: from an offset beside the board, at the rider's chest.
+      const at = rig.avatar.root.position.clone().add(new THREE.Vector3(0, 0.8, 0));
+      camera.position.copy(at).add(lookFrom);
+      camera.lookAt(at);
+    }
     if (camera.fov !== pose.fov) {
       camera.fov = pose.fov;
       camera.updateProjectionMatrix();
@@ -118,20 +200,69 @@ async function main(): Promise<void> {
       grindStyle: (S.grindStyle as { name: string } | null)?.name ?? null,
       fakie: !!S.isFakie,
       charging: !!S.ollieCharging,
+      rider: riderInfo(),
+      riderStates: riderStates.slice(-30),
+      ghosts: ghosts.map((g, i) => {
+        const r = g.remote;
+        const at = r.ghost.chassis.position;
+        const want = r.seen ? trailAt(r.playTime) : null;
+        return {
+          seen: r.seen,
+          state: r.riderState,
+          position: [round(at.x), round(at.y), round(at.z)],
+          drawnBehind: round(time - r.playTime),
+          // How far the drawn board is from where the skater was at the ghost's playout time (its shift aside apart).
+          error: want ? round(want.distanceTo(at)) : null,
+          starved: round(r.starved),
+          offset: round((i + 1) * GHOST_SPACING),
+          events: g.events.slice(-20),
+          states: g.states.slice(-30),
+        };
+      }),
       lastAirborneAt: round(lastAirborneAt),
       airborneTicks,
       combo: combo ? { tricks: combo.tricks.map((t: { name: string }) => t.name), base: Math.round(combo.base), mult: combo.mult } : null,
       score: rig.scorer.session,
       events: log.slice(-20),
+      paused,
       errors: errors.slice(-10),
     };
+  }
+
+  function riderInfo() {
+    const bones = rig.bear ? Object.entries(rig.bear.riderBones()).filter(([, b]) => !!b).map(([n]) => n) : [];
+    // How much of the pose comes from the mirrored (fakie) clips.
+    let mirror = 0;
+    for (const [key, a] of (rig.rider as unknown as { actions: Map<string, THREE.AnimationAction> }).actions) if (key.endsWith('_Mirror')) mirror += a.getEffectiveWeight();
+    return {
+      kind: rig.bear ? 'bear' : 'headless',
+      state: rig.riderState,
+      bones,
+      mirror: round(mirror),
+      helmet: rig.bear ? `#${rig.bear.helmetColor.getHexString(THREE.SRGBColorSpace)}` : null,
+      sole: rig.bear ? round(lowestSole()) : null,
+    };
+  }
+
+  /** The height of the bear's lowest skinned vertex over the yard's ground (y = 0): is a foot down? */
+  function lowestSole(): number {
+    const mesh = rig.bear!.mesh;
+    const pos = mesh.geometry.getAttribute('position');
+    const v = new THREE.Vector3();
+    let low = Infinity;
+    mesh.updateMatrixWorld(true);
+    for (let i = 0; i < pos.count; i += 2) {
+      mesh.getVertexPosition(i, v);
+      low = Math.min(low, v.applyMatrix4(mesh.matrixWorld).y);
+    }
+    return low;
   }
 
   function debugText(): string {
     const s = state();
     const mode = s.grinding ? `grinding ${s.grindStyle ?? ''}` : s.grounded ? 'grounded' : 'airborne';
     const events = log.slice(-6).reverse().map((e) => `${e.t.toFixed(2).padStart(7)} ${e.type}${e.detail ? ` ${e.detail}` : ''}`);
-    return [`fps    ${s.fps.toFixed(0)}`, `speed  ${s.speed.toFixed(2)} m/s ${s.fakie ? 'fakie' : 'regular'}`, `state  ${mode}${s.charging ? ' charging' : ''}`, `score  ${s.score}`, 'events', ...events].join('\n');
+    return [`fps    ${s.fps.toFixed(0)}`, `speed  ${s.speed.toFixed(2)} m/s ${s.fakie ? 'fakie' : 'regular'}`, `state  ${mode}${s.charging ? ' charging' : ''}`, `rider  ${s.rider.state}`, `score  ${s.score}`, 'events', ...events].join('\n');
   }
 
   // ---- The loop (the engine's shell: fixed steps, then one interpolated frame) ----------------------------------
@@ -153,15 +284,16 @@ async function main(): Promise<void> {
   let fpsAcc = 0;
   let fpsFrames = 0;
   function frame(now: number): void {
-    const frameDt = Math.min((now - last) / 1000, DT * MAX_STEPS);
+    const realDt = Math.min((now - last) / 1000, DT * MAX_STEPS);
+    const frameDt = paused ? 0 : realDt * timeScale;
     last = now;
     acc += frameDt;
-    while (acc >= DT) {
+    while (acc >= DT && !paused) {
       step(DT);
       acc -= DT;
     }
     render(acc / DT, frameDt);
-    fpsAcc += frameDt;
+    fpsAcc += realDt;
     fpsFrames++;
     if (fpsAcc > 0.5) {
       fps = fpsFrames / fpsAcc;
@@ -177,10 +309,88 @@ async function main(): Promise<void> {
     input: scriptedInput(input),
     /** Put the board somewhere still (x, z on the ground, yaw in radians). */
     place: (x: number, z: number, yaw = 0) => rig.place({ x, y: 0, z }, yaw),
-    /** For the console: the rig, the park and the physics world. */
-    debug: { rig, park, world, scene },
+    /** Put the board somewhere already rolling at `speed` m/s along `yaw` (a test's run-up to a rail). */
+    launch: (x: number, z: number, yaw: number, speed: number) => {
+      rig.place({ x, y: 0, z }, yaw);
+      rig.board.chassis.setLinearVelocity(new THREE.Vector3(Math.sin(yaw) * speed, 0, Math.cos(yaw) * speed));
+    },
+    /** Stop the clock (true) or run it again; the page keeps drawing. */
+    pause: (on: boolean) => {
+      paused = on;
+    },
+    /** Stop the clock at the next board event of this type or when the rider enters this state. */
+    pauseOn: (what: string | null) => {
+      pauseOn = what;
+    },
+    /** Slow motion (0.25) or normal (1). */
+    timeScale: (k: number) => {
+      timeScale = Math.max(0, k);
+    },
+    /** Look at the rider from an offset ([x, y, z] metres from its chest), or back to the skate camera (null). */
+    look: (offset: [number, number, number] | null) => {
+      lookFrom = offset ? new THREE.Vector3(...offset) : null;
+    },
+    /** The bear's helmet colour (any CSS colour). */
+    helmet: (color: string) => rig.setHelmetColor(color),
+    /** Start recording every drawn frame (true), or stop and hand the frames over (false). */
+    trace: (on: boolean) => {
+      const out = tracing;
+      tracing = on ? [] : null;
+      return on ? null : out;
+    },
+    /** For the console: the rig, the park, the physics world and the ghosts. */
+    debug: { rig, park, world, scene, ghosts: ghosts.map((g) => g.remote) },
   };
   document.getElementById('loading')?.remove();
+}
+
+interface Ghost {
+  remote: RemoteSkater;
+  /** Queue a pack the stand-in network delivers later. */
+  send(t: number, pack: unknown[]): void;
+  render(now: number, frameDt: number): void;
+  events: { t: number; type: string }[];
+  states: { t: number; state: string }[];
+}
+
+/**
+ * The stand-in network: ghost i gets every pack `GHOST_LATENCY + i * GHOST_LATENCY_STEP` seconds late, give or take
+ * the jitter (so now and then one arrives out of order and is dropped, as on a real network), and rides
+ * `(i + 1) * GHOST_SPACING` metres to the side.
+ */
+async function makeGhosts(scene: THREE.Scene, n: number): Promise<Ghost[]> {
+  const out: Ghost[] = [];
+  for (let i = 0; i < n; i++) {
+    const remote = await RemoteSkater.create({ parent: scene, helmet: playerColor(i + 1) });
+    remote.group.position.x = (i + 1) * GHOST_SPACING;
+    const inFlight: { at: number; t: number; pack: unknown[] }[] = [];
+    const latency = GHOST_LATENCY + i * GHOST_LATENCY_STEP;
+    const g: Ghost = {
+      remote,
+      events: [],
+      states: [],
+      send: (t, pack) => inFlight.push({ at: t + latency + (Math.random() * 2 - 1) * GHOST_JITTER, t, pack }),
+      render: (now, frameDt) => {
+        for (let j = 0; j < inFlight.length; ) {
+          if (inFlight[j].at <= now) {
+            remote.push(inFlight[j].t, inFlight[j].pack, null, now);
+            inFlight.splice(j, 1);
+          } else j++;
+        }
+        remote.render(now, frameDt);
+        if (g.states[g.states.length - 1]?.state !== remote.riderState) {
+          g.states.push({ t: round(now), state: remote.riderState });
+          if (g.states.length > 60) g.states.shift();
+        }
+      },
+    };
+    remote.onEvent((e) => {
+      g.events.push({ t: round(e.t), type: e.type });
+      if (g.events.length > 40) g.events.shift();
+    });
+    out.push(g);
+  }
+  return out;
 }
 
 function describe(e: BoardEvent): string | undefined {

@@ -7,6 +7,7 @@ import { loadBoardModel, makeBoard } from '../skate/look.js';
 import { Rider } from '../skate/rider.js';
 import { TrickScorer } from '../skate/tricks.js';
 import { toBoardInput, type GroundBasis, type InputSource } from '../game/input/Input';
+import { BearAvatar, createBear } from './bear';
 import { headlessAvatar, headlessClips, type RiderAvatar } from './headlessAvatar';
 
 /**
@@ -53,8 +54,18 @@ export interface SkaterRigOptions {
   at: { x: number; y?: number; z: number };
   /** Heading in radians, 0 = +Z. */
   yaw?: number;
-  /** A rider to pose (its avatar and skate clips); without one a headless stand-in keeps upstream's push timing. */
-  rider?: { avatar: RiderAvatar; clips: THREE.AnimationClip[] };
+  /**
+   * Who rides: the bear (the default), `'headless'` (no character drawn: a stand-in keeps upstream's push timing), or
+   * any avatar with its skate clips.
+   */
+  rider?: 'bear' | 'headless' | RiderInput;
+  /** The bear's helmet colour (default: the first player colour). */
+  helmet?: THREE.ColorRepresentation;
+}
+
+export interface RiderInput {
+  avatar: RiderAvatar;
+  clips: THREE.AnimationClip[];
 }
 
 type Listener = (e: BoardEvent) => void;
@@ -63,6 +74,8 @@ export class SkaterRig {
   readonly board: Skateboard;
   readonly rider: Rider;
   readonly avatar: RiderAvatar;
+  /** The bear, when the bear rides (null for the headless stand-in or another avatar). */
+  readonly bear: BearAvatar | null;
   /** The board's model (upstream look.js), posed by the rider every frame. */
   readonly model: THREE.Group;
   readonly skateCamera: SkateCamera;
@@ -80,13 +93,17 @@ export class SkaterRig {
   private readonly input: InputSource;
   private dt = 0;
 
-  /** Loads the board model (once per page) and builds the rig. */
+  /** Loads the board model and the bear (each once per page) and builds the rig. */
   static async create(options: SkaterRigOptions): Promise<SkaterRig> {
-    const src = await loadBoardModel();
-    return new SkaterRig(options, makeBoard(src));
+    const want = options.rider ?? 'bear';
+    const [src, rider] = await Promise.all([
+      loadBoardModel(),
+      want === 'bear' ? createBear(options.helmet) : Promise.resolve(want === 'headless' ? null : want),
+    ]);
+    return new SkaterRig(options, makeBoard(src), rider);
   }
 
-  private constructor(options: SkaterRigOptions, model: THREE.Group) {
+  private constructor(options: SkaterRigOptions, model: THREE.Group, rider: RiderInput | null) {
     const { RAPIER, world, park, parent, input, at, yaw = 0 } = options;
     this.input = input;
     this.model = model;
@@ -97,11 +114,12 @@ export class SkaterRig {
     this.board.input.hasDriver = true;
     this.board.chassis.setRiderCollider(true);
 
-    this.avatar = options.rider?.avatar ?? headlessAvatar();
-    this.rider = new Rider({ avatar: this.avatar, board: this.board, boardModel: model, clips: options.rider?.clips ?? headlessClips() });
+    this.avatar = rider?.avatar ?? headlessAvatar();
+    this.bear = this.avatar instanceof BearAvatar ? this.avatar : null;
+    this.rider = new Rider({ avatar: this.avatar, board: this.board, boardModel: model, clips: rider?.clips ?? headlessClips() });
     this.rider.attach();
     // A real rider is drawn with the board; the headless one only feeds the state machine and stays out of the scene.
-    if (options.rider) parent.add(this.avatar.root);
+    if (rider) parent.add(this.avatar.root);
 
     this.cam = {
       camera: this.camera,
@@ -120,6 +138,16 @@ export class SkaterRig {
     this.scorer = new TrickScorer(this.board);
     this.cameraPose = { position: new THREE.Vector3(), quaternion: new THREE.Quaternion(), fov: this.camera.fov };
     this.render(1, 0);
+  }
+
+  /** The rider's animator state (`Cruise`, `Push`, `Ollie Jump`, `Grind 50-50`, ...). */
+  get riderState(): string {
+    return riderStateOf(this.rider);
+  }
+
+  /** The bear's helmet colour (does nothing without a bear). */
+  setHelmetColor(color: THREE.ColorRepresentation): void {
+    this.bear?.setHelmetColor(color);
   }
 
   /** Every board event of every tick, after the sounds and the scorer have had it. */
@@ -172,6 +200,12 @@ export class SkaterRig {
     this.board.chassis.dispose();
     this.model.removeFromParent();
     this.avatar.root.removeFromParent();
+    this.bear?.dispose();
     this.listeners.clear();
   }
+}
+
+/** The state `Rider` is in (its `current`, which the vendored class keeps untyped). */
+export function riderStateOf(rider: Rider): string {
+  return (rider as unknown as { current?: { name: string } }).current?.name ?? '';
 }
