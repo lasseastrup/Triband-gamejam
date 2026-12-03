@@ -104,6 +104,8 @@ export class Game implements CameraRig, MatchHost {
   private worstAcc = 0;
   private starting = false;
   private titleCityShown = false;
+  /** Milliseconds since the page's navigation: boot() began, its title city was built, the phase became 'title'. */
+  bootMs: { start: number; city: number; title: number } | null = null;
 
   constructor(
     readonly app: App,
@@ -128,6 +130,7 @@ export class Game implements CameraRig, MatchHost {
 
   /** Builds the title's world, loads what Play needs and finds out where to play. */
   async boot(): Promise<void> {
+    const bootStart = performance.now();
     this.setStatus('Forming a tiny planet…');
     // Where Play will connect, asked at once (at most 1.5 s for the server's answer): known before the phase says
     // 'title', while the title's planet and city are built.
@@ -137,10 +140,12 @@ export class Game implements CameraRig, MatchHost {
     this.titleWorld = world;
     // Its city first, so the streets are never holes in the drawn (open) terrain.
     this.titleCity = await TitleCity.create(world, this.app, this.app.quality.level);
+    const cityAt = performance.now();
     this.app.showWorld(world.spec.params, world.terrain, world.props, world.openTerrainIndices());
     this.showTitleCity();
     this.target = await targetAsked.catch(() => null);
     this.setPhase('title');
+    this.bootMs = { start: Math.round(bootStart), city: Math.round(cityAt), title: Math.round(performance.now()) };
     document.body.classList.add('ready');
     // A solo-only build (VITE_SOLO: the artifact) has no room to offer: the name and Play only.
     if (SOLO_BUILD) this.hud.setSoloOnly(true);
@@ -428,7 +433,9 @@ export class Game implements CameraRig, MatchHost {
       counts: m ? { ...m.counts } : null,
       bailsBy: m ? { ...m.bailsBy } : null,
       between: m ? m.between.map((x) => ({ ...x })) : [],
-      titleTiles: this.titleCity ? { ...this.titleCity.tiles, boot: { ...this.titleCity.ms } } : null,
+      boot: this.bootMs,
+      // The title's ground (TitleCity.groundState): drawn whole on the first frame that drew it.
+      titleGround: this.titleCity ? this.titleCity.groundState : null,
       firstOfferAt: m?.firstOfferAt ?? null,
       roundStartedAt: m?.roundStartedAt ?? null,
       buildMs: m ? (Object.fromEntries(Object.entries(m.buildMs).map(([k, v]) => [k, Math.round(v)])) as Record<keyof typeof m.buildMs, number>) : null,

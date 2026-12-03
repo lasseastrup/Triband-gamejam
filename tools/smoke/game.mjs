@@ -236,6 +236,8 @@ export default {
     if (parts.includes('cityfight')) await cityFight(browser, base);
     // Not in the default run (a measurement): GAME_PARTS=start GAME_START_SEEDS=1234,3 for the round start's frames.
     if (parts.includes('start')) for (const seed of (process.env.GAME_START_SEEDS ?? '1234').split(',').map(Number)) await roundStart(browser, base, seed);
+    // Not in the default run (a measurement): GAME_PARTS=titleboot GAME_BOOT_SEEDS=1234,207 GAME_BOOT_RUNS=3, the boot to the title.
+    if (parts.includes('titleboot')) for (const seed of (process.env.GAME_BOOT_SEEDS ?? '1234').split(',').map(Number)) await titleBoot(browser, base, seed);
     if (parts.includes('sea')) await sea(browser, base);
     if (parts.includes('phone')) await phone(browser, base);
     if (parts.includes('load')) await load(browser, base);
@@ -1048,12 +1050,15 @@ async function city(browser, base) {
     if (title && title.on === 'title' && title.lots > 0 && title.buildings === title.lots) {
       c.pass(`the title's planet shows its city: ${title.buildings} buildings on ${title.lots} lots, ${title.triangles} triangles, built in ${title.ms.total} ms (designs ${title.ms.design}, meshing ${title.ms.mesh})`);
     } else c.fail(`the title's city: ${JSON.stringify(title)}`);
+    // The title's ground is built whole before the title shows (TitleCity, buildTitleGround): the first frame that drew
+    // any of its meshes drew every one of them, and 1.5 s on it has neither more meshes nor more triangles.
+    const g0 = s.titleGround;
     await page.waitForTimeout(1500);
     await shoot(page, 'game-city-title.png');
-    // The title's city ground comes in tiles, those facing the camera first, a budget a frame (TitleCity).
-    const tt = (await state(page)).titleTiles;
-    if (tt) c.pass(`the title's city ground: ${tt.built} of ${tt.total} tiles built 1.5 s in, ${tt.ms} ms of tile building so far (a budget of 3 ms a frame); the rest of its landforms ${Math.round(tt.boot.ground)} ms and its buildings ${Math.round(tt.boot.buildings)} ms at boot`);
-    else c.fail("the title has no city");
+    const g = (await state(page)).titleGround;
+    if (g0 && g && g.meshes > 0 && g.triangles > 0 && g.firstFrame >= 0 && g.drawn === g.meshes && g.meshes === g0.meshes && g.triangles === g0.triangles) {
+      c.pass(`the title's ground whole on its first frame: ${g.drawn} of ${g.meshes} meshes drawn on frame ${g.firstFrame}, ${g.triangles} triangles, the same 1.5 s on; built in ${Math.round(g.ms.ground)} ms (city ${Math.round(g.ms.city)}, landforms ${Math.round(g.ms.landforms)}, paint ${Math.round(g.ms.paint)}), buildings ${Math.round(g.ms.buildings)} ms; boot() to the title ${s.boot.title - s.boot.start} ms`);
+    } else c.fail(`the title's ground: at the title ${JSON.stringify(g0)}, 1.5 s on ${JSON.stringify(g)}`);
 
     await page.click('.sp-play');
     s = await waitPlaying(page, 90000);
@@ -1292,6 +1297,29 @@ async function cityFight(browser, base) {
     c.report(problems);
     await context.close();
   }
+}
+
+/**
+ * The boot to the title (a measurement): the page opened GAME_BOOT_RUNS times (default 3) on a poured planet; for each,
+ * milliseconds from boot() to its title city built and to phase 'title' (`state().boot`), and what the title city
+ * took (`state().titleGround`). The least of the runs is what the code costs; the rest is the machine.
+ */
+async function titleBoot(browser, base, seed) {
+  const label = `game-boot-${seed}`;
+  const c = checks(label);
+  const runs = [];
+  for (let i = 0; i < Number(process.env.GAME_BOOT_RUNS ?? 3); i++) {
+    const { context, page } = await open(browser, `${base}?seed=${seed}&solo&terraform=1&quality=medium&name=Boot`, label, DESKTOP);
+    try {
+      if (!(await waitFor(page, () => window.__game?.state().phase === 'title', null, 90000))) return c.fail('never reached the title');
+      const s = await state(page);
+      runs.push({ city: s.boot.city - s.boot.start, title: s.boot.title - s.boot.start, ground: s.titleGround });
+    } finally {
+      await context.close();
+    }
+  }
+  const least = (k) => Math.min(...runs.map((r) => r[k]));
+  c.pass(`seed ${seed}, ${runs.length} boots: boot() to the title city built ${runs.map((r) => r.city).join(', ')} ms (least ${least('city')}), to the title ${runs.map((r) => r.title).join(', ')} ms (least ${least('title')}); the city: ${JSON.stringify(runs[0].ground)}`);
 }
 
 /**

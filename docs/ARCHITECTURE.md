@@ -196,9 +196,10 @@ and the room build the same one, because a rail has to be in the same place on e
   shows the planet only makes GPU objects and the first seconds of play build nothing. For the page checks a
   change of world can be made to wait at the moment no round is alive (`Game.holdBetween`, null for a player):
   there the heap is read after a collection, and it must be flat from round to round. The title shows its planet's
-  city without physics that matters: its ground tiles come in on a clock budget of a few milliseconds a frame,
-  nearest the camera first. In a street the camera is pulled in short of the first building between it and the
-  rider (`world.lotAt` and the buildings' heights), at once, and eased back out.
+  city without physics: its ground is `buildTitleGround` (the city coarse, drawn only), built whole in one go
+  before the title shows, so the title's first frame has the whole city and the title builds nothing after. In a
+  street the camera is pulled in short of the first building between it and the rider (`world.lotAt` and the
+  buildings' heights), at once, and eased back out.
 - **Lots** (`shared/world/lots.ts`) are the plots buildings stand on: level rectangles designed flat and bent onto
   the planet by `lotPoint`, so floors are shells of one radius and walls stand along radii. A poured world's lots
   are the plan's (`world.lots`; `world.lotAt(dir, margin)` finds the one under a direction), and `src/buildings`
