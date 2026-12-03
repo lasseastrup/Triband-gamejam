@@ -29,6 +29,8 @@ import { headlessAvatar, headlessClips, type RiderAvatar } from './headlessAvata
 export interface ColliderOracle {
   surfaceOf(collider: RAPIER.Collider): unknown;
   railOf(collider: RAPIER.Collider): unknown;
+  /** Gives the board its own rail lookup (the planet's park: city kerbs only after a pop). */
+  gateBoard?(board: Skateboard): void;
 }
 
 /** A board event (upstream: ollie, flipLanded, grindStart, grindEnd, land, ollieLanded, vertPop, vertLanded, push, resolve). */
@@ -109,6 +111,7 @@ export class SkaterRig {
     this.model = model;
     parent.add(model);
     this.board = new Skateboard({ RAPIER, world, park, at, yaw });
+    park.gateBoard?.(this.board);
     // Mounted for good: what upstream's mount() ends in, without the hop or a walking player to hide.
     this.board.riding = true;
     this.board.input.hasDriver = true;

@@ -56,6 +56,8 @@ export interface BuiltLandforms {
 export class CityTiles {
   /** Tiles built and in all; triangles drawn; milliseconds spent building. */
   built = 0;
+  /** Metres from the last `ensure`'s point to the nearest tile it built (Infinity: it built none). */
+  nearestBuilt = Infinity;
   readonly total: number;
   triangles = 0;
   ms = 0;
@@ -97,6 +99,7 @@ export class CityTiles {
    * count: which colliders exist after a tick must not depend on the clock.)
    */
   ensure(dir: readonly number[], metres: number, budgetMs: number, most = Infinity): number {
+    this.nearestBuilt = Infinity;
     if (this.complete || this.closed) return 0;
     const t0 = performance.now();
     const R = this.ground.Rm;
@@ -115,6 +118,7 @@ export class CityTiles {
         if (more >= most || performance.now() - t0 >= budgetMs) break;
         more++;
       }
+      if (n === 0) this.nearestBuilt = m;
       this.buildTile(i);
       n++;
     }
@@ -208,7 +212,9 @@ function addRail(
   });
   const box = new THREE.Box3();
   for (let v = 0; v < tube.positions.length / 3; v++) box.expandByPoint(new THREE.Vector3(tube.positions[v * 3], tube.positions[v * 3 + 1], tube.positions[v * 3 + 2]));
-  return park.addRail(c, rail, box);
+  const r = park.addRail(c, rail, box);
+  r.kerb = spec.kerb === true;
+  return r;
 }
 
 /** Every live build's GPU resources (geometries and materials) not yet disposed. */

@@ -1,8 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { Rng } from '../../core/rng';
 import { normalize, type Vec3 } from '../math';
 import { buildGameWorld, type GameWorld } from './index';
-import { CityGround, KERB } from './landforms';
+import { CITY_GROUND, CityGround, KERB, type RailSpec } from './landforms';
 import { lotAxes, lotContains, lotPoint } from './lots';
 
 /**
@@ -226,3 +226,220 @@ describe.each(SEEDS)('the city of seed %i', (seed) => {
     }
   }, 60000);
 });
+
+/**
+ * Two machines differ in the last bit of Math.sin, atan, hypot and friends (plan.test.ts): every Math function nudged
+ * by one unit in the last place, at random, on `p` of its calls.
+ */
+const NUDGED = ['sin', 'cos', 'tan', 'atan2', 'atan', 'asin', 'acos', 'pow', 'exp', 'log', 'hypot', 'sqrt', 'cbrt'] as const;
+const M = Math as unknown as Record<string, (...a: number[]) => number>;
+const plainMath = Object.fromEntries(NUDGED.map((n) => [n, M[n]]));
+const f64 = new Float64Array(1);
+const i64 = new BigInt64Array(f64.buffer);
+function nudgeMath(seed: number, p: number): void {
+  let state = seed >>> 0;
+  const rnd = () => (state = (Math.imul(state, 1103515245) + 12345) >>> 0) / 4294967296;
+  for (const n of NUDGED) {
+    const f = plainMath[n];
+    M[n] = (...a: number[]) => {
+      const r = f(...a);
+      const u = rnd();
+      if (u >= p || !Number.isFinite(r) || r === 0) return r;
+      f64[0] = r;
+      i64[0] += u < p / 2 ? 1n : -1n;
+      return f64[0];
+    };
+  }
+}
+const plainAgain = () => NUDGED.forEach((n) => (M[n] = plainMath[n]));
+
+/** Rails as numbers to compare: per rail its closure and its knots to the millimetre. */
+const railPrint = (rails: readonly RailSpec[]) => rails.map((r) => [r.closed ? 1 : 0, ...r.points.flatMap((p) => p.map((x) => Math.round(x * 1000)))]);
+
+/** What the city keeps to itself, for the checks below. */
+interface CityInside {
+  N: number;
+  bStart: Int32Array;
+  bItems: Int32Array;
+  ringContains(bi: number, p: Vec3): boolean;
+  traceBlock(bi: number): { pts: Vec3[]; closed: boolean }[];
+}
+
+/** The unit direction of grid point (i, j) of cube face f, n cells per face edge (as the city's grids number them). */
+function faceDir(f: number, i: number, j: number, n: number): Vec3 {
+  const u = (2 * i) / n - 1;
+  const v = (2 * j) / n - 1;
+  const s = f % 2 === 0 ? 1 : -1;
+  return normalize(f < 2 ? [s, u, v] : f < 4 ? [u, s, v] : [u, v, s]);
+}
+
+/** The city's mesh (every tile) with its vertices merged by position, and how many triangles use each edge. */
+function cityEdges(c: CityGround): { pos: Vec3[]; edges: Map<string, number> } {
+  const m = c.mesh();
+  const P = m.positions;
+  const I = m.parts[0].indices;
+  const ids = new Map<string, number>();
+  const pos: Vec3[] = [];
+  const id = (v: number) => {
+    const k = `${P[v * 3]},${P[v * 3 + 1]},${P[v * 3 + 2]}`;
+    let x = ids.get(k);
+    if (x === undefined) {
+      ids.set(k, (x = pos.length));
+      pos.push([P[v * 3], P[v * 3 + 1], P[v * 3 + 2]]);
+    }
+    return x;
+  };
+  const edges = new Map<string, number>();
+  for (let t = 0; t < I.length; t += 3) {
+    const q = [id(I[t]), id(I[t + 1]), id(I[t + 2])];
+    for (let e = 0; e < 3; e++) {
+      const a = q[e];
+      const b = q[(e + 1) % 3];
+      if (a === b) continue;
+      const k = a < b ? `${a}-${b}` : `${b}-${a}`;
+      edges.set(k, (edges.get(k) ?? 0) + 1);
+    }
+  }
+  return { pos, edges };
+}
+
+describe('the city on any machine: its kerb rails, cells, sea wall and middle', () => {
+  afterEach(plainAgain);
+
+  it.each([1, 22, 52, 1234])('seed %i: every block with a kerb has its rail along it', (seed) => {
+    const w = world(seed);
+    const c = ground(w);
+    const inside = c as unknown as CityInside;
+    const bad: string[] = [];
+    let blocks = 0;
+    c.map.blocks.forEach((b, bi) => {
+      // The outline facing a road across a pavement (a median's kerb is its outline: no pavement, no rail).
+      let kerb = 0;
+      for (let k = 0; k < b.ring.length; k++) {
+        const e = b.pieceEdge[k];
+        if (b.roads[e] < 0 || b.pavements[e] <= 0) continue;
+        const p = b.ring[k];
+        const q = b.ring[(k + 1) % b.ring.length];
+        kerb += Math.acos(Math.min(1, p[0] * q[0] + p[1] * q[1] + p[2] * q[2])) * c.Rm;
+      }
+      if (kerb === 0) return;
+      blocks++;
+      let rail = 0;
+      for (const l of inside.traceBlock(bi)) {
+        for (let i = 1; i < l.pts.length; i++) rail += Math.hypot(l.pts[i][0] - l.pts[i - 1][0], l.pts[i][1] - l.pts[i - 1][1], l.pts[i][2] - l.pts[i - 1][2]);
+      }
+      // (Seeds 1, 22, 52, 1234: at least 0.83 of a kerb of 20 m or more, 0.25 of any; a gate's Loop or the outline
+      // near a verge cuts the rest. Every block's outward side once tied, and a third of them had no rail at all.)
+      const floor = kerb >= 20 ? 0.8 : 0.2;
+      if (rail < floor * kerb) bad.push(`block ${bi} (${b.use}): ${rail.toFixed(1)} m of rail along ${kerb.toFixed(1)} m of kerb`);
+    });
+    expect(blocks).toBeGreaterThan(20);
+    expect(bad).toEqual([]);
+  }, 60000);
+
+  it.each([22, 1234])('seed %i: traces the same kerb rails with every Math call a last bit off', (seed) => {
+    const w = world(seed);
+    const cover = w.landforms.filter((lf) => lf.kind === 'loop');
+    const plain = new CityGround(0, w.city!, w.radius, w.waterRadius);
+    plain.setCover(cover);
+    const expected = railPrint(plain.rails);
+    for (let trial = 0; trial < 2; trial++) {
+      nudgeMath(4000 + trial * 7919 + seed, 0.3);
+      let got: number[][];
+      try {
+        const c = new CityGround(0, w.city!, w.radius, w.waterRadius);
+        c.setCover(cover);
+        got = railPrint(c.rails);
+      } finally {
+        plainAgain();
+      }
+      expect(got.length).toBe(expected.length);
+      expect(got).toEqual(expected);
+    }
+  }, 120000);
+
+  it.each([1, 5, 22, 52])('seed %i: flags an index cell inside a block only where that block holds its middle', (seed) => {
+    const c = ground(world(seed));
+    const inside = c as unknown as CityInside;
+    const N = inside.N;
+    const bad: string[] = [];
+    for (let cell = 0; cell < 6 * N * N; cell++) {
+      const b0 = inside.bStart[cell];
+      const b1 = inside.bStart[cell + 1];
+      if (b0 === b1) continue;
+      const f = Math.floor(cell / (N * N));
+      const mid = faceDir(f, (Math.floor(cell / N) % N) + 0.5, (cell % N) + 0.5, N);
+      for (let q = b0; q < b1; q++) {
+        const bi = inside.bItems[q] >> 1;
+        // A listed block's ring decides (the plan's own outline differs from it by millimetres).
+        if ((inside.bItems[q] & 1) === 1 !== inside.ringContains(bi, mid)) bad.push(`cell ${cell}: block ${bi}`);
+      }
+    }
+    expect(bad).toEqual([]);
+  }, 60000);
+
+  it.each([1, 22, 1234])('seed %i: stands the sea wall along the whole shore outline', (seed) => {
+    const c = ground(world(seed));
+    // The wall's triangles: those with a corner at its foot.
+    const foot = c.seaRadius - CITY_GROUND.wallFoot;
+    const walls: Vec3[][] = [];
+    for (const p of c.pieces) {
+      const m = p.mesh();
+      const P = m.positions;
+      const I = m.parts[0].indices;
+      const at = (v: number): Vec3 => [P[v * 3], P[v * 3 + 1], P[v * 3 + 2]];
+      for (let t = 0; t < I.length; t += 3) {
+        const tri = [at(I[t]), at(I[t + 1]), at(I[t + 2])];
+        if (tri.some((v) => Math.abs(Math.hypot(v[0], v[1], v[2]) - foot) < 1e-3)) walls.push(tri);
+      }
+    }
+    // Every 10 cm along the outline where the sea lies beyond it: a ray out from under the quay's edge meets the wall.
+    const bd = { d: 0, shore: false, side: 0 };
+    const C = c.centre;
+    let shore = 0;
+    const gaps: string[] = [];
+    for (const d of c.map.outlineDirs(0.1).dirs) {
+      if (c.map.boundary(d, bd).side <= 0.02) continue;
+      shore++;
+      const k = C[0] * d[0] + C[1] * d[1] + C[2] * d[2];
+      const out = normalize([d[0] * k - C[0], d[1] * k - C[1], d[2] * k - C[2]]);
+      const r = c.level - 0.4;
+      const o: Vec3 = [d[0] * r - out[0] * 0.3, d[1] * r - out[1] * 0.3, d[2] * r - out[2] * 0.3];
+      if (!walls.some((t) => Math.hypot(t[0][0] - o[0], t[0][1] - o[1], t[0][2] - o[2]) < 4 && rayHits(o, out, t, 1.5))) gaps.push(`at ${d.map((x) => (x * c.R).toFixed(1)).join(', ')}`);
+    }
+    expect(shore).toBeGreaterThan(500);
+    expect(gaps.slice(0, 5)).toEqual([]);
+  }, 120000);
+
+  it.each([1, 5])('seed %i: leaves no edge deep in town, the middle included, with a triangle on one side only', (seed) => {
+    const c = ground(world(seed));
+    const { pos, edges } = cityEdges(c);
+    const bd = { d: 0, shore: false, side: 0 };
+    const open: string[] = [];
+    for (const [k, n] of edges) {
+      if (n !== 1) continue;
+      const [a, b] = k.split('-').map(Number);
+      const mid = normalize([pos[a][0] + pos[b][0], pos[a][1] + pos[b][1], pos[a][2] + pos[b][2]]);
+      // (The poured ground ends at the feather and the sea wall, a little outside the outline.)
+      if (c.map.boundary(mid, bd).d < -3) open.push(`${(Math.acos(Math.min(1, mid[0] * c.centre[0] + mid[1] * c.centre[1] + mid[2] * c.centre[2])) * c.Rm).toFixed(1)} m from the middle`);
+    }
+    expect(open.slice(0, 5)).toEqual([]);
+  }, 120000);
+});
+
+/** Whether the ray from `o` along unit `d` meets triangle `t` within `far` metres (Möller-Trumbore). */
+function rayHits(o: Vec3, d: Vec3, t: Vec3[], far: number): boolean {
+  const e1 = [t[1][0] - t[0][0], t[1][1] - t[0][1], t[1][2] - t[0][2]];
+  const e2 = [t[2][0] - t[0][0], t[2][1] - t[0][1], t[2][2] - t[0][2]];
+  const p = [d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]];
+  const det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+  if (Math.abs(det) < 1e-12) return false;
+  const s = [o[0] - t[0][0], o[1] - t[0][1], o[2] - t[0][2]];
+  const u = (s[0] * p[0] + s[1] * p[1] + s[2] * p[2]) / det;
+  if (u < 0 || u > 1) return false;
+  const q = [s[1] * e1[2] - s[2] * e1[1], s[2] * e1[0] - s[0] * e1[2], s[0] * e1[1] - s[1] * e1[0]];
+  const v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) / det;
+  if (v < 0 || u + v > 1) return false;
+  const tt = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) / det;
+  return tt >= 0 && tt < far;
+}

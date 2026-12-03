@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { GameWorld, buildGameWorld, siteOf } from './GameWorld';
 import { planCity } from './city/sphere';
-import { planFingerprint, planLandforms, type PlanWorld } from './landforms';
+import { Fingerprint, planLandforms, type LandformPlan, type PlanWorld } from './landforms';
 import { worldSpec } from './spec';
 
 /**
@@ -53,13 +53,27 @@ function planWorldOf(w: GameWorld, seed: number): PlanWorld {
   return { ...(w as unknown as { planWorld(): PlanWorld }).planWorld(), city: planCity(siteOf(w), seed) };
 }
 
+/** What a plan hashes to: its landforms, and the Loop's closed line (knots to the millimetre) with its town knots. */
+function planPrint(plan: LandformPlan, R: number): number {
+  const f = new Fingerprint().landforms(plan.landforms).int(plan.loopTown);
+  const loop = plan.loop;
+  if (loop) {
+    f.int(loop.n);
+    for (let i = 0; i < loop.n; i++) {
+      const k = loop.knot(i);
+      f.mms([k[0] * R, k[1] * R, k[2] * R]);
+    }
+  }
+  return f.value;
+}
+
 describe('the plan on another machine', () => {
   afterEach(restore);
 
-  it.each(SEEDS)('seed %i: the same fingerprint with every Math call a last bit off', (seed) => {
+  it.each(SEEDS)('seed %i: the same fingerprint (the Loop\'s town line included) with every Math call a last bit off', (seed) => {
     const w = naturalOf(seed);
     const plain = planLandforms(planWorldOf(w, seed), seed);
-    const expected = planFingerprint(plain.landforms);
+    const expected = planPrint(plain, w.radius);
     // Every seed here has a city to pour (the plan finds one on every planet tried so far): it is planned and poured
     // under the nudges too.
     expect(plain.landforms[0].kind).toBe('city');
@@ -67,7 +81,7 @@ describe('the plan on another machine', () => {
     for (let trial = 0; trial < TRIALS; trial++) {
       perturb(1000 + trial * 7919 + seed, 0.3);
       try {
-        got.push(planFingerprint(planLandforms(planWorldOf(w, seed), seed).landforms));
+        got.push(planPrint(planLandforms(planWorldOf(w, seed), seed), w.radius));
       } finally {
         restore();
       }

@@ -100,6 +100,11 @@ export interface RailSpec {
   /** How far over the centre line the board rides (upstream's `surfaceOffset`). */
   surfaceOffset: number;
   district: number;
+  /**
+   * A city kerb (CityGround traces them): it takes a board only when the rider put the board there, after a pop
+   * (PlanetPark.gateBoard); rolling beside one or off its edge never starts a grind.
+   */
+  kerb?: boolean;
 }
 
 /** Where a direction is relative to a landform's poured edge, for grading the ground round it. */

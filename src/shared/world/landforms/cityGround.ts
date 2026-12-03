@@ -287,7 +287,9 @@ export class CityGround implements Landform {
         for (const bi of blocks) if (this.ringContains(bi, cc)) inside = bi;
         if (inside < 0) {
           map.hit(cc, hit);
-          if (hit.block >= 0 && hit.distance < 0) inside = hit.block;
+          // (Only a block whose ring is not listed here: a listed one was decided by its ring, which the plan's chart
+          // polygon differs from by millimetres.)
+          if (hit.block >= 0 && hit.distance < 0 && !blocks.includes(hit.block)) inside = hit.block;
         }
         if (inside >= 0 && !blocks.includes(inside)) blocks.push(inside);
         bLists[c] = blocks.map((bi) => bi * 2 + (bi === inside ? 1 : 0));
@@ -727,6 +729,40 @@ export class CityGround implements Landform {
     return this.groupsOf().tiles.get(key) ?? [];
   }
 
+  /**
+   * The kerb field of block bi's own edges at `dir` (unit): the least of distance minus pavement over its pieces
+   * listed in the index cell (as `field` measures them outside every block). Build time only.
+   */
+  private blockField(dir: Vec3, bi: number): number {
+    const c = cubeCell(dir[0], dir[1], dir[2], this.N);
+    const P = this.P;
+    const px = dir[0];
+    const py = dir[1];
+    const pz = dir[2];
+    let best = BIG;
+    for (let it = this.cStart[c]; it < this.cStart[c + 1]; it++) {
+      const p = this.cItems[it];
+      if (this.pBlock[p] !== bi) continue;
+      const o = p * 6;
+      let k = 1 / (P[o] * px + P[o + 1] * py + P[o + 2] * pz);
+      const Ax = P[o] * k - px;
+      const Ay = P[o + 1] * k - py;
+      const Az = P[o + 2] * k - pz;
+      k = 1 / (P[o + 3] * px + P[o + 4] * py + P[o + 5] * pz);
+      const Ex = P[o + 3] * k - px - Ax;
+      const Ey = P[o + 4] * k - py - Ay;
+      const Ez = P[o + 5] * k - pz - Az;
+      const l2 = Ex * Ex + Ey * Ey + Ez * Ez;
+      let t = l2 > 0 ? -(Ax * Ex + Ay * Ey + Az * Ez) / l2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const Dx = Ax + Ex * t;
+      const Dy = Ay + Ey * t;
+      const Dz = Az + Ez * t;
+      best = Math.min(best, Math.atan(Math.sqrt(Dx * Dx + Dy * Dy + Dz * Dz)) * this.Rm - this.pPav[p]);
+    }
+    return best;
+  }
+
   /** One group's rails: per block, the offset outline cut where there is no kerb, then the pieces chained. */
   private traceGroup(g: number): RailSpec[] {
     const { of } = this.groupsOf();
@@ -765,14 +801,14 @@ export class CityGround implements Landform {
     }
     const rails: RailSpec[] = [];
     for (const ch of done) {
-      const pts = unspike(ch.pts, ch.closed);
+      const pts = unspike(dropRepeats(ch.pts, ch.closed), ch.closed);
       if (pts.length < 2) continue;
       let len = 0;
       for (let i = 1; i < pts.length; i++) len += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1], pts[i][2] - pts[i - 1][2]);
       if (len < 1.5) continue;
       const knots = simplify(pts, ch.closed, CITY_GROUND.knotTolerance, CITY_GROUND.knotMax);
       if (knots.length < (ch.closed ? 3 : 2)) continue;
-      rails.push({ name: `kerb ${g}.${rails.length}`, points: knots, closed: ch.closed, radius: KERB.railRadius, surfaceOffset: KERB.surfaceOffset, district: -1 });
+      rails.push({ name: `kerb ${g}.${rails.length}`, points: knots, closed: ch.closed, radius: KERB.railRadius, surfaceOffset: KERB.surfaceOffset, district: -1, kerb: true });
     }
     return rails;
   }
@@ -801,25 +837,25 @@ export class CityGround implements Landform {
       tang.push(t);
       nrm.push(norm([t[1] * m[2] - t[2] * m[1], t[2] * m[0] - t[0] * m[2], t[0] * m[1] - t[1] * m[0]]));
     }
-    // Which way is out: the side where the field is higher, judged on the longest piece.
-    let longest = 0;
-    let best = -1;
-    for (let k = 0; k < n; k++) {
-      const l = angle(ring[k], ring[(k + 1) % n]);
-      if (l > best) {
-        best = l;
-        longest = k;
-      }
-    }
+    // Which way is out: from the outline's own turning (every outline runs the same way round, a positive area in its
+    // chart), never from the kerb field, which reads the same either side of an edge shared with a neighbouring block
+    // and so left the choice to rounding.
     {
-      const a = ring[longest];
-      const c = ring[(longest + 1) % n];
-      const m = norm([a[0] + c[0], a[1] + c[1], a[2] + c[2]]);
-      const h = 0.3 / Rm;
-      const o = nrm[longest];
-      const fo = this.field(norm([m[0] + o[0] * h, m[1] + o[1] * h, m[2] + o[2] * h]));
-      const fi = this.field(norm([m[0] - o[0] * h, m[1] - o[1] * h, m[2] - o[2] * h]));
-      if (fo < fi) for (const v of nrm) for (let i = 0; i < 3; i++) v[i] = -v[i];
+      let cx = 0;
+      let cy = 0;
+      let cz = 0;
+      for (const p of ring) {
+        cx += p[0];
+        cy += p[1];
+        cz += p[2];
+      }
+      let area = 0;
+      for (let k = 0; k < n; k++) {
+        const a = ring[k];
+        const c = ring[(k + 1) % n];
+        area += (a[1] * c[2] - a[2] * c[1]) * cx + (a[2] * c[0] - a[0] * c[2]) * cy + (a[0] * c[1] - a[1] * c[0]) * cz;
+      }
+      if (area < 0) for (const v of nrm) for (let i = 0; i < 3; i++) v[i] = -v[i];
     }
     const lines: { pts: Vec3[]; closed: boolean }[] = [];
     let cur: Vec3[] = [];
@@ -845,13 +881,14 @@ export class CityGround implements Landform {
         x -= err;
         if (x < -0.5 || x > off + 1) break;
       }
-      if (ok && this.blk !== bi) ok = false;
+      // This block's kerb, or as near as another's (two blocks' kerbs running on in one line along a road read the
+      // same there, and which `field` names is rounding's choice).
+      if (ok && this.blk !== bi && this.blockField(d, bi) > this.field(d) + 1e-6) ok = false;
       // Moved well out: another piece of this kerb lies farther out here (a wider pavement round the corner), and the
       // line goes on there; nothing to add, and no break.
       else if (ok && x - (off - KERB.railRadius) > 0.02) return;
       if (ok) {
-        const blk = this.blk;
-        const top = (blk >= 0 ? this.blockLevel[blk] : this.level) - KERB.railDrop;
+        const top = this.blockLevel[bi] - KERB.railDrop;
         // The kerb's foot must lie inside the outline (beyond it the street is pavement: no kerb), and nothing poured
         // over it.
         if (this.map.boundary(d, this.bd).d > -0.2) ok = false;
@@ -938,6 +975,18 @@ function norm(v: Vec3): Vec3 {
  * Drops points where the line doubles back (a turn of more than 90 degrees): where two traced pieces meet a few
  * centimetres apart, or where a corner's arc and the next offset line overlap.
  */
+/**
+ * Drops a point within a centimetre of the one kept before it (and a closed line's last within one of its first):
+ * where two blocks' kerbs meet, or a corner's arc ends on the next piece's first point, both put one there.
+ */
+function dropRepeats(pts: Vec3[], closed: boolean): Vec3[] {
+  const out: Vec3[] = [];
+  const far = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) >= 0.01;
+  for (const p of pts) if (!out.length || far(out[out.length - 1], p)) out.push(p);
+  while (closed && out.length > 1 && !far(out[out.length - 1], out[0])) out.pop();
+  return out;
+}
+
 function unspike(pts: Vec3[], closed: boolean): Vec3[] {
   let out = pts.slice();
   for (let pass = 0; pass < 4; pass++) {
@@ -1018,6 +1067,16 @@ function simplify(pts: Vec3[], closed: boolean, tol: number, max: number): Vec3[
 
 /** Iso-lines a cell's polygon is cut along: the kerb's top and foot, the outline, the feather's end, shore and inland. */
 const ISO = 5;
+
+/**
+ * The shore/inland cut is made only within this many metres inside the outline (it is what the sea wall and the
+ * feather need): deeper in, its line is the bearing of a switch, and all of them meet at the city's centre, where a
+ * cell cut along several came out as overlapping slivers. Its value there is lifted to positive, continuously.
+ */
+const SIDE_DEPTH = 2;
+
+/** The shore/inland cut's value: `side`, lifted to positive deeper than SIDE_DEPTH inside the outline. */
+const sideCut = (side: number, bd: number) => Math.max(side, -bd - SIDE_DEPTH);
 
 /** Steps across a cell's sides, in the order the ring runs: bottom, right, top, left. */
 const ACROSS = [
@@ -1100,7 +1159,7 @@ class TileBuilder {
     out[1] = s - KERB.face;
     out[2] = b;
     out[3] = b - EDGE.featherWidth;
-    out[4] = this.bd.side;
+    out[4] = sideCut(this.bd.side, b);
   }
 
   private readonly grid9: number[][] = Array.from({ length: 9 }, () => [0, 0, 0, 0, 0]);
@@ -1167,13 +1226,13 @@ class TileBuilder {
 
   /** The value of iso-line k at vertex v (and at a direction). */
   private iso(k: number, v: number): number {
-    return k === 0 ? this.sv[v] : k === 1 ? this.sv[v] - KERB.face : k === 2 ? this.bv[v] : k === 3 ? this.bv[v] - EDGE.featherWidth : this.shore[v];
+    return k === 0 ? this.sv[v] : k === 1 ? this.sv[v] - KERB.face : k === 2 ? this.bv[v] : k === 3 ? this.bv[v] - EDGE.featherWidth : sideCut(this.shore[v], this.bv[v]);
   }
 
   private isoAt(k: number, d: Vec3): number {
     if (k >= 2) {
       const b = this.map.boundary(d, this.bd);
-      return k === 2 ? b.d : k === 3 ? b.d - EDGE.featherWidth : b.side;
+      return k === 2 ? b.d : k === 3 ? b.d - EDGE.featherWidth : sideCut(b.side, b.d);
     }
     const s = this.g.streetS(d, this.map.boundary(d, this.bd).d);
     return k === 0 ? s : s - KERB.face;
@@ -1187,9 +1246,11 @@ class TileBuilder {
     const p = la ? a : b;
     const q = la ? b : a;
     const key = `${D[p * 3]},${D[p * 3 + 1]},${D[p * 3 + 2]}|${D[q * 3]},${D[q * 3 + 1]},${D[q * 3 + 2]}|${k}`;
+    // A point cut into the outline's chord (where shore turns inland) lies on the outline too: the sea wall runs to it.
+    const bits = (1 << k) | (this.on[p] & this.on[q] & 4);
     const known = this.ids.get(key);
     if (known !== undefined) {
-      this.on[known] |= 1 << k;
+      this.on[known] |= bits;
       return known;
     }
     const P: Vec3 = [D[p * 3], D[p * 3 + 1], D[p * 3 + 2]];
@@ -1228,7 +1289,7 @@ class TileBuilder {
         side = -1;
       }
     }
-    return this.addVertex(key, [d[0], d[1], d[2]], 1 << k);
+    return this.addVertex(key, [d[0], d[1], d[2]], bits);
   }
 
   /** Points (finest grid) strictly between A and B that the cells across this side, at level l and finer, put there. */

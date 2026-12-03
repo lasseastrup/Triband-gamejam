@@ -182,8 +182,10 @@ and the room build the same one, because a rail has to be in the same place on e
   same height functions. The city's ground is built in tiles of about 24 m (`CityTiles`): every tile within 40 m of
   the board at once whenever the frame is set, so a spawn has its streets before the first tick, then one more
   tile a tick, nearest first (`CITY_BUILD`). That is a count and never a clock: what is solid must not depend on
-  how busy the machine is. `liveLandformResources()` counts what is built and not yet disposed, and is 0 once the
-  last `PlanetWorld` is disposed.
+  how busy the machine is. A tile built within 20 m of the board refreshes the physics queries in the same tick
+  (`refreshQueries`), because a collider added in a tick is invisible to the board's probes until the next step.
+  `liveLandformResources()` counts what is built and not yet disposed, and is 0 once the last `PlanetWorld` is
+  disposed.
 - **The city in a round and on the title** (`game/Match.ts`, `game/TitleCity.ts`, `game/StreetCamera.ts`): a round
   bakes its buildings and dressing behind the loading screen (`Buildings.prewarmAsync` in slices of 12 ms,
   `Dressing.prewarm`), so the frame that shows the planet only makes GPU objects. The title shows its planet's
@@ -228,6 +230,11 @@ to it through a few objects:
   and for every remote one.
 - `SkatePark` (`park.js`): tells the board what a collider is (`surfaceOf`, `railOf`). On the planet its colliders
   hang on the planet body and its rails answer in the current frame.
+- **A city kerb takes a board only after a pop**, and that rule lives outside the vendored board. The world marks
+  the kerb rails it traces (`RailSpec.kerb`). `PlanetPark.gateBoard(board)`, called by `SkaterRig` for every board
+  it makes, gives the board a `railOf` of its own for its rail sweeps: a kerb rail is hidden unless `kerbTakes`
+  (an ollie, a jump off a rail, a launch off a lip, a grind already going, or longer off the ground than a fall of
+  two kerb heights takes). `park.railOf` itself answers for every rail, so contacts and impacts still know a kerb.
 - `Rider` (`rider.js`): Featherless's Skateboard animator layer as a state machine over the skate clips. It needs an
   avatar with `mixer` and bones named `Root`, `Skateboard`, `Spine_02`, `Spine_03`, `Head`. **It is not only
   drawing**: the push clip's foot-down frame is what makes the board push, so a board never runs without a `Rider`.

@@ -512,6 +512,8 @@ async function main(): Promise<void> {
     grounded: boolean;
     airborne: boolean;
     grinding: boolean;
+    /** Seconds the board's wheels have been off the ground (upstream's ollie.unloadedTime; 0 while grinding). */
+    unloaded: number;
     /** On the Loop: its arc length and the lateral offset (metres, + right); null off it. */
     s: number | null;
     u: number | null;
@@ -533,6 +535,7 @@ async function main(): Promise<void> {
       grounded: skater.grounded,
       airborne: skater.airborne,
       grinding: skater.grinding,
+      unloaded: round(rig.board.ollie.unloadedTime),
       s: p ? round(p.s) : null,
       u: p ? round(p.t) : null,
       lf: world.landformAt(d)?.id ?? -1,
@@ -752,12 +755,89 @@ async function main(): Promise<void> {
           const f = city.field(d);
           const onCarriageway = f > KERB.face + 0.1;
           const onPavement = f < -0.1;
-          if (Math.abs(x) < 0.6) continue;
+          // (The kerb itself: 0.6 m either side, more at a shallow angle, where the line is within 15 cm of it longer.)
+          if (Math.abs(x) < Math.max(0.6, 0.15 / Math.sin(theta))) continue;
           if ((x < 0) === up ? !onCarriageway : !onPavement) ok = false;
         }
         if (!ok) continue;
         if (found++ < nth) continue;
         return { rail: rail.name, start, heading: h, normal: normalize(cross(start, h)), kerb: m, metres: back + after };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * An ollie onto a kerb: the board rolls on the carriageway `side` metres from a kerb corner's straight run-in, parallel
+   * to it, at `speed`; crouches at once for `hold` seconds and pops, the stick held toward the kerb from the pop on.
+   * The corner (kerbCorner), or null if there is none.
+   */
+  function kerbOllie(o: { before?: number; after?: number; side?: number; speed?: number; hold?: number } = {}) {
+    const city = world.cityGround;
+    const corner = kerbCorner(o.before ?? 8, o.after ?? 12);
+    if (!city || !corner) return null;
+    const a = corner.at;
+    const up = normalize(a);
+    const along = normalize(sub3(corner.tangent, scale3(up, dot(corner.tangent, up))));
+    const across = cross(along, up);
+    const R = pw.R;
+    const side = o.side ?? 0.6;
+    // The carriageway's side: the higher field.
+    const sign = city.field(moveAlong(up, across, side / R)) > city.field(moveAlong(up, across, -side / R)) ? 1 : -1;
+    const d = moveAlong(up, across, (sign * side) / R);
+    const settle = 0.1;
+    skater.placeAt(scale3(d, world.groundRadius(d) + 0.05), along, o.speed ?? 8);
+    const hold = o.hold ?? 0.25;
+    let t = -settle;
+    input.override = (dt) => {
+      t += dt;
+      if (t > hold + 1.5) input.override = null;
+      if (t < 0) return { move: { x: 0, y: 0 }, action: false };
+      const fw = rig.board.chassis.forward;
+      const rPM = dirToPlanet(skater.frame, [-fw.z, 0, fw.x]);
+      const x = t > hold + 0.1 ? Math.sign(dot(rPM, sub3(a, skater.boardPM))) : 0;
+      return { move: { x, y: 0 }, action: t <= hold };
+    };
+    return corner;
+  }
+
+  /**
+   * A kerb to roll beside: `metres` of a kerb rail turning less than 5° in any 5 m, with the carriageway on one side
+   * (no lot within 1.5 m of the rail on that side, no other kerb within 1 m). The rail's knots there as unit directions,
+   * every metre, oriented so the carriageway is on their right (linePilot's `right`); null if none.
+   */
+  function kerbRun(metres = 40) {
+    const city = world.cityGround;
+    if (!city) return null;
+    const R = pw.R;
+    for (const rail of kerbs()) {
+      const P = rail.points;
+      const cum = [0];
+      for (let k = 1; k < P.length; k++) cum.push(cum[k - 1] + length(sub3(P[k], P[k - 1])));
+      const at = (x: number): Vec3 => {
+        let k = 0;
+        while (k + 2 < P.length && cum[k + 1] < x) k++;
+        const u = Math.max(0, Math.min(1, (x - cum[k]) / (cum[k + 1] - cum[k] || 1)));
+        return normalize(add3(scale3(P[k], 1 - u), scale3(P[k + 1], u)));
+      };
+      for (let x0 = 0; x0 + metres < cum[P.length - 1]; x0 += 5) {
+        const line: Vec3[] = [];
+        for (let x = x0; x <= x0 + metres; x += 1) line.push(at(x));
+        let ok = true;
+        let sign = 0;
+        for (let k = 5; k + 5 < line.length && ok; k++) {
+          const t1 = normalize(sub3(line[k], line[k - 5]));
+          const t2 = normalize(sub3(line[k + 5], line[k]));
+          if (dot(t1, t2) < Math.cos((5 * Math.PI) / 180)) ok = false;
+          const right = normalize(cross(t2, line[k]));
+          const s = city.field(moveAlong(line[k], right, 0.5 / R)) > 0 ? 1 : -1;
+          if (sign === 0) sign = s;
+          for (const w of [0.3, 0.8, 1.5]) {
+            const q = moveAlong(line[k], right, (sign * w) / R);
+            if (world.landformAt(q) !== city || world.lotAt(q, 0) || city.field(q) < Math.min(w, 1) - 0.2) ok = false;
+          }
+        }
+        if (ok) return { rail: rail.name, line: sign > 0 ? line : line.reverse() };
       }
     }
     return null;
@@ -1092,6 +1172,8 @@ async function main(): Promise<void> {
     cityRing,
     kerbPlan,
     kerbCorner,
+    kerbOllie,
+    kerbRun,
     /**
      * The camera out in orbit, `distance` planet radii from the centre: on the sun's side ('day') or looking at the
      * terminator ('terminator'); null: back to the skate camera.

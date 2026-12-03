@@ -93,5 +93,6 @@ export class TitleCity {
 const NO_PARK = {
   addGround: () => {},
   addLevelSurface: () => {},
-  addRail: () => null,
+  // A rail record of its own each (the landforms mark it, e.g. `kerb`), kept by nobody.
+  addRail: () => ({ colliders: [] }),
 } as unknown as PlanetPark;

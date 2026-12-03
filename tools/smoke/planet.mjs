@@ -828,32 +828,83 @@ async function cityChecks(page, c, seed, shot) {
       );
     }
   }
-  // A kerb grinded round a corner.
-  const corner = await g(page, () => window.__game.kerbCorner(6, 12));
-  if (!corner) c.fail(`seed ${seed}: no kerb corner to grind`);
+  // A kerb is taken only after a pop: rolling 30 m beside one, and off the pavement over its edge, start no grind.
+  const run = await g(page, () => window.__game.kerbRun(35));
+  if (!run) c.fail(`seed ${seed}: no straight kerb to roll beside`);
   else {
     await g(
       page,
       (r) => {
         const G = window.__game;
-        const at = r.at;
-        const up = at.map((x) => x / Math.hypot(...at));
-        const k = r.tangent[0] * up[0] + r.tangent[1] * up[1] + r.tangent[2] * up[2];
-        const h = r.tangent.map((x, i) => x - up[i] * k);
-        G.placeAt(
-          at.map((x, i) => x + up[i] * 0.35),
-          h.map((x) => x / Math.hypot(...h)),
-          6,
-        );
+        const p = r.line[0];
+        const q = r.line[1];
+        const h = q.map((x, i) => x - p[i]);
+        // 0.1 m to the right of the rail: on the carriageway, the deck's edge over the kerb's.
+        const right = [h[1] * p[2] - h[2] * p[1], h[2] * p[0] - h[0] * p[2], h[0] * p[1] - h[1] * p[0]];
+        const n = Math.hypot(...right);
+        const R = G.state().R;
+        const d = p.map((x, i) => x + (right[i] / n) * (0.1 / R));
+        G.placeOn(d.map((x) => x / Math.hypot(...d)), h, 6);
+        G.linePilot({ line: r.line, right: 0.1, speed: 6, ahead: 2 });
         G.record(true);
       },
-      corner,
+      run,
     );
+    await runGameTime(page, 0.5);
+    for (let k = 0; k < 20; k++) {
+      await runGameTime(page, 0.5);
+      if ((await g(page, () => window.__game.linePilotProgress())) >= 31) break;
+    }
+    const progress = await g(page, () => window.__game.linePilotProgress());
+    const { ticks, events } = await g(page, () => ({ ticks: window.__game.recorded(), events: window.__game.recordedEvents() }));
+    await g(page, () => {
+      window.__game.linePilot(null);
+      window.__game.record(false);
+    });
+    const grinds = events.filter((e) => e.type === 'grindStart').length;
+    const bails = events.filter((e) => e.type.startsWith('bail')).length;
+    out.beside = { rail: run.rail, progress, grinds, grindTicks: ticks.filter((x) => x.grinding).length, bails };
+    (progress >= 30 && grinds === 0 && bails === 0 ? c.pass : c.fail)(
+      `seed ${seed}: rolling ${progress} m beside a kerb at 0.1 m (${run.rail}), on the carriageway: ${grinds} grinds, ${bails} bails`,
+    );
+  }
+  const off = await g(page, () => window.__game.kerbPlan(10, false, 2));
+  if (!off) c.fail(`seed ${seed}: no kerb to roll off at 10°`);
+  else {
+    await g(
+      page,
+      (p) => {
+        const G = window.__game;
+        G.placeOn(p.start, p.heading, 8);
+        G.autopilot(p.normal, false);
+        G.record(true);
+      },
+      off,
+    );
+    await runGameTime(page, (off.metres + 2) / 8);
+    const { ticks, events } = await g(page, () => ({ ticks: window.__game.recorded(), events: window.__game.recordedEvents() }));
+    await g(page, () => {
+      window.__game.autopilot(null);
+      window.__game.record(false);
+    });
+    const grinds = events.filter((e) => e.type === 'grindStart').length;
+    const unloaded = Math.max(0, ...ticks.map((x) => x.unloaded));
+    out.offEdge = { rail: off.rail, grinds, unloaded };
+    (grinds === 0 ? c.pass : c.fail)(
+      `seed ${seed}: rolling off the pavement over a kerb's edge at 10° and 8 m/s: ${grinds} grinds, off the ground ${unloaded} s at most (a pop is one longer than ${round(Math.sqrt((4 * 0.08) / 9.81), 3)} s)`,
+    );
+  }
+  // A kerb grinded round a corner: an ollie at 8 m/s beside its straight run-in, parallel to it.
+  await g(page, () => window.__game.record(true));
+  const corner = await g(page, () => window.__game.kerbOllie({ before: 8, after: 12, side: 0.6, speed: 8, hold: 0.25 }));
+  if (!corner) c.fail(`seed ${seed}: no kerb corner to grind`);
+  else {
     await runGameTime(page, 0.6);
     await shot('kerb-grind');
     await runGameTime(page, 3.4);
-    const { ticks } = await g(page, () => ({ ticks: window.__game.recorded() }));
+    const { ticks, events } = await g(page, () => ({ ticks: window.__game.recorded(), events: window.__game.recordedEvents() }));
     await g(page, () => window.__game.record(false));
+    const popped = events.findIndex((e) => e.type === 'ollie') >= 0 && events.findIndex((e) => e.type === 'ollie') < events.findIndex((e) => e.type === 'grindStart');
     // Metres along while grinding (the longest unbroken run of grinding ticks).
     let best = 0;
     let run = 0;
@@ -866,8 +917,8 @@ async function cityChecks(page, c, seed, shot) {
       } else run = 0;
     }
     out.grind = { rail: corner.rail, turn: corner.turn, railMetres: corner.metres, metres: round(best, 1) };
-    (best >= 15 ? c.pass : c.fail)(
-      `seed ${seed}: a kerb grinded round a ${corner.turn}° corner (${corner.rail}): ${out.grind.metres} m unbroken (${corner.metres} m of rail from the drop)`,
+    (best >= 15 && popped ? c.pass : c.fail)(
+      `seed ${seed}: a kerb grinded round a ${corner.turn}° corner (${corner.rail}) after an ollie at 8 m/s beside it${popped ? '' : ' (no ollie before the grind)'}: ${out.grind.metres} m unbroken (${corner.metres} m of rail from the pop)`,
     );
   }
   return out;

@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { Rail } from '../skate/rail.js';
 import { toFlat, toPlanet, type Frame } from '../shared/frame';
 import type { Vec3 } from '../shared/math';
+import { KERB } from '../shared/world/landforms';
 
 /**
  * The board's park on the planet: it answers `surfaceOf(collider)` and `railOf(collider)` (upstream `SkatePark`) for
@@ -79,6 +80,8 @@ const _b = new THREE.Vector3();
  */
 export class PlanetRail {
   readonly colliders: RAPIER.Collider[] = [];
+  /** A city kerb (RailSpec.kerb): a board's own sweeps see it only after a pop (PlanetPark.gateBoard). */
+  kerb = false;
   /** The rail's collider's bounds in PM (upstream's world box, `box`, is this one in the current frame). */
   pmBox: THREE.Box3 | null = null;
   private readonly flatBox = new THREE.Box3();
@@ -186,6 +189,18 @@ export class PlanetPark {
     this.surfaces.set(collider.handle, new LevelSurface(name, transition, topRadius, this.frames));
   }
 
+  /**
+   * Gives a board its own rail lookup (`board.railOf`, which every grind sweep asks: the deck's cast, the carve, the
+   * jump assist): every rail as `railOf`, but a city kerb only while the rider has put the board there (`kerbTakes`).
+   * The board's contact code asks the park itself, so a kerb is still a rail to its impacts.
+   */
+  gateBoard(board: KerbBoard): void {
+    board.railOf = (collider) => {
+      const rail = collider ? this.railOf(collider) : null;
+      return rail && rail.kerb && !kerbTakes(board) ? null : rail;
+    };
+  }
+
   /** A rail built by upstream in PM, grindable through `collider`. */
   addRail(collider: RAPIER.Collider, rail: Rail, box: THREE.Box3 | null): PlanetRail {
     const r = new PlanetRail(rail, this.frames);
@@ -195,4 +210,27 @@ export class PlanetPark {
     this.railList.push(r);
     return r;
   }
+}
+
+/** What `gateBoard` reads of upstream's board (board.js, ollie.js). */
+export interface KerbBoard {
+  railOf(collider: RAPIER.Collider | null): unknown;
+  readonly state: { isGrinding: boolean; ollieActive: boolean; grindJumpActive: boolean; ballisticLaunchActive: boolean };
+  readonly ollie: { unloadedTime: number };
+}
+
+/**
+ * Off the ground longer than this (seconds) without a pop is a drop from higher than a kerb: twice a kerb's height
+ * fallen at plain gravity (0.18 s). Rolling off a kerb's edge falls one kerb's height, 0.13 s at most (the board's air
+ * gravity only makes it shorter); measured on the planet page it unloads for 0.08 s at most (tools/smoke/planet.mjs, seeds 22, 52, 1234).
+ */
+export const KERB_DROP_TIME = Math.sqrt((2 * 2 * KERB.height) / 9.81);
+
+/**
+ * May a city kerb take the board now? Only when the rider put it there: grinding already (a kerb carries on round its
+ * corner), in an ollie or a jump off a rail, launched off a ramp's lip, or falling from higher than a kerb.
+ */
+export function kerbTakes(board: KerbBoard): boolean {
+  const S = board.state;
+  return S.isGrinding || S.ollieActive || S.grindJumpActive || S.ballisticLaunchActive || board.ollie.unloadedTime > KERB_DROP_TIME;
 }

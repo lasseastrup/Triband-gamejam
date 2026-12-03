@@ -261,7 +261,9 @@ function keepOnStreet(town: Vec3[], city: CityGround, spacing: number, R: number
       for (let k = 1; k <= 30; k++) {
         for (const x of [k * 0.1, -k * 0.1]) {
           const f = city.field(moveAlong(d, across, x / R));
-          if (bestF < CITY_LOOP.keepOff && f > bestF) {
+          // (Better by a micrometre at least: a knot midway between two kerbs reads the same either way, and the
+          // side tried first wins on every machine.)
+          if (bestF < CITY_LOOP.keepOff && f > bestF + 1e-6) {
             bestF = f;
             best = x;
           }

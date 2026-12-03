@@ -24,9 +24,10 @@ export { liveLandformResources } from './landformMeshes';
 /**
  * The city is built round the board (CityTiles): every tile within `near` metres at once whenever the frame is set
  * (a spawn builds the streets round it before the first tick), then the rest nearest first, `perTick` of them a
- * tick (a count, not a clock).
+ * tick (a count, not a clock). A tile built within `query` metres (a spawn, a respawn far off) is made known to the
+ * scene queries at once (`ensureCity`).
  */
-export const CITY_BUILD = { near: 40, perTick: 1 };
+export const CITY_BUILD = { near: 40, perTick: 1, query: 20 };
 
 /**
  * The round's world on the client, for one local skater: the shared GameWorld (terrain, props, spots, all from the
@@ -114,7 +115,24 @@ export class PlanetWorld {
    * every tick; tools call `ensureCity(dir, Infinity, Infinity)`.
    */
   ensureCity(dir: readonly number[], metres = CITY_BUILD.near, most = CITY_BUILD.perTick): number {
-    return this.landforms.city ? this.landforms.city.ensure(dir, metres, Infinity, most) : 0;
+    const city = this.landforms.city;
+    if (!city) return 0;
+    const n = city.ensure(dir, metres, Infinity, most);
+    if (city.nearestBuilt <= CITY_BUILD.query) this.refreshQueries();
+    return n;
+  }
+
+  /**
+   * Lets the scene queries (ray and shape casts: the board's probes, grind detection) see colliders made since the
+   * last step. Rapier adds a new collider to its broad phase only in a step, and this version has no other way to do
+   * it: a step of zero length, without an event queue. It moves no body, changes no velocity, reports no event, and
+   * the steps after it come out the same to the last bit (PlanetWorld.test.ts).
+   */
+  refreshQueries(): void {
+    const dt = this.physics.timestep;
+    this.physics.timestep = 0;
+    this.physics.step();
+    this.physics.timestep = dt;
   }
 
   /**

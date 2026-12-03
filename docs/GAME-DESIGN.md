@@ -50,7 +50,7 @@ The web skateboard's own, unchanged, on keyboard, gamepad and touch.
 | Ollie | release | release | release |
 | Flip trick | draw it on the stick just before releasing | same | same |
 | Spin in the air | stick left / right | same | same |
-| Grind | land on a rail; the board's angle picks the style | | |
+| Grind | land on a rail, a ledge, a coping or a kerb; the board's angle picks the style | | |
 | Level-up card (while you keep skating) | 1 / 2 / 3 | X / Y / B: the left, top and right button for the left, middle and right card | tap the card |
 | Pause | Esc or P | Start | the pause button |
 | Mute | M | | |
@@ -67,6 +67,11 @@ crooked 225) plus 120 per second for its first 8 seconds (a closed rail, a bowl'
 block, never ends: what you stand on past that earns nothing more, and the combo still banks; a grind is never
 reported as longer than 30 s, the most the room takes), air off a transition 300 plus 100 per metre. A repeat within one combo is worth
 75 % of the last time. Link window 1.6 s.
+
+**A kerb takes your board only when you put it there.** In town there is a kerb on both sides of every street, so
+rolling close to one, or off the pavement over its edge, never starts a grind. Pop onto it (an ollie, a jump off a
+rail, a launch off a lip) or drop onto it from something higher than a kerb. Once you grind a kerb it carries you
+round the corner. Copings, ledges and park rails take a board as they always did.
 
 You start with: ollie, kickflip, pop shove-it, spins, the 50-50, the boardslide and airs off transitions.
 Everything else is unlocked by upgrades.

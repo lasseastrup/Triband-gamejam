@@ -472,8 +472,9 @@ export class GameWorld {
   /**
    * A 32-bit hash of what this world planned, rounded to the millimetre (landforms/fingerprint.ts): the spec (seed,
    * attempt, the switch, the radius), every landform (kind, name, district, knots, levels, cross slopes, features; a
-   * plaza's or bowl's centre, axes, size and level), every spot (kind, centre, heading) and every spawn point and
-   * heading. Two machines that built the same world agree on it; one that built anything else almost surely does not.
+   * plaza's or bowl's centre, axes, size and level), every spot (kind, centre, heading), every spawn point and
+   * heading, and the Loop's closed line (its knots and how many of them run through town). Two machines that built
+   * the same world agree on it; one that built anything else almost surely does not.
    */
   get fingerprint(): number {
     if (this.fingerprintValue === null) {
@@ -492,6 +493,16 @@ export class GameWorld {
         const h = this.spawnHeadings[i];
         if (h) f.mms(h);
       });
+      // The Loop's closed line (with a city, its town knots are the main street, never poured: no landform hashes them).
+      f.int(this.loopTown);
+      const loop = this.loop;
+      f.int(loop ? loop.n : 0);
+      if (loop) {
+        for (let i = 0; i < loop.n; i++) {
+          const k = loop.knot(i);
+          f.mms([k[0] * R, k[1] * R, k[2] * R]);
+        }
+      }
       this.fingerprintValue = f.value;
     }
     return this.fingerprintValue;
