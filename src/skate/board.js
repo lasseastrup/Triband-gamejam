@@ -85,6 +85,11 @@ export class Skateboard {
 		this.state = makeState();
 		this.input = { hasDriver: false, cameraAlignedInput: new THREE.Vector3(), absoluteInput: new THREE.Vector3(), actionHeld: false };
 		this.events = [];
+		// FEATHERLESS 2026-11-06: VehicleImpactRelay's OnCollisionEnter: the colliders the chassis touched last tick (by
+		// handle), so a new touch is an impact, and the body's velocity going into the step (Unity's relativeVelocity).
+		this._touching = new Set();
+		this._touchingNow = new Set();
+		this._vIntoStep = new THREE.Vector3();
 		this.chassis = new Chassis(RAPIER, world, { at: new THREE.Vector3(at.x, (at.y ?? 0) + 0.02, at.z), yaw, mass: DRIVE.mass, comY: DRIVE.comY });
 		this.chassis.setRiderCollider(false);
 		this.drive = new SkateDrive(this);
@@ -259,13 +264,19 @@ export class Skateboard {
 			this.events.push({ type: 'flipLanded', id, completion, onRail: this.state.isGrinding });
 		}
 		this.chassis.flush(dt);
+		const v = this.chassis.body.linvel(); // FEATHERLESS 2026-11-06: the velocity the collision begins with
+		this._vIntoStep.set(v.x, v.y, v.z);
 	}
 
 	/** After the world stepped: read the body back, and the walls the chassis touched (for the wall glance). */
 	afterWorldStep() {
 		this.chassis.sync();
-		if (this.resting) return;
+		if (this.resting) {
+			this._touching.clear(); // FEATHERLESS 2026-11-06
+			return;
+		}
 		const ch = this.chassis;
+		this._touchingNow.clear(); // FEATHERLESS 2026-11-06
 		// FEATHERLESS 2026-11-09: port gap, OnChassisCollision: every real contact point, at any speed (the wall swing
 		// gates itself at 1 m/s planar). A manifold with no solver contacts is only speculative, not touching: Unity never
 		// reports one, and its point (the chassis position) gave the flattened normal a random side.
@@ -276,6 +287,22 @@ export class Skateboard {
 					const count = manifold.numSolverContacts?.() ?? 0;
 					if (count === 0) return;
 					const n = manifold.normal();
+					// FEATHERLESS 2026-11-06: port gap, VehicleImpactRelay.OnCollisionEnter -> ActorSkateboardAudioModule.HandleImpact:
+					// a collider the chassis was not touching last tick is an impact, at the relative speed going in, with contact 0's
+					// normal. The backstop (drive.js) reports the walls it stops the board short of; this reports the ones it does
+					// not see, as a head-on hit where the nose capsule reaches the wall before the deck sweep. The sound sorts floors
+					// from walls (|normal.y|) and keeps its cooldown.
+					if (!this._touchingNow.has(other.handle)) {
+						this._touchingNow.add(other.handle);
+						if (!this._touching.has(other.handle)) {
+							const ob = other.parent?.();
+							const ov = ob ? ob.linvel() : { x: 0, y: 0, z: 0 };
+							const rel = new THREE.Vector3(this._vIntoStep.x - ov.x, this._vIntoStep.y - ov.y, this._vIntoStep.z - ov.z);
+							const p0 = manifold.solverContactPoint(0);
+							this.events.push({ type: 'impact', speed: rel.length(), point: new THREE.Vector3(p0.x, p0.y, p0.z),
+								normal: new THREE.Vector3(n.x, n.y, n.z) });
+						}
+					}
 					for (let i = 0; i < count; i++) {
 						const p = manifold.solverContactPoint(i);
 						this.drive.noteWallContact(new THREE.Vector3(n.x, n.y, n.z), new THREE.Vector3(p.x, p.y, p.z), other);
@@ -283,6 +310,7 @@ export class Skateboard {
 				});
 			});
 		}
+		[this._touching, this._touchingNow] = [this._touchingNow, this._touching]; // FEATHERLESS 2026-11-06
 	}
 
 	/** Drains this tick's events (ollie, land, grindStart, ...). */
