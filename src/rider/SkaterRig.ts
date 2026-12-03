@@ -201,6 +201,14 @@ export class SkaterRig {
   dispose(): void {
     this.audio.dispose();
     this.board.chassis.dispose();
+    // Each board has materials and deck pictures of its own (look.js makeBoard); its geometry is shared.
+    this.model.traverse((o) => {
+      const m = (o as THREE.Mesh).material;
+      for (const mat of Array.isArray(m) ? m : m ? [m] : []) {
+        (mat as THREE.MeshToonMaterial).map?.dispose();
+        mat.dispose();
+      }
+    });
     this.model.removeFromParent();
     this.avatar.root.removeFromParent();
     this.bear?.dispose();

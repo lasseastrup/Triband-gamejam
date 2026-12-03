@@ -30,8 +30,8 @@ Everything else is new and written in TypeScript.
 ```
 index.html            the game
 dev/                  development pages (yard.html: the skateboard on flat ground, for regression; planet.html: one
-                      skater on a round's world; actors.html: enemies, orbs and effects from a real round; hud.html:
-                      every state of the interface)
+                      skater on a round's world; actors.html: enemies, orbs, effects and sounds from a real round;
+                      hud.html: every state of the interface; dressing.html: the set dressing kit and a dressed planet)
 src/
   core/ planet/ render/ app/    Tinyplanet (generator, renderer, render loop)
   skate/                        the vendored skateboard (JS) and its UPSTREAM.md
@@ -48,10 +48,13 @@ src/
                                 (the rolling frame, camera, sun, water), FrameGroup
                                 (Surface and PropField are Tinyplanet's flight game's, unused by the skate world)
   rider/                        the bear, the skater rig (board + rider + camera + audio), remote skaters
-  game/                         composition root: states, local player, round flow, input
+  dressing/                     what skaters put on their planet: floodlights, flags, shops, a monument, benches...
+                                (a pure layout from the world, a few merged meshes, colliders for what is solid)
+  game/                         composition root: Game (title, pause, assets), Match (one session: rounds, the frame),
+                                Remotes (other skaters), WorldLabels, input, TestDrive (autopilot for tests)
     skater/                     the rules on the local board: the running combo, bails, upgrade effects
   gameplay/                     drawing the shared state: enemies, orbs, shockwaves, fires, blobs, stand-ins (its
-                                README.md); Sfx.ts is the game's sounds (from Tinyplanet's flight game)
+                                README.md); Sfx.ts is the game's sounds, Juice.ts the dust and sparks of every board
   hud/                          combo, XP bar, level-up cards, health, timer, scoreboard
 server/                         Node entry: HTTP + WebSocket, the rooms registry, the built client; bots.ts (scripted players)
 tools/                          tools/smoke.mjs and tools/smoke/: open the pages in a real browser and check them
@@ -299,8 +302,23 @@ has the calls in the order a game makes them.
 - The game exposes `window.__game` (development and production):
   - `state()`: a plain JSON snapshot (phase, fps, the local skater's PM position, speed, grounded / grinding /
     airborne, combo, score, hp, level, counts of players, enemies and pickups, recent errors);
-  - `input.hold(action, seconds)`, `input.stick(x, y, seconds)`, `input.tap(action)`: scripted input, so a browser
-    test can ride, ollie and grind without a human.
+  - `input.hold(action, seconds)`, `input.stick(x, y, seconds)`, `input.tap(action)`, `input.command('pause' |
+    'mute')`: scripted input, so a browser test can ride, ollie and grind without a human;
+  - `debug`: the objects themselves (`game`, `app`, `hud`, `session()`, `skater()`, `tracker()`, `layer()`,
+    `room()` for the solo room) and helpers for tests: `drive(dir)` (an autopilot toward a direction),
+    `script(steps)` (input timed in game ticks, so a loaded machine plays the same line), `place(dir, heading,
+    speed)`, `heading()`, `dir()`, `enemies()`, `orbs()`, `seaNear()`, `nearestShore(dir)`,
+    `fastForward(seconds)` (solo), `hudState()`.
+- The game's page takes `?seed=`, `?quality=low|medium|high`, `?solo` (the room runs in the page),
+  `?server=<url>` and `?room=<code>`, `?name=`, `?autoplay` (presses Play), and two test knobs for solo:
+  `?roundSeconds=<n>` and `?ghosts=<n>` (test players that ride as you do). A test page needs `?solo` or
+  `?server`: without either the title asks `/health`, which only the game server answers.
+- The game's own smoke modules: `title`, `game` (a whole solo round on a desktop: push, ollie, a kickflip the
+  room pays for, a wave that hits an enemy, a level-up card, an orb, a sea bail, pause, leave; the same by touch on
+  a phone; frame rate with 64 enemies and two remote skaters; four rounds on four worlds with bounds on what is
+  left in memory. `GAME_PARTS=desktop,phone,load,rounds` runs some of them) and `multiplayer` (starts the real
+  server on a free port and opens two pages in one room: the same world, each sees the other ride, one's wave
+  hurts the other, and leaving is seen).
 - `dev/yard.html` rides the board on flat ground with the upstream park pieces. If skating feels different on the
   planet than in the yard, the planet is wrong. Its `__game` also has `place(x, z, yaw)` and `debug`.
 - `dev/planet.html` (`?seed=`, `?quality=`) is one skater on a round's world with nothing else: the pattern for

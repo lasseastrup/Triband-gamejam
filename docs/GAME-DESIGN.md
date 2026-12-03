@@ -52,6 +52,8 @@ The web skateboard's own, unchanged, on keyboard, gamepad and touch.
 | Spin in the air | stick left / right | same | same |
 | Grind | land on a rail; the board's angle picks the style | | |
 | Level-up card (while you keep skating) | 1 / 2 / 3 | X / Y / B: the left, top and right button for the left, middle and right card | tap the card |
+| Pause | Esc or P | Start | the pause button |
+| Mute | M | | |
 
 Stick gestures (on screen, any stance): ← kickflip, → heelflip, ↓ pop shove-it, ↓← varial kickflip, ↓→ varial
 heelflip, ↓↑ 360 shove-it, ←·← double kickflip, →·→ double heelflip, ↓←↑ 360 flip, ↓→↑ laser flip, ↑←↓ hardflip,

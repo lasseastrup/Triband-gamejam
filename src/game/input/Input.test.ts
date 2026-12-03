@@ -88,3 +88,82 @@ describe('GameInput scripted input', () => {
     expect(input.sample(0.02).action).toBe(false);
   });
 });
+
+describe('GameInput keys, commands and the pad', () => {
+  const keyer = () => {
+    const target = new EventTarget();
+    const input = new GameInput(target as unknown as Window, { touch: false });
+    const key = (type: string, code: string, on: EventTarget = target) => {
+      const e = new Event(type, { bubbles: true }) as Event & { code: string; repeat: boolean };
+      e.code = code;
+      e.repeat = false;
+      on.dispatchEvent(e);
+    };
+    return { target, input, key };
+  };
+
+  it('leaves keys typed into a text field to the field', () => {
+    const { input, target } = keyer();
+    const field = { tagName: 'INPUT' };
+    for (const code of ['KeyW', 'Space', 'Digit2', 'Escape', 'KeyM']) {
+      const e = new Event('keydown') as Event & { code: string; repeat: boolean };
+      e.code = code;
+      e.repeat = false;
+      Object.defineProperty(e, 'target', { value: field });
+      target.dispatchEvent(e);
+    }
+    const f = input.sample(0.02);
+    expect([f.move.x, f.move.y, f.action]).toEqual([0, 0, false]);
+    expect(input.takeMenu()).toEqual([]);
+    expect(input.takeCommands()).toEqual([]);
+  });
+
+  it('turns Escape and P into pause and M into mute, and fills a caller\'s array', () => {
+    const { input, key } = keyer();
+    key('keydown', 'Escape');
+    key('keyup', 'Escape');
+    key('keydown', 'KeyP');
+    key('keydown', 'KeyM');
+    const out: string[] = ['stale'];
+    out.length = 0;
+    expect(input.takeCommands(out as never[])).toBe(out);
+    expect(out).toEqual(['pause', 'pause', 'mute']);
+    expect(input.device).toBe('keyboard');
+  });
+
+  it('reads the pad: X, Y and B pick the cards, A is the action and confirm, Start pauses', () => {
+    const buttons = Array.from({ length: 17 }, () => ({ pressed: false, value: 0 }));
+    const pad = { connected: true, axes: [0, 0, 0, 0], buttons };
+    const nav = globalThis.navigator as unknown as { getGamepads?: () => unknown[] } | undefined;
+    const had = nav && 'getGamepads' in nav;
+    const old = nav?.getGamepads;
+    const host = (nav ?? {}) as { getGamepads?: () => unknown[] };
+    if (!nav) (globalThis as unknown as { navigator: unknown }).navigator = host;
+    host.getGamepads = () => [pad];
+    try {
+      const input = scriptedOnly();
+      buttons[2].pressed = true; // X
+      let f = input.sample(0.02);
+      expect(f.action).toBe(false);
+      expect(input.takeMenu()).toEqual(['menu1']);
+      buttons[2].pressed = false;
+      buttons[3].pressed = true; // Y
+      buttons[1].pressed = true; // B
+      input.sample(0.02);
+      expect(input.takeMenu()).toEqual(['menu2', 'menu3']);
+      buttons[3].pressed = buttons[1].pressed = false;
+      buttons[0].pressed = true; // A
+      f = input.sample(0.02);
+      expect(f.action).toBe(true);
+      expect(input.takeMenu()).toEqual(['confirm']);
+      buttons[9].pressed = true; // Start
+      input.sample(0.02);
+      expect(input.takeCommands()).toEqual(['pause']);
+      expect(input.device).toBe('gamepad');
+    } finally {
+      if (!nav) delete (globalThis as unknown as { navigator?: unknown }).navigator;
+      else if (had) host.getGamepads = old;
+      else delete host.getGamepads;
+    }
+  });
+});

@@ -1,4 +1,4 @@
-/* The game's page: the planet full screen, the title and one status line over it. */
+/* The game's page: the planet full screen, the Hud over it (src/hud), and one status line while something loads. */
 :root {
   color-scheme: dark;
   --bg: #04050b;
@@ -32,25 +32,25 @@ body {
 body.ready .planet-canvas {
   opacity: 1;
 }
-#title {
+/* Above the Hud and its menus: "Forming a tiny planet…" while a world builds, the loading line on the title. */
+#status {
   position: fixed;
-  left: 0;
-  right: 0;
-  top: max(6vh, env(safe-area-inset-top));
-  text-align: center;
+  left: 50%;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 40;
+  margin: 0;
+  padding: 8px 16px;
+  border-radius: 999px;
+  background: rgba(23, 15, 51, 0.78);
+  font: 700 clamp(13px, 2.2vw, 16px) / 1.2 ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
+  letter-spacing: 0.04em;
+  color: #fffdf5;
+  white-space: nowrap;
   pointer-events: none;
 }
-#title h1 {
-  margin: 0;
-  font: 800 clamp(34px, 8vw, 76px) / 1 ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
-  letter-spacing: 0.02em;
-  text-shadow: 0 4px 0 rgba(0, 0, 0, 0.35), 0 0 40px rgba(120, 150, 255, 0.35);
-}
-#status {
-  margin: 10px 0 0;
-  font-size: clamp(13px, 2.2vw, 16px);
-  letter-spacing: 0.04em;
-  color: rgba(226, 232, 255, 0.72);
+#status[hidden] {
+  display: none;
 }
 .unsupported {
   position: fixed;

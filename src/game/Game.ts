@@ -1,160 +1,387 @@
-import * as THREE from 'three';
 import type { App, CameraRig } from '../app/App';
-import type { GameInput } from './input/Input';
-import type { GameTestApi } from './testing';
-import type { TemporaryWorld } from './worldParams';
+import type { Hud, PlayRequest } from '../hud';
+import { chooseTarget, cleanRoomCode, connectorFor, LoopbackConnection, memoWorlds, type Target } from '../net';
+import { PLAYER_STATUS } from '../shared/protocol';
+import { ROUND } from '../shared/rules';
+import { buildGameWorld, GameWorld, worldSpec } from '../shared/world';
+import { Sfx } from '../gameplay';
+import { loadAssets, type GameAssets } from './Assets';
+import { Ghosts } from './Ghosts';
+import type { Command, GameInput, InputDevice, InputSource, MenuAction } from './input/Input';
+import { Match, type MatchHost } from './Match';
+import { SteerInput } from './TestDrive';
+import { TitleOrbit } from './TitleOrbit';
 
 /**
- * The game's composition root: it owns the App (Tinyplanet's renderer and render loop), the world on screen and the
- * phase the game is in. Each phase is one small object with enter / update / exit; adding a phase (lobby, round,
- * results) is adding an object to `phases`, not rewriting this class.
+ * The game's composition root. It owns the App (Tinyplanet's renderer and render loop), the Hud, the input and the
+ * sounds, shows the title over a slowly turning planet, and on Play opens a `Match` (one Session's life).
  *
- * The App calls `update()` every frame, after the planet moved and before the frame is drawn (it is the App's camera
- * rig), and the current phase drives the camera from there.
+ * A round's life (all from the Session's events, in Match):
+ *
+ *   welcome        a fresh start (also after a reconnect: a new player): the Hud gets everything, the round's world is
+ *                  built (GameWorld from the seed and attempt, the App shows it, a PlanetWorld, the LocalSkater with
+ *                  the helmet in your colour; the gameplay layer moves onto it) and the old one is disposed
+ *   spawn (you)    the skater is put down there and shown; the input opens once the phase is `playing`
+ *   death (you)    the combo is lost, the skater hidden and the input shut until the next `spawn`
+ *   phase          results: input shut, the scoreboard, the camera pulls out to an orbit; countdown: the next world is
+ *                  built, then the spawns place everyone on it; playing: go
+ *   close          the session gave up (or was refused): back to the title
+ *
+ * The frame, called by the App before it draws: commands (pause, mute), menu routing (with cards open while riding
+ * only 1 / 2 / 3, X / Y / B reach the Hud), the match (session, fixed ticks, reports, others, the layer, the labels,
+ * the combo) or the title's orbit, the touch controls, and `hud.update` last.
  */
 
-export type Phase = 'loading' | 'title';
+export type GamePhase = 'loading' | 'title' | 'match';
 
-interface PhaseHandler {
-  enter?(): void;
-  update(dt: number): void;
-  exit?(): void;
+export interface GameOptions {
+  /** The title's world, and the in-page room's seed in solo (a random one when not given). */
+  seed: number;
+  /** `?name=`, `?room=`, `?autoplay`, `?ghosts=`, `?roundSeconds=`. */
+  params: URLSearchParams;
 }
 
-/** One line under the title. */
-export interface StatusView {
-  setStatus(text: string): void;
-  /** The world is ready: the planet fades in. */
-  setReady(): void;
+/** Seconds of the round, the results and the countdown for tests (`?roundSeconds=40`): the in-page room only. */
+function shortRounds(params: URLSearchParams): void {
+  const play = Number(params.get('roundSeconds'));
+  if (!(play > 0)) return;
+  ROUND.playSeconds = play;
+  ROUND.resultsSeconds = Math.min(ROUND.resultsSeconds, Math.max(3, play / 5));
+  ROUND.countdownSeconds = Math.min(ROUND.countdownSeconds, 3);
 }
 
-/** Seconds per turn of the title's orbit. */
-const ORBIT_PERIOD = 90;
-/** The orbit looks down on the planet from this far above its equator. */
-const ORBIT_ELEVATION = THREE.MathUtils.degToRad(14);
-
-export class Game implements CameraRig {
-  phase: Phase = 'loading';
-  private readonly phases: Record<Phase, PhaseHandler>;
-  private phaseTime = 0;
+export class Game implements CameraRig, MatchHost {
+  phase: GamePhase = 'loading';
+  /** The game's sounds (one for the page: the mute stays; each match points it at its session and layer). */
+  readonly sfx = new Sfx();
+  readonly steer: SteerInput;
+  /** MatchHost: the board reads the autopilot, which is the player's input unless a test drives. */
+  get source(): InputSource {
+    return this.steer;
+  }
+  assets!: GameAssets;
+  match: Match | null = null;
+  target: Target | null = null;
+  ghosts: Ghosts | null = null;
+  titleWorld: GameWorld | null = null;
+  /** Why the last match ended (shown on the title, read by tests). */
+  lastEnd: string | null = null;
+  private assetsReady: Promise<GameAssets> | null = null;
   private readonly orbit: TitleOrbit;
+  private paused = false;
+  private shownDevice: InputDevice | null = null;
+  private readonly menuBuf: MenuAction[] = [];
+  private readonly commandBuf: Command[] = [];
   private frames = 0;
   private frameTime = 0;
-  private fps = 0;
+  fps = 0;
+  /** Seconds of the longest frame in the last half second (hitches). */
+  worstFrame = 0;
+  private worstAcc = 0;
+  private starting = false;
 
   constructor(
-    private readonly app: App,
-    readonly world: TemporaryWorld,
-    /** The player's controls; the title reads none, the phases after it will. */
+    readonly app: App,
+    readonly hud: Hud,
     readonly input: GameInput,
-    private readonly status: StatusView,
-    private readonly errors: string[],
+    private readonly status: HTMLElement,
+    readonly options: GameOptions,
   ) {
+    this.steer = new SteerInput(input);
     this.orbit = new TitleOrbit(app);
-    this.phases = {
-      loading: {
-        enter: () => this.status.setStatus('Forming a tiny planet…'),
-        update: (dt) => {
-          this.orbit.update(dt);
-          // The full-quality terrain is in (the preview pass alone leaves `generating` set).
-          if (this.app.ready && !this.app.generating) this.setPhase('title');
-        },
-      },
-      title: {
-        enter: () => {
-          const p = this.world.params;
-          this.status.setStatus(`${p.name} · pocket world · radius ${Math.round(this.world.radiusMetres)} m · seed ${this.world.seed}`);
-          this.status.setReady();
-        },
-        update: (dt) => this.orbit.update(dt),
-      },
+    shortRounds(options.params);
+    hud.callbacks = {
+      play: (req) => void this.play(req),
+      pick: (card) => this.match?.session.pick(card),
+      leave: () => this.ended('left'),
+      pause: (open) => this.setPaused(open),
     };
-    this.phases[this.phase].enter?.();
     app.setCameraRig(this);
   }
 
-  /** The App's per-frame call. */
+  /** Builds the title's world, loads what Play needs and finds out where to play. */
+  async boot(): Promise<void> {
+    this.setStatus('Forming a tiny planet…');
+    await nextFrame();
+    const world = new GameWorld(worldSpec(this.options.seed, 0));
+    this.titleWorld = world;
+    this.app.showWorld(world.spec.params, world.terrain, world.props);
+    this.setPhase('title');
+    document.body.classList.add('ready');
+    this.hud.setConnection('checking', 'Looking for the server…');
+    this.setStatus('Loading the skate park…');
+    this.assetsReady = loadAssets((done, total) => {
+      if (this.phase === 'title' && done < total) this.setStatus(`Loading the skate park… ${done}/${total}`);
+    });
+    const [assets, target] = await Promise.all([this.assetsReady, chooseTarget()]);
+    this.assets = assets;
+    this.target = target;
+    if (this.phase === 'title') this.setStatus(null);
+    await this.showConnection(target);
+    const p = this.options.params;
+    if (p.has('name') || p.has('room')) this.hud.fillTitle(p.get('name') ?? '', p.get('room') ?? '', target.kind === 'loopback');
+    if (p.has('autoplay')) void this.play({ name: p.get('name') ?? 'Skater', room: p.get('room'), solo: target.kind === 'loopback' });
+  }
+
+  private async showConnection(target: Target): Promise<void> {
+    if (target.kind === 'loopback') {
+      this.hud.setConnection('solo', target.why === '?solo' ? 'Solo: the room runs in this page' : 'No server: playing solo');
+      return;
+    }
+    try {
+      const url = new URL(target.url);
+      url.protocol = url.protocol === 'wss:' ? 'https:' : 'http:';
+      url.pathname = '/health';
+      url.search = '';
+      const res = await fetch(url.toString());
+      const body = (await res.json()) as { players?: number };
+      const n = body.players ?? 0;
+      this.hud.setConnection('online', `${n} skater${n === 1 ? '' : 's'} online`);
+    } catch {
+      this.hud.setConnection('online', 'Online');
+    }
+  }
+
+  private setPhase(phase: GamePhase): void {
+    this.phase = phase;
+    if (phase === 'title') {
+      this.orbit.reset();
+      this.hud.showTitle();
+    }
+  }
+
+  /** The line over the planet while something loads. */
+  setStatus(text: string | null): void {
+    this.status.textContent = text ?? '';
+    this.status.hidden = !text;
+  }
+
+  // ---- Play and leave ---------------------------------------------------------------------------------------------
+
+  /** Play: this press is the gesture that lets audio start (the board's and the game's start on it). */
+  async play(req: PlayRequest): Promise<void> {
+    if (this.match || this.starting || this.phase === 'loading') return;
+    this.starting = true;
+    try {
+      if (!this.assets) {
+        this.setStatus('Loading the skate park…');
+        this.assets = await this.assetsReady!;
+      }
+      const target = this.target ?? (await chooseTarget());
+      const solo = req.solo || target.kind === 'loopback';
+      const room = cleanRoomCode(req.room) ?? target.room;
+      let connect;
+      let worlds = null;
+      if (solo) {
+        worlds = memoWorlds(buildGameWorld);
+        connect = connectorFor({ kind: 'loopback', room, why: 'solo' }, { seed: this.options.seed, buildWorld: worlds });
+      } else {
+        const url = new URL((target as Extract<Target, { kind: 'server' }>).url);
+        if (room) url.searchParams.set('room', room);
+        else url.searchParams.delete('room');
+        connect = connectorFor({ kind: 'server', url: url.toString(), room, why: target.why });
+      }
+      this.hud.hideTitle();
+      this.input.enableTouch();
+      this.paused = false;
+      this.lastEnd = null;
+      this.setStatus('Joining…');
+      this.match = new Match(this, { name: req.name, connect, worlds, solo });
+      this.phase = 'match';
+      const ghosts = Number(this.options.params.get('ghosts')) || 0;
+      if (solo && ghosts > 0) this.ghosts = new Ghosts(this.match, Math.min(4, ghosts));
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  /** The match is over: back to the title, its world and its orbit. */
+  ended(why: string): void {
+    if (!this.match) return;
+    this.lastEnd = why;
+    this.ghosts?.dispose();
+    this.ghosts = null;
+    this.steer.steer(null, null);
+    const m = this.match;
+    this.match = null;
+    m.dispose();
+    this.paused = false;
+    this.hud.setPaused(false);
+    this.hud.setLink('ok');
+    this.hud.setRound({ phase: 'waiting', index: 0, seed: 0, attempt: 0, label: '', endsAt: null });
+    this.input.disableTouch();
+    const w = this.titleWorld;
+    if (w) this.app.showWorld(w.spec.params, w.terrain, w.props);
+    this.setStatus(null);
+    this.setPhase('title');
+    if (why !== 'left') this.hud.setConnection(this.target?.kind === 'server' ? 'offline' : 'solo', why);
+  }
+
+  setPaused(open: boolean): void {
+    if (!this.match) return;
+    this.paused = open;
+    this.hud.setPaused(open);
+    this.match.setPaused(open);
+  }
+
+  // ---- The frame --------------------------------------------------------------------------------------------------
+
+  /** The App's per-frame call (it is the App's camera rig). */
   update(dt: number): void {
-    this.phaseTime += dt;
     this.countFrame(dt);
-    this.phases[this.phase].update(dt);
+    const hud = this.hud;
+    const input = this.input;
+    for (const c of input.takeCommands(this.commandBuf)) {
+      if (c === 'mute') this.setMuted(!this.sfx.muted);
+      else if (c === 'pause' && this.match && this.match.session.round?.phase !== 'results') this.setPaused(!this.paused);
+    }
+    // Menus: with the cards open while riding, only the card keys; everything only while a real menu is up.
+    const realMenu = this.phase === 'title' || this.paused;
+    const actions = input.takeMenu(this.menuBuf);
+    if (hud.wantsMenu()) {
+      for (const a of actions) if (realMenu || a === 'menu1' || a === 'menu2' || a === 'menu3') hud.menu(a);
+    }
+    if (input.device !== this.shownDevice) {
+      this.shownDevice = input.device;
+      hud.setDevice(input.device);
+    }
+    input.enabled = !hud.wantsKeyboard();
+    const m = this.match;
+    let now = performance.now() / 1000;
+    if (m) {
+      m.update(dt);
+      now = m.session.ready ? m.session.roomTime() : now;
+      this.ghosts?.update(dt);
+    } else {
+      this.orbit.update(dt);
+    }
+    const phase = m?.session.round?.phase;
+    input.render(!!m && phase === 'playing' && !this.paused && m.alive);
+    hud.update(now);
   }
 
-  setPhase(next: Phase): void {
-    if (next === this.phase) return;
-    this.phases[this.phase].exit?.();
-    this.phase = next;
-    this.phaseTime = 0;
-    this.phases[next].enter?.();
-  }
-
-  /** `window.__game.state()`. */
-  state(): ReturnType<GameTestApi['state']> {
-    return {
-      phase: this.phase,
-      phaseTime: Math.round(this.phaseTime * 100) / 100,
-      fps: Math.round(this.fps * 10) / 10,
-      quality: this.app.quality.level,
-      world: {
-        seed: this.world.seed,
-        name: this.world.params.name,
-        size: this.world.params.size,
-        radiusMetres: Math.round(this.world.radiusMetres * 100) / 100,
-      },
-      errors: this.errors.slice(-10),
-    };
+  setMuted(muted: boolean): void {
+    // The board's sounds go with it (Sfx.muteWith), but a board that is not on the planet stays silent.
+    this.sfx.setMuted(muted);
+    const rig = this.match?.view?.skater.rig;
+    if (rig && !(this.match?.alive && this.match.spawned)) rig.audio.muted = true;
+    this.hud.notice(muted ? 'SOUND OFF' : 'SOUND ON', 'M toggles', 'info', 1.2);
   }
 
   private countFrame(dt: number): void {
     this.frames++;
     this.frameTime += dt;
+    this.worstAcc = Math.max(this.worstAcc, dt);
     if (this.frameTime >= 0.5) {
       this.fps = this.frames / this.frameTime;
+      this.worstFrame = this.worstAcc;
       this.frames = 0;
       this.frameTime = 0;
+      this.worstAcc = 0;
     }
+  }
+
+  // ---- `window.__game.state()` ------------------------------------------------------------------------------------
+
+  state() {
+    const m = this.match;
+    const s = m?.session ?? null;
+    const view = m?.view ?? null;
+    const world = view?.world ?? this.titleWorld;
+    const me = s?.me ?? null;
+    const tricks = m?.tracker.tricks ?? [];
+    const layerStats = m?.layer?.stats() ?? null;
+    const info = this.app.renderer.info;
+    const heap = (performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? null;
+    let players = 0;
+    if (s) for (const p of s.players.values()) if (p.id) players++;
+    const round = s?.round ?? null;
+    const now = s?.ready ? s.roomTime() : null;
+    const pm = m?.positionPM() ?? null;
+    const sk = view?.skater ?? null;
+    const sample = s?.ready ? s.sample() : null;
+    let standIns = 0;
+    let remotesAlive = 0;
+    if (sample) {
+      for (const p of sample.players) {
+        if (p.id === s!.you) continue;
+        if ((p.status & PLAYER_STATUS.alive) === 0) continue;
+        if (p.packTo.length === 0) standIns++;
+        else remotesAlive++;
+      }
+    }
+    return {
+      phase: m ? (m.isBuilding ? 'building' : !s?.ready ? 'joining' : (round?.phase ?? 'joining')) : this.phase,
+      fps: round1(this.fps),
+      worstFrameMs: Math.round(this.worstFrame * 1000),
+      quality: this.app.quality.level,
+      world: world ? { seed: world.spec.seed, attempt: world.spec.attempt, name: world.spec.params.name, label: world.spec.label, radiusMetres: round2(world.radius) } : null,
+      connection: this.target ? { kind: this.target.kind, why: this.target.why } : null,
+      status: s?.status ?? null,
+      lastEnd: this.lastEnd,
+      solo: m?.solo ?? null,
+      you: s?.you ?? null,
+      round: round ? { phase: round.phase, index: round.index, seed: round.seed, attempt: round.attempt, label: round.label, left: round.endsAt != null && now != null ? round2(round.endsAt - now) : null } : null,
+      roomTime: now != null ? round2(now) : null,
+      spawned: m?.spawned ?? false,
+      alive: m?.alive ?? false,
+      paused: this.paused,
+      muted: this.sfx.muted,
+      sfx: this.sfx.stats(),
+      device: this.input.device,
+      pm: pm ? pm.map(round3) : null,
+      speed: sk ? round2(sk.speed) : null,
+      grounded: sk?.grounded ?? null,
+      grinding: sk?.grinding ?? null,
+      airborne: sk?.airborne ?? null,
+      stunned: m?.tracker.stunned ?? null,
+      combo: tricks.length ? { tricks: tricks.map((t) => t.id), linkLeft: m!.tracker.linkLeft } : null,
+      score: me?.score ?? null,
+      hp: me?.hp ?? null,
+      shield: me ? round2(me.shield) : null,
+      maxHp: me?.maxHp ?? null,
+      level: me?.level ?? null,
+      xp: me ? { xp: me.xp, next: me.xpNext } : null,
+      upgrades: me?.upgrades ?? null,
+      unlocked: m?.stats.tricks.length ?? null,
+      offer: s?.offer ? { n: s.offer.n, cards: s.offer.cards } : null,
+      players,
+      remotes: m?.remotes.describe() ?? [],
+      remotesAlive,
+      standIns,
+      enemies: sample?.enemies.length ?? 0,
+      orbs: s?.orbs.size ?? 0,
+      layer: layerStats,
+      // The last frame's draw calls and triangles (the renderer's count of its last render), the dressing's share.
+      render: { calls: info.render.calls, triangles: info.render.triangles },
+      dressing: view ? { drawn: view.dressing.stats.drawn, triangles: view.dressing.stats.triangles.total } : null,
+      counts: m ? { ...m.counts } : null,
+      firstOfferAt: m?.firstOfferAt ?? null,
+      roundStartedAt: m?.roundStartedAt ?? null,
+      buildMs: m ? { world: Math.round(m.buildMs.world), physics: Math.round(m.buildMs.physics) } : null,
+      memory: { heapMb: heap != null ? round1(heap / 1048576) : null, geometries: info.memory.geometries, textures: info.memory.textures, programs: info.programs?.length ?? 0, sceneObjects: countObjects(this.app) },
+      ghosts: this.ghosts?.count ?? 0,
+      errors: [] as string[],
+    };
+  }
+
+  /** The solo room, for tests (null online). */
+  loopbackRoom() {
+    const c = this.match?.session.connection;
+    return c instanceof LoopbackConnection ? c.room : null;
   }
 }
 
-const _q = new THREE.Quaternion();
-const _y = new THREE.Vector3(0, 1, 0);
-
-/**
- * A slow orbit round the planet. The sun turns with the camera (as Tinyplanet's flight game carries it with the ship),
- * so the side in view stays lit while the planet, the clouds and the stars turn past.
- */
-class TitleOrbit {
-  private angle = 0;
-  private readonly sun = new THREE.Vector3();
-  private readonly sunAtStart = new THREE.Vector3();
-  private sunTaken = false;
-
-  constructor(private readonly app: App) {}
-
-  update(dt: number): void {
-    const app = this.app;
-    if (!this.sunTaken) {
-      this.sunAtStart.copy(app.planet.uniforms.uSunDir.value);
-      this.sunTaken = true;
-    }
-    this.angle += (dt * Math.PI * 2) / ORBIT_PERIOD;
-    _q.setFromAxisAngle(_y, this.angle);
-    const cam = app.camera;
-    const distance = this.fitDistance(cam);
-    cam.up.set(0, 1, 0);
-    cam.position.set(0, Math.sin(ORBIT_ELEVATION), Math.cos(ORBIT_ELEVATION)).multiplyScalar(distance).applyQuaternion(_q);
-    cam.lookAt(0, 0, 0);
-    this.sun.copy(this.sunAtStart).applyQuaternion(_q);
-    app.planet.uniforms.uSunDir.value.copy(this.sun);
-    app.space.setSun(this.sun, SUN_COLOR, app.params.sunIntensity);
-  }
-
-  /** Far enough that the planet and its atmosphere fill most of the shorter side of the screen. */
-  private fitDistance(cam: THREE.PerspectiveCamera): number {
-    const radius = 1.25;
-    const tanHalf = Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2);
-    return Math.max(radius / (tanHalf * 0.62), radius / (tanHalf * cam.aspect * 0.8));
-  }
+function countObjects(app: App): number {
+  let n = 0;
+  app.scene.traverse(() => n++);
+  return n;
 }
 
-const SUN_COLOR = new THREE.Color(1, 0.95, 0.88);
+function nextFrame(): Promise<void> {
+  return new Promise((done) => requestAnimationFrame(() => setTimeout(done, 0)));
+}
+
+const round1 = (v: number) => Math.round(v * 10) / 10;
+const round2 = (v: number) => Math.round(v * 100) / 100;
+const round3 = (v: number) => Math.round(v * 1000) / 1000;

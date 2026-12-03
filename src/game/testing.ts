@@ -1,4 +1,4 @@
-import type { GameInput, HoldAction, InputAction } from './input/Input';
+import type { Command, GameInput, HoldAction, InputAction } from './input/Input';
 
 /**
  * `window.__game`: what a browser test (tools/smoke.mjs) or a person at the console can read and drive. Every page
@@ -12,6 +12,8 @@ export interface GameTestApi {
     hold(action: HoldAction, seconds: number): void;
     stick(x: number, y: number, seconds: number): void;
     tap(action: InputAction): void;
+    /** The game's page: a command as if its key was pressed (pause: Escape, mute: M). */
+    command?(c: Command): void;
   };
   [key: string]: unknown;
 }
