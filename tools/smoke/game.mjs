@@ -233,7 +233,10 @@ export default {
     if (parts.includes('desktop')) await desktop(browser, base);
     // GAME_POURED_SEEDS=1234,52,22: the poured round on each of these page seeds (default 1234).
     if (parts.includes('poured')) for (const seed of (process.env.GAME_POURED_SEEDS ?? '1234').split(',').map(Number)) await poured(browser, base, seed);
-    if (parts.includes('city')) await city(browser, base);
+    if (parts.includes('city')) {
+      await city(browser, base);
+      await cityFurniture(browser, base);
+    }
     if (parts.includes('cityfight')) await cityFight(browser, base);
     // Not in the default run (a measurement): GAME_PARTS=start GAME_START_SEEDS=1234,3 for the round start's frames.
     if (parts.includes('start')) for (const seed of (process.env.GAME_START_SEEDS ?? '1234').split(',').map(Number)) await roundStart(browser, base, seed);
@@ -1233,6 +1236,127 @@ async function city(browser, base) {
     }
 
     if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
+  } finally {
+    c.report(problems);
+    await context.close();
+  }
+}
+
+/**
+ * The chase camera and the street furniture (StreetCamera with the dressing's FurnitureSight; ?terraform=1, ?calm, seed
+ * 18, on the fixed clock): the ride into the middle plaza toward the landmark that put a tree's crown in front of the
+ * camera in a play-test (and the camera in the crown), ridden twice from the same standstill: with the furniture left
+ * out of the camera (`street.furniture = false`, the camera as it was) the crown must still come between, or the ride
+ * no longer tests anything; with it, every frame the rider's chest (`street.target`) is in sight past everything but
+ * thin poles and trunks, the camera stands in nothing, and the camera's move for the furniture changes by at most
+ * 0.3 m in a frame (no visible jump). A screenshot where the second ride ends.
+ */
+async function cityFurniture(browser, base) {
+  const label = 'game-city-furniture';
+  const c = checks(label);
+  const { context, page, problems } = await open(browser, `${base}?seed=18&solo&calm&terraform=1&quality=medium&autoplay&name=Furniture`, label, DESKTOP);
+  try {
+    if (!(await waitPlaying(page, 180000))) return c.fail('never got to play');
+    await fixedClock(page);
+    await debug(page, () => {
+      const G = window.__game;
+      const D = G.debug;
+      const view = D.game.match.view;
+      const st = view.street;
+      const w = view.world;
+      const sight = st.sight;
+      const R = w.radius;
+      const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+      const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]); return [a[0] / l, a[1] / l, a[2] / l]; };
+      const tangent = (d, v) => { const k = dot(d, v); return norm([v[0] - d[0] * k, v[1] - d[1] * k, v[2] - d[2] * k]); };
+      const move = (d, t, m) => { const b = m / R; return norm([0, 1, 2].map((k) => d[k] * Math.cos(b) + t[k] * Math.sin(b))); };
+      // Toward the landmark from the side 240° round from the sun (as the play-test rode it).
+      const app = D.app;
+      app.planet.spin.updateWorldMatrix(true, false);
+      const l = app.planet.uniforms.uSunDir.value.clone().transformDirection(app.planet.spin.matrixWorld.clone().invert());
+      const lmId = w.city?.landmarks?.[0] ?? w.city?.landmark;
+      const lm = w.lots.find((x) => x.id === lmId) ?? w.lots.find((x) => x.use === 'landmark');
+      const centre = lm ? lm.dir : w.openGround.find((o) => o.kind === 'middle').centre;
+      const t0 = tangent(centre, [l.x, l.y, l.z]);
+      const side = norm([centre[1] * t0[2] - centre[2] * t0[1], centre[2] * t0[0] - centre[0] * t0[2], centre[0] * t0[1] - centre[1] * t0[0]]);
+      const a = (2 / 3) * Math.PI * 2;
+      const t = norm(t0.map((x, k) => x * Math.cos(a) + side[k] * Math.sin(a)));
+      const line = [30, 24, 18, 13].map((m) => move(centre, t, m));
+      const near = new Int32Array(512);
+      const hit = { enter: -1, distance: 0, at: 0, over: -1, leave: -1, startInside: false, endInside: false };
+      const inv = new st.target.constructor();
+      window.__furniture = (furniture) => {
+        st.furniture = furniture;
+        D.follow(null);
+        D.place(line[0], tangent(line[0], line[1]), 0);
+        G.advance(1);
+        st.reset();
+        D.place(line[0], tangent(line[0], line[1]), 4);
+        G.advance(0.02);
+        D.follow({ line, closed: false, ahead: 5, speed: 5 });
+        const out = { frames: 0, hidden: 0, inside: 0, by: {}, step: 0, worst: -1, worstFrame: 0, snaps0: st.furnitureSnaps, lifted: 0, pulled: 0 };
+        const m = D.app.camera.matrixWorld.clone();
+        const prev = new st.target.constructor();
+        const corr = new st.target.constructor();
+        const placed = new st.target.constructor();
+        const orig = st.apply;
+        let have = false;
+        st.apply = function (camera, toScene, boardPM, dt) {
+          m.copy(toScene).invert();
+          placed.copy(camera.position).applyMatrix4(m);
+          orig.call(this, camera, toScene, boardPM, dt);
+          inv.copy(camera.position).applyMatrix4(m);
+          corr.subVectors(inv, placed);
+          if (have) out.step = Math.max(out.step, corr.distanceTo(prev));
+          prev.copy(corr);
+          have = true;
+          out.lifted = Math.max(out.lifted, Math.abs(st.lifted));
+          out.pulled = Math.max(out.pulled, st.furniturePulled);
+          const T = st.target;
+          const n = sight.near(T.x, T.y, T.z, inv.x, inv.y, inv.z, 0.2, near);
+          let worst = 0;
+          let hidden = false;
+          let inside = false;
+          for (let k = 0; k < n; k++) {
+            const i = near[k];
+            sight.test(i, T.x, T.y, T.z, inv.x, inv.y, inv.z, 0, hit);
+            if (hit.startInside) continue;
+            const kind = sight.kind(i) + (sight.partOf(i) === 'body' ? '' : ':' + sight.partOf(i));
+            if (hit.endInside) {
+              inside = true;
+              out.by[kind] = (out.by[kind] ?? 0) + 1;
+            } else if (hit.enter > 0 && !sight.thin[i]) {
+              hidden = true;
+              out.by[kind] = (out.by[kind] ?? 0) + 1;
+              worst = Math.max(worst, sight.width(i) / Math.max(0.05, (1 - hit.enter) * T.distanceTo(inv)));
+            }
+          }
+          if (hidden) out.hidden++;
+          if (inside) out.inside++;
+          if (worst > out.worst) {
+            out.worst = worst;
+            out.worstFrame = out.frames;
+          }
+          out.frames++;
+        };
+        for (let i = 0; i < 200; i++) G.advance(0.02);
+        st.apply = orig;
+        D.follow(null);
+        out.snaps = st.furnitureSnaps - out.snaps0;
+        return out;
+      };
+      return true;
+    });
+    const old = await debug(page, () => window.__furniture(false));
+    const now = await debug(page, () => window.__furniture(true));
+    const text = (r) => `chest hidden on ${r.hidden} and the camera inside an item on ${r.inside} of ${r.frames} frames (${Object.entries(r.by).map(([k, v]) => `${k} ${v}`).join(', ') || 'nothing'})`;
+    if (old.hidden + old.inside === 0) c.fail(`the ride into the middle plaza no longer meets furniture with the camera as it was: ${text(old)} (the check tests nothing: pick another ride)`);
+    else if (now.hidden === 0 && now.inside === 0 && now.step <= 0.3) {
+      c.pass(`the chase camera past the street furniture (seed 18, into the middle plaza): as it was, ${text(old)}; now ${text(now)}, lifted up to ${now.lifted.toFixed(2)} m and in up to ${now.pulled.toFixed(2)} m, its move changing by at most ${now.step.toFixed(2)} m a frame, ${now.snaps} snaps`);
+    } else c.fail(`the chase camera past the street furniture: ${text(now)}, its move changing by up to ${now.step.toFixed(2)} m a frame (at most 0.3), ${now.snaps} snaps; as it was, ${text(old)}`);
+    await shoot(page, 'game-city-furniture.png');
+    const s = await state(page);
+    if (s.errors?.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
   } finally {
     c.report(problems);
     await context.close();

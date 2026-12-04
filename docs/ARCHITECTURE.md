@@ -58,7 +58,7 @@ src/
   buildings/                    what stands on a world's lots: a design per lot, one merged mesh, a collider each
   game/                         composition root: Game (title, pause, assets), Match (one session: rounds, the frame),
                                 Remotes (other skaters), WorldLabels, input, TestDrive (autopilot for tests),
-                                StreetCamera (keeps the camera out of buildings), TitleCity (the title's planet)
+                                StreetCamera (keeps the camera out of buildings and street furniture), TitleCity (the title's planet)
     skater/                     the rules on the local board: the running combo, bails, upgrade effects
   gameplay/                     drawing the shared state: enemies, orbs, shockwaves, fires, blobs, stand-ins (its
                                 README.md); Sfx.ts is the game's sounds, Juice.ts the dust and sparks of every board
@@ -250,7 +250,19 @@ and the room build the same one, because a rail has to be in the same place on e
   shows its planet's city without physics: its ground is `buildTitleGround` (the city coarse, drawn only), built
   whole in one go before the title shows, so the title's first frame has the whole city and the title builds
   nothing after. In a street the camera is pulled in short of the first building between it and the rider
-  (`world.lotAt` and the buildings' heights), at once, and eased back out.
+  (`world.lotAt` and the buildings' heights), at once, and eased back out. The street furniture is known to it as
+  boxes round what is seen of each drawn item (`dressing/sight.ts`, `FurnitureSight`: a planter with its planting, a
+  tree's crown in bands and its trunk, a mast's pole and head; a read-only query on the layout, in a 4 m grid), and
+  the camera moves for it without a jump: an item counts once the line of sight comes within 0.9 m of it and crosses
+  its grown footprint, and the camera then moves toward clearing it at 9 m/s (back at 3 m/s): up over what is low
+  (planters, benches, shrubs: the line 0.25 m over the top, up to 2.2 m), down under what hangs over head (a crown, a
+  lamp's head: the line 0.25 m under it), turning with the lift to keep the rider where it was on screen, and in
+  front of what stands tall (a kiosk, a stall, a floodlight's mast). Lifting and ducking are small moves where a
+  pull-in before a crown or a planter would come metres forward. Thin things (a lamp's pole, a trunk: under 0.4 m)
+  may cross the view. If the eased camera still finds an item in the way, or stands in one, it is pulled in front of
+  it at once (`furnitureSnaps`, rare). Each client's own camera: nothing of it touches the shared world. The page
+  check `game-city-furniture` rides the seed-18 approach to the middle plaza that put a crown in front of the camera
+  and holds it; `StreetCamera.test.ts` does the same headless.
 - **Lots** (`shared/world/lots.ts`) are the plots buildings stand on: each a level rectangle designed flat and bent
   onto the planet by `lotPoint`, so floors are shells of one radius and walls stand along radii. A poured world's
   lots are the plan's (`world.lots`; `world.lotAt(dir, margin)` finds the one under a direction). They follow bent

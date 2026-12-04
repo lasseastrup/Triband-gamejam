@@ -5,6 +5,7 @@ import { packBoard } from '../skate/mirror.js';
 import type { App } from '../app/App';
 import { Buildings } from '../buildings/Buildings';
 import { Dressing } from '../dressing';
+import { FurnitureSight } from '../dressing/sight';
 import { GameplayLayer, type Sfx } from '../gameplay';
 import type { Hud } from '../hud';
 import { Session, type Sample, type SessionEvents } from '../net';
@@ -86,10 +87,10 @@ class RoundView {
     readonly buildings: Buildings,
     readonly skater: LocalSkater,
   ) {
-    this.street = new StreetCamera(world, buildings);
+    this.street = new StreetCamera(world, buildings, new FurnitureSight(dressing.drawn));
   }
 
-  /** The chase camera among the buildings (it pulls in before a wall). */
+  /** The chase camera among the buildings and the street furniture (it pulls in before a wall, over or before furniture). */
   readonly street: StreetCamera;
 
   static async create(app: App, world: GameWorld, assets: GameAssets, input: GatedInput, helmet: string): Promise<RoundView> {

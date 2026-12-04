@@ -428,7 +428,15 @@ export class Game implements CameraRig, MatchHost {
       // The city: the world's lots, the buildings standing on them (the round's, or the title's while it shows), their
       // triangles and what they took (ms: designs, meshing, the constructor; prebaked: baked ahead by prewarm).
       // The chase camera among the buildings: metres pulled in on the last frame, frames it was pulled in.
-      camera: view ? { pulled: Math.round(view.street.pulled * 100) / 100, pulledFrames: view.street.pulledFrames } : null,
+      camera: view
+        ? {
+            pulled: Math.round(view.street.pulled * 100) / 100,
+            pulledFrames: view.street.pulledFrames,
+            lifted: Math.round(view.street.lifted * 100) / 100,
+            furniturePulled: Math.round(view.street.furniturePulled * 100) / 100,
+            furnitureFrames: view.street.furnitureFrames,
+          }
+        : null,
       city: world ? cityState(world, view?.buildings ?? (this.titleCityShown ? this.titleCity?.buildings : null) ?? null, view ? 'round' : 'title') : null,
       counts: m ? { ...m.counts } : null,
       bailsBy: m ? { ...m.bailsBy } : null,
