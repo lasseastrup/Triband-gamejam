@@ -22,7 +22,7 @@ import type { CityPlan } from '../city/sphere';
 import type { CityGround } from './cityGround';
 import { KERB } from './cityGround';
 import { clamp, smoothstep } from './plane';
-import { resample, Ribbon, smoothPath, smoothSeries } from './ribbon';
+import { resample, Ribbon, smoothSeries } from './ribbon';
 import type { PlanContext } from './types';
 
 export const CITY_LOOP = {
@@ -34,16 +34,20 @@ export const CITY_LOOP = {
   /** Kept this far beyond the outline (metres), but on its first and last steps; and this far off the far point. */
   clearOutline: 12,
   clearAntipode: 12,
-  /** In town every knot this far inside the carriageway (the kerb field, metres; the kerb's face is at 0.04). */
-  keepOff: 0.6,
-  /** A knot that is moved aims this much further in, the bump round it spreads over this many knots (sigma), in at
-   *  most this many rounds. */
-  keepAim: 0.2,
-  keepSigma: 12,
-  keepRounds: 8,
-  /** Rounding the town's corners: Gaussian passes (knots, 0.5 m each). */
-  townSigma: 8,
-  townPasses: 3,
+  /** In town every knot this far from every kerb, island and median where its carriageway has room on both sides,
+   *  else in its middle (the kerb field, metres; the kerb's face is at 0.04); a knot that is moved aims this much
+   *  further in. */
+  keepOff: 1.5,
+  keepAim: 0.1,
+  /** Each round a knot short of the aim adds this times its shortfall to its correction; at most this many rounds,
+   *  the first of them with the broad smoother. */
+  keepGain: 2,
+  keepRounds: 45,
+  keepBroad: 30,
+  /** The smoothers' lengths (metres): the main line's (light, so it stays in its lane), the corrections' (broad, so
+   *  the line bends gently round what it is moved off). */
+  townSmooth: 4,
+  keepSmooth: 8,
 };
 
 export interface CityLoop {
@@ -78,13 +82,10 @@ export function planCityLoop(ctx: PlanContext, city: CityGround, plan: CityPlan,
     ctx.notes.push('loop: the plan has no main line');
     return null;
   }
-  // The town: the main line, resampled and its corners rounded (ends held).
+  // The town: the main line, resampled, smoothed and kept off the kerbs (ends held).
   const raw: Vec3[] = [];
   for (let i = 0; i < plan.mainLine.length; i += 3) raw.push([plan.mainLine[i], plan.mainLine[i + 1], plan.mainLine[i + 2]]);
-  let town = resample(raw, false, L.spacing, R);
-  for (let p = 0; p < CITY_LOOP.townPasses; p++) town = smoothPath(town, CITY_LOOP.townSigma, false);
-  town = resample(town, false, L.spacing, R);
-  town = keepOnStreet(town, city, L.spacing, R, ctx.notes);
+  const town = keepOnStreet(resample(raw, false, L.spacing, R), city, L.spacing, R, ctx.notes);
   const gIn = town[0];
   const gOut = town[town.length - 1];
   const gateOf = (road: number) => plan.gates.find((g) => g.road === road) ?? null;
@@ -246,64 +247,150 @@ export function planCityLoop(ctx: PlanContext, city: CityGround, plan: CityPlan,
 }
 
 /**
- * Keeps the town's knots on the carriageway: rounding the main line's corners can cut one over a median's or a
- * corner's kerb. A knot nearer a kerb than `CITY_LOOP.keepOff` asks to move across the line to the nearest point
- * within 3 m that is `keepOff + keepAim` in (or the furthest in there); the line then moves by a smooth bump round
- * each such knot (a Gaussian of `keepSigma` knots, the largest ask winning where bumps overlap: a point move
- * smoothed afterwards gave back half of each move and never converged by a sharp kerb corner) and is resampled;
- * until none asks (at most `keepRounds` rounds). The ends (the gates) are held.
+ * The town's line: the plan's main line (down the middle of the main street's right-hand carriageway; where it turns
+ * from a boulevard onto the Ring round a block's nose it cuts straight across the block) smoothed lightly, then moved
+ * off the kerbs by a correction that is smoothed broadly, so the line bends gently round what it is moved off. Each
+ * round, every knot nearer a kerb, island or median than `keepOff + keepAim` (the kerb field; negative on a block)
+ * adds twice its shortfall, across the line and away from the nearest kerb (the field's slope across), to its own
+ * correction; the line is the lightly smoothed main line plus the smoothed corrections. Where the carriageway is too
+ * narrow for the aim on both sides (the field where the knot aims for is short of it too), the knot aims for the
+ * middle instead. The corrections are smoothed over `keepSmooth` for `keepBroad` rounds, then over half that, which
+ * finishes the few knots the broad ones reach slowly (at a nose's tip); done when no knot is short of its aim by more
+ * than a quarter of `keepAim`. The field is a true distance, so a knot whose last answer, less how far it has moved
+ * since, still clears the aim is not asked again. The ends (the gates) are held. `makeFit` is the smoother: the
+ * least-squares fit with a second-difference penalty, which neither shrinks the Ring's arcs much nor cuts corners
+ * the way Gaussian passes do. A bend round a nose is as tight as the nose leaves it (its radius plus two metres or
+ * so, with lanes 3.5 m wide either side): the line keeps its clearance there rather than its radius.
  */
-function keepOnStreet(town: Vec3[], city: CityGround, spacing: number, R: number, notes: string[]): Vec3[] {
-  const aim = CITY_LOOP.keepOff + CITY_LOOP.keepAim;
-  const sig = CITY_LOOP.keepSigma;
-  const reach = Math.ceil(3 * sig);
-  for (let round = 0; round < CITY_LOOP.keepRounds; round++) {
-    const n = town.length;
-    const off = new Float64Array(n);
-    let asked = 0;
+function keepOnStreet(raw: readonly Vec3[], city: CityGround, spacing: number, R: number, notes: string[]): Vec3[] {
+  const want = CITY_LOOP.keepOff + CITY_LOOP.keepAim;
+  const n = raw.length;
+  const lamOf = (metres: number) => (metres / spacing) ** 4;
+  const base = new Float64Array(3 * n);
+  const flat = new Float64Array(3 * n);
+  raw.forEach((d, i) => flat.set(d, 3 * i));
+  makeFit(n, lamOf(CITY_LOOP.townSmooth))(flat, base);
+  const fit = makeFit(n, lamOf(CITY_LOOP.keepSmooth));
+  // The corrections: broad ones in the first `keepBroad` rounds, then narrow ones (half the length) that finish
+  // the few knots still short where the broad ones converge slowly (a nose's tip).
+  const fitNarrow = makeFit(n, lamOf(CITY_LOOP.keepSmooth / 2));
+  const u = new Float64Array(3 * n);
+  const v = new Float64Array(3 * n);
+  const cs = new Float64Array(3 * n);
+  const cv = new Float64Array(3 * n);
+  const town: Vec3[] = [];
+  for (let i = 0; i < n; i++) town.push(normalize([base[3 * i], base[3 * i + 1], base[3 * i + 2]]));
+  const last = new Float64Array(n).fill(-Infinity);
+  const moved = new Float64Array(n);
+  const eps = 0.05;
+  let round = 0;
+  let short = 0;
+  for (; round < CITY_LOOP.keepRounds; round++) {
+    let pushed = 0;
+    short = 0;
     for (let i = 1; i + 1 < n; i++) {
+      if (last[i] - moved[i] >= want) continue;
       const d = town[i];
-      if (city.field(d) >= CITY_LOOP.keepOff) continue;
+      const f = city.field(d);
+      last[i] = f;
+      moved[i] = 0;
+      if (f >= want) continue;
       const t = normalize(sub(town[i + 1], town[i - 1]));
-      const across = normalize(cross(t, d));
-      let best = 0;
-      let bestF = -Infinity;
-      for (let k = 1; k <= 30; k++) {
-        for (const x of [k * 0.1, -k * 0.1]) {
-          const f = city.field(moveAlong(d, across, x / R));
-          // (Better by a micrometre at least: a knot midway between two kerbs reads the same either way, and the
-          // side tried first wins on every machine.)
-          if (bestF < aim && f > bestF + 1e-6) {
-            bestF = f;
-            best = x;
-          }
-        }
-        if (bestF >= aim) break;
+      const a = normalize(cross(t, d));
+      // The field's slope across the line (a forward difference over five centimetres; the field is a distance, so
+      // its slope is the cosine between the line's across and the way off the nearest kerb).
+      const ga = clamp((city.field(moveAlong(d, a, eps / R)) - f) / eps, -1, 1);
+      if (Math.abs(ga) < 1e-6) continue;
+      // The room: where the knot aims for, across, the field there. Less than the aim means the far kerb is nearer
+      // than the aim from there, so the carriageway is narrower than twice the aim: the knot aims for its middle
+      // (on a straight carriageway the field there is the mean of the two).
+      let aim = want;
+      if (f >= 0) {
+        const fq = city.field(moveAlong(d, a, ((ga > 0 ? 1 : -1) * (want - f)) / R));
+        if (fq < want) aim = (fq + want) / 2;
       }
-      if (best === 0) continue;
-      asked++;
-      for (let j = Math.max(1, i - reach); j <= Math.min(n - 2, i + reach); j++) {
-        const v = best * Math.exp(-((j - i) * (j - i)) / (2 * sig * sig));
-        if (Math.abs(v) > Math.abs(off[j])) off[j] = v;
-      }
+      if (f >= aim) continue;
+      if (f < aim - (CITY_LOOP.keepAim * 3) / 4) short++;
+      const k = (CITY_LOOP.keepGain * (aim - f) * ga) / R;
+      const w = round < CITY_LOOP.keepBroad ? u : v;
+      w[3 * i] += a[0] * k;
+      w[3 * i + 1] += a[1] * k;
+      w[3 * i + 2] += a[2] * k;
+      pushed++;
     }
-    if (!asked) {
-      notes.push(`loop: kept on the street in ${round} rounds`);
-      return town;
+    // Done when every knot is within three quarters of keepAim of its aim (the rest is the margin a push carries).
+    if (!pushed || !short) break;
+    if (round < CITY_LOOP.keepBroad) fit(u, cs);
+    else fitNarrow(v, cv);
+    for (let i = 1; i + 1 < n; i++) {
+      const x = base[3 * i] + cs[3 * i] + cv[3 * i];
+      const y = base[3 * i + 1] + cs[3 * i + 1] + cv[3 * i + 1];
+      const z = base[3 * i + 2] + cs[3 * i + 2] + cv[3 * i + 2];
+      const l = Math.hypot(x, y, z);
+      const p = town[i];
+      moved[i] += Math.hypot(x / l - p[0], y / l - p[1], z / l - p[2]) * R;
+      p[0] = x / l;
+      p[1] = y / l;
+      p[2] = z / l;
     }
-    const out = town.slice();
-    for (let j = 1; j + 1 < n; j++) {
-      if (off[j] === 0) continue;
-      const t = normalize(sub(town[j + 1], town[j - 1]));
-      out[j] = moveAlong(town[j], normalize(cross(t, town[j])), off[j] / R);
-    }
-    town = resample(out, false, spacing, R);
   }
-  // Out of rounds: how many knots are still nearer a kerb than keepOff (the line is kept as it is).
+  town[0] = raw[0];
+  town[n - 1] = raw[n - 1];
   let near = 0;
-  for (let i = 1; i + 1 < town.length; i++) if (city.field(town[i]) < CITY_LOOP.keepOff) near++;
-  notes.push(`loop: kept on the street in ${CITY_LOOP.keepRounds} rounds, ${near} knots still nearer a kerb than ${CITY_LOOP.keepOff} m`);
-  return town;
+  for (let i = 1; i + 1 < n; i++) if (city.field(town[i]) < CITY_LOOP.keepOff) near++;
+  notes.push(`loop: kept on the street in ${round} rounds, ${near} knots nearer one than ${CITY_LOOP.keepOff} m`);
+  return resample(town, false, spacing, R);
+}
+
+/**
+ * The least-squares fit with `lam` times the squared second differences added, the ends held: (I + lam DᵀD) x = p
+ * for each coordinate of n points, a five-diagonal system (symmetric, positive definite) eliminated once without
+ * pivoting; the returned function solves it for a right-hand side (`src`, x y z per point) into `dst`.
+ */
+function makeFit(n: number, lam: number): (src: Float64Array, dst: Float64Array) => void {
+  // The band: A[i * 5 + (j - i + 2)] for j = i - 2 .. i + 2. Second-difference rows r = 1 .. n - 2.
+  const A = new Float64Array(n * 5);
+  for (let i = 0; i < n; i++) A[i * 5 + 2] = 1;
+  const w = [1, -2, 1];
+  for (let r = 1; r + 1 < n; r++) {
+    for (let x = 0; x < 3; x++) for (let y = 0; y < 3; y++) A[(r - 1 + x) * 5 + (y - x + 2)] += lam * w[x] * w[y];
+  }
+  // The ends held: their rows become x = p; their columns go to the right-hand side (`cut`).
+  const cut = new Float64Array(n * 2);
+  for (const [h, side] of [[0, 0], [n - 1, 1]]) {
+    for (let i = Math.max(0, h - 2); i <= Math.min(n - 1, h + 2); i++) {
+      if (i === h) continue;
+      cut[i * 2 + side] = A[i * 5 + (h - i + 2)];
+      A[i * 5 + (h - i + 2)] = 0;
+      A[h * 5 + (i - h + 2)] = 0;
+    }
+    A[h * 5 + 2] = 1;
+  }
+  // Elimination, keeping the multipliers.
+  const M = new Float64Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    for (let r = i + 1; r <= Math.min(n - 1, i + 2); r++) {
+      const m = A[r * 5 + (i - r + 2)] / A[i * 5 + 2];
+      M[r * 2 + (r - i - 1)] = m;
+      for (let j = i; j <= Math.min(n - 1, i + 2); j++) A[r * 5 + (j - r + 2)] -= m * A[i * 5 + (j - i + 2)];
+    }
+  }
+  const b = new Float64Array(n);
+  return (src, dst) => {
+    for (let c = 0; c < 3; c++) {
+      const p0 = src[c];
+      const p1 = src[3 * (n - 1) + c];
+      for (let i = 0; i < n; i++) b[i] = src[3 * i + c] - cut[i * 2] * p0 - cut[i * 2 + 1] * p1;
+      b[0] = p0;
+      b[n - 1] = p1;
+      for (let r = 1; r < n; r++) b[r] -= M[r * 2] * b[r - 1] + (r >= 2 ? M[r * 2 + 1] * b[r - 2] : 0);
+      for (let i = n - 1; i >= 0; i--) {
+        let s = b[i];
+        for (let j = i + 1; j <= Math.min(n - 1, i + 2); j++) s -= A[i * 5 + (j - i + 2)] * dst[3 * j + c];
+        dst[3 * i + c] = s / A[i * 5 + 2];
+      }
+    }
+  };
 }
 
 /** Limits grades like limitGrade, never moving the held knots. */

@@ -184,8 +184,15 @@ and the room build the same one, because a rail has to be in the same place on e
   carriageways 8 cm lower; a kerb between the two all the way, with a grind rail traced along it from each block's
   outline that closes at its end point (`traceBlock`). The Loop (`cityLoop.ts`, `world.loop`) is one closed line
   round the planet: its first `world.loopTown` knots are the plan's main line, a lane of the main street with
-  nothing poured, kept off the kerbs by smooth bumps along the line wherever a knot comes too near one
-  (`keepOnStreet`, `CITY_LOOP.keepAim`, `keepSigma`, `keepRounds`), and the rest is a poured ribbon round the wild
+  nothing poured, smoothed lightly and kept 1.5 m off every kerb, island and median (the lane is 3.3 m wide at
+  least, so there is room on both sides): each round a knot short of that adds its shortfall, across the line and
+  away from the nearest kerb, to a correction that is smoothed broadly before the line takes it, so the line bends
+  gently round what it is moved off and never crosses a kerb (`keepOnStreet`, `CITY_LOOP.keepOff`, `townSmooth`,
+  `keepSmooth`). It turns on 8 m or more, but where a boulevard's lane turns onto the Ring round a block's nose
+  (on 11 of the first 40 seeds: 4, 5, 15, 17, 24, 25, 27, 28, 34, 35, 38) it turns on 3.6 to 5 m: the lanes either
+  side of the nose are 3.5 m wide and the nose is rounded at about 2 m, so an arc that stays in both lanes and 1.5 m
+  off the nose turns no wider than the nose's radius plus about 2.4 m, and there the clearance wins over the radius
+  (`loopLine.test.ts`). The rest is a poured ribbon round the wild
   quarter from one city gate to the other. Bowls, links and lanes stand in the wild quarter. `groundRadius` answers
   the top poured surface where there is one (found through a cube-map index, `field.ts`), otherwise the coarse
   terrain, which is graded under and around the concrete. A ribbon runs out at a plain edge in a feather, 1.2 m of
