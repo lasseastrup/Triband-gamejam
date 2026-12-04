@@ -169,6 +169,11 @@ export const MESH = {
   slideShare: 0.55,
   /** No junction slid nearer than this to the next along its line (or than it was, if nearer). */
   apart: 14,
+  /**
+   * A side street meets the main street's boulevards within this many degrees of square (its last stretch turned):
+   * 30 so that over its first 3 m, where the turn eases off, it is within 35.
+   */
+  meet: 30,
   /** The Ring's oval: the oval fitted to its junctions held to `ringOvalFit` of its radius, plus a seeded one of
    * (a + b × strength) of it, so it is never a circle. */
   ringOvalFit: 0.04,

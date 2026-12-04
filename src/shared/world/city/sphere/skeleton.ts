@@ -590,6 +590,8 @@ function skeletonOf(pick: SitePick, seed: number, strength: number, banned: stri
   // The curve is a cubic in space from end to end with the end headings and a fitted bump, put back on the planet
   // (a route can run a third of the way round it, so no chart holds it). A junction two routes share moves once.
   const moved = new Set<number>(ringNodes);
+  // The main street's heading at each of its inner junctions: side streets are turned to meet it near square.
+  const boulevardHead = new Map<number, Vec3>();
   const order = routes.map((_, i) => i).sort((a, b) => (a === across ? 1.5 : a) - (b === across ? 1.5 : b));
   for (const ri of order) {
     const r = routes[ri];
@@ -718,6 +720,7 @@ function skeletonOf(pick: SitePick, seed: number, strength: number, banned: stri
       return unit([f[0] - b[0], f[1] - b[1], f[2] - b[2]]);
     });
     through(chain, r.edges, heads);
+    if (ri === main[0] || ri === main[1]) for (let i = 1; i + 1 < n; i++) boulevardHead.set(chain[i], heads[i]);
   }
   edges.forEach((e, i) => {
     if (pts[i].length) return;
@@ -735,6 +738,22 @@ function skeletonOf(pick: SitePick, seed: number, strength: number, banned: stri
       a2 *= MESH.bowMax / peak;
     }
     const ax = unit(cross(A, B));
+    // At a junction on the main street, the last stretch turned so it meets the boulevard within MESH.meet degrees of
+    // square: a lean, t(1 - t)² L tan(turn) off the straight, that leaves the junction at the turned heading.
+    const lean = (v: number, from: Vec3, to: Vec3): number => {
+      const T = boulevardHead.get(v);
+      if (!T) return 0;
+      const d = headingTo(from, to);
+      const c = d[0] * T[0] + d[1] * T[1] + d[2] * T[2];
+      const phi = Math.acos(Math.min(1, Math.abs(c)));
+      const want = ((90 - MESH.meet) * Math.PI) / 180;
+      if (phi >= want) return 0;
+      // Away from the nearer way along the boulevard.
+      const side = (c < 0 ? -1 : 1) * (T[0] * ax[0] + T[1] * ax[1] + T[2] * ax[2]);
+      return (side > 0 ? -1 : 1) * Math.tan(want - phi);
+    };
+    const la = lean(e.a, A, B);
+    const lb = lean(e.b, B, A);
     const steps = Math.max(1, Math.ceil(L / 1.8));
     const line: Vec3[] = [];
     for (let k = 0; k <= steps; k++) {
@@ -744,7 +763,8 @@ function skeletonOf(pick: SitePick, seed: number, strength: number, banned: stri
       }
       const t = k / steps;
       const p = slerp(A, B, t);
-      const off = (L * (a1 * Math.sin(Math.PI * t) + a2 * Math.sin(TAU * t))) / level;
+      const turned = la * t * (1 - t) ** 2 + lb * (1 - t) * t ** 2;
+      const off = (L * (a1 * Math.sin(Math.PI * t) + a2 * Math.sin(TAU * t) + turned)) / level;
       line.push(unit([p[0] + ax[0] * off, p[1] + ax[1] * off, p[2] + ax[2] * off]));
     }
     pts[i] = line;

@@ -161,17 +161,22 @@ and the room build the same one, because a rail has to be in the same place on e
   (`planMesh`, `MESH.calm`), so no last bit decides which mesh a seed gets. The big streets are routed through the
   mesh's edges and drawn through their junctions as pairs of arcs, so none has a corner (`sphere/skeleton.ts`): the
   Ring, an oval round the middle plaza; the main street's two boulevards from the city gates to the Ring; more
-  avenues from the Ring out and one across town; and the Edge Road along the city's outline, a quay where it meets
-  the shore. `plan.mainLine` is the Loop's way through town (gate, boulevard, the shorter way round the Ring,
-  boulevard, gate), its least centre-line radius about 13 m. Roads are kept by class (`plan.roads`,
-  `plan.classes`). Each cell is planned flat in a chart fitted to it (`sphere/cells.ts`, `fittedChart`: centred on
-  the smallest cap that holds the cell, its scale balanced, so the cell is true within 4 %), cut into blocks by
-  streets of its own, with a square set into a corner; about one cell in six is left open (a park, a big plaza, a
-  market). Lots stand along every street front (`city/lotting.ts`; 188 to 444 a planet, along about four fifths of
-  the fronts), with 9 to 12 districts and 4 to 7 landmark lots (those beyond the middle shrunk until their corners
-  stand on their block, `outerLandmarks`). `CityIndex` answers which block and which lot lie under a direction.
+  avenues from the Ring out and one across town, its junctions 30 m in from the Edge Road but at its two ends
+  (`MESH.acrossOff`) so no thin strip of lots runs between them, measured as drawn (least radius 10 m, no turn over
+  12 degrees at a junction) and planned again with other ends, then given up, when it does not ride; and the Edge Road
+  along the city's outline, a quay where it meets the shore. A side street that meets a boulevard of the main street
+  has its last stretch turned to meet it within 30 degrees of square (`MESH.meet`). `plan.mainLine` is the Loop's way
+  through town (gate, boulevard, the shorter way round the Ring, boulevard, gate), its least centre-line radius about
+  13 m. Roads are kept by class (`plan.roads`, `plan.classes`). Each cell is planned flat in a chart fitted to it
+  (`sphere/cells.ts`, `fittedChart`: centred on the smallest cap that holds the cell, its scale balanced, so the cell
+  is true within 4 %), cut into blocks by streets of its own, with a square set into a corner; about one cell in six
+  is left open (a park, a big plaza, a market). Lots stand along every street front (`city/lotting.ts`; 184 to 423 a
+  planet, along about four fifths of the fronts), with 9 to 12 districts and 5 to 7 landmark lots (those beyond the
+  middle shrunk until their corners stand on their block, `outerLandmarks`; the quay's tower goes on the quay strip
+  that leaves the most landmarks standing). `CityIndex` answers which block and which lot lie under a direction.
   `tools/city/planet.mjs <seeds>` draws a plan, `--scan 1-40` gives a row of its numbers per seed (cells, lots, the
-  open and road shares, how much of the street fronts the lots take) and `--time <seed>` how long it takes.
+  open and road shares, how much of the street fronts the lots take) and `--time <seed>` how long it takes; a seed
+  there is the game's world seed and the plan the game's own town on it (`tools/city/gameSite.mjs`).
 - **Poured ground** (`shared/world/landforms`, behind the `TERRAFORM` switch in `shared/world/constants.ts`, which
   is on: the game plays on it, and `?terraform=0` is the planet as it was): after the terrain and props, the world
   plans landforms from the seed. Each is a height function over its footprint. The first is the city's ground
