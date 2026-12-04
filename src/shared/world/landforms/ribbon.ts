@@ -123,6 +123,8 @@ export class Ribbon implements Landform {
   private joinLo = -1;
   private joinHi = -1;
   private readonly pt: RibbonPoint = { i: 0, u: 0, s: 0, t: 0, overrun: 0 };
+  /** Where `stepAlong` landed (scratch). */
+  private readonly seg = { i: 0, u: 0 };
   /** The level and cross slope `base` found (fields, not a pair: it runs on every groundRadius near concrete). */
   private lv = 0;
   private sl = 0;
@@ -227,6 +229,38 @@ export class Ribbon implements Landform {
 
   private next(i: number): number {
     return i < this.n - 1 ? i + 1 : this.closed ? 0 : this.n - 1;
+  }
+
+  /**
+   * From (segment i, fraction u), `metres` along the centre line (back when negative), into `out`: on into the
+   * segments either side, held at an open ribbon's ends.
+   */
+  private stepAlong(i: number, u: number, metres: number, out: { i: number; u: number }): void {
+    const len = (k: number) => {
+      const j = this.next(k);
+      return Math.max(1e-9, (j === 0 && this.closed ? this.length : this.s[j]) - this.s[k]);
+    };
+    const last = this.closed ? -1 : this.n - 2;
+    let x = u * len(i) + metres;
+    for (let guard = 0; guard < this.n; guard++) {
+      if (x < 0) {
+        if (!this.closed && i === 0) {
+          x = 0;
+          break;
+        }
+        i = this.prev(i);
+        x += len(i);
+      } else if (x > len(i)) {
+        if (i === last) {
+          x = len(i);
+          break;
+        }
+        x -= len(i);
+        i = this.next(i);
+      } else break;
+    }
+    out.i = i;
+    out.u = clamp(x / len(i), 0, 1);
   }
 
   private chord(a: number, b: number): number {
@@ -700,22 +734,32 @@ export class Ribbon implements Landform {
         } else {
           this.pointAtSU(row.i, row.u, t, d);
           r = this.surfaceAt({ i: row.i, u: row.u, s: row.s, t, overrun: 0 });
-          if (row.u > 0) {
-            // A row between knots holds a kink (a kicker's lip) only if its vertices project back to the kink's own s:
-            // off the centre line, on a turn, the segment's chord and the knots' rights disagree by half the turn, a
-            // few centimetres of s at the feather's edge (2 cm of height under the lip). Two Newton steps along u.
-            const j = this.next(row.i);
-            const ds = (j === 0 ? this.length : this.s[j]) - this.s[row.i];
-            let u = row.u;
-            for (let it = 0; it < 2; it++) {
-              const p = this.project(d, -1, -1, this.halfWidth + EDGE.featherWidth + 1.5);
-              if (!p) break;
-              u = clamp(u + (row.s - p.s) / ds, 0, 1);
-              this.pointAtSU(row.i, u, t, d);
-            }
-            const back = this.surface(d);
-            if (!Number.isNaN(back)) r = back;
+          // Every row, a knot's as well as one between knots, is read back through the projection the board's ground
+          // uses: off the centre line, on a turn, the segment's chord and the knots' rights disagree by half the turn,
+          // a few centimetres of s at the feather's edge. Where the surface changes fast along the ribbon (a bank's
+          // taper on a turn) the vertex then stood centimetres off its own function (6 cm on seed 19). Two Newton
+          // steps put the vertex where it projects back to the row's own s (so a kink there, a kicker's lip or a
+          // knot's change of grade, stays in the mesh), stepping into the next segment when it must, then the
+          // function is read there. (The steps project among the knots near the row, which is cheap; the function is
+          // read once at the end through the whole search `surface` makes, which is what the board's ground answers.)
+          const reach = this.halfWidth + EDGE.featherWidth + 1.5;
+          const lo = n < 20 ? -1 : this.closed ? (row.i - 8 + n) % n : Math.max(0, row.i - 8);
+          const hi = n < 20 ? -1 : this.closed ? (row.i + 9) % n : Math.min(n - 1, row.i + 9);
+          let i = row.i;
+          let u = row.u;
+          for (let it = 0; it < 2; it++) {
+            const p = this.project(d, lo, hi, reach);
+            if (!p) break;
+            let miss = row.s - p.s;
+            if (this.closed && Math.abs(miss) > this.length / 2) miss -= Math.sign(miss) * this.length;
+            if (Math.abs(miss) < 1e-4) break;
+            this.stepAlong(i, u, miss, this.seg);
+            i = this.seg.i;
+            u = this.seg.u;
+            this.pointAtSU(i, u, t, d);
           }
+          const back = this.surface(d);
+          if (!Number.isNaN(back)) r = back;
         }
         const v = k * C + j;
         positions[v * 3] = d[0] * r;

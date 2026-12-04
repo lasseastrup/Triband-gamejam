@@ -216,7 +216,11 @@ and the room build the same one, because a rail has to be in the same place on e
   fronts lie on one line, so wall-to-wall neighbours are judged by the gap along the row, and two outlines cross
   only when each one's ends lie clearly on either side of the other's line (`segmentsCrossClear`, `city/geom.ts`).
 - **The city on the client** (`world/landformMeshes.ts`, `PlanetWorld`): renderer and colliders are built from the
-  same height functions. A ribbon's feather is collided with the rest but drawn as the ground it lies on: its
+  same height functions, and a mesh keeps within 2 cm of its function (on seeds 1 to 40 the city's triangles are
+  within 1.8 cm and no ribbon vertex is further than 2): the city's mesh halves a cell while a kerb line or the
+  outline leaves its chord, or either diagonal's, by a centimetre, down to 4 cm at a true corner (a median's square
+  end), and every row of a ribbon's mesh is placed where the board's ground reads that row. A ribbon's feather is
+  collided with the rest but drawn as the ground it lies on: its
   triangles leave the concrete mesh and are drawn as one mesh with the terrain's own material, each vertex carrying
   the terrain's normal and data from the triangle under it (`FeatherGround`; the view's material through
   `terrainMaterial()`, of which an app has one). The city's ground is built in tiles of about 24 m (`CityTiles`):
