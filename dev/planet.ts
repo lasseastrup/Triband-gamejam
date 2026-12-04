@@ -178,7 +178,12 @@ async function main(): Promise<void> {
         recordTick();
         acc -= PHYSICS_DT;
       }
-      drawFrame(acc / PHYSICS_DT, frameDt);
+      // Stopped (the fixed clock of `advance`, or paused), the page's own frames, which come on the wall clock, leave
+      // the rig alone: drawing it poses the skate camera, which the stick is read against, so a frame drawn between a
+      // placing and the first tick (or not, as the machine's load had it) made the same scripted ride come out two
+      // ways (the bowl rides of tools/smoke/planet.mjs). `advance` draws the rig once a tick; only the views are drawn here.
+      if (paused) drawViews();
+      else drawFrame(acc / PHYSICS_DT, frameDt);
       gameInput.render();
       hud.render(true);
       frameMs += (performance.now() - f0 - frameMs) * 0.1;
@@ -195,10 +200,7 @@ async function main(): Promise<void> {
   /** The frame's own part (the rider's animator, the camera, the rider-state log), drawn or not. */
   function drawFrame(alpha: number, frameDt: number): void {
     skater.render(alpha, frameDt);
-    if (lookFrom) lookAtBoard(lookFrom);
-    if (orbitView) orbitCamera(orbitView.view, orbitView.distance);
-    if (overheadView) overheadCamera(overheadView.dir, overheadView.metres, overheadView.tilt);
-    if (!nearDetail) app.planet.uniforms.uNearDetail.value.y = 0;
+    drawViews();
     if (riderStates[riderStates.length - 1]?.state !== rig.riderState) {
       riderStates.push({ t: round(skater.time), state: rig.riderState });
       if (riderStates.length > 60) riderStates.shift();
@@ -207,6 +209,14 @@ async function main(): Promise<void> {
         pauseOn = null;
       }
     }
+  }
+
+  /** The test views over the skate camera (a look at the board, orbit, overhead): no state of the ride. */
+  function drawViews(): void {
+    if (lookFrom) lookAtBoard(lookFrom);
+    if (orbitView) orbitCamera(orbitView.view, orbitView.distance);
+    if (overheadView) overheadCamera(overheadView.dir, overheadView.metres, overheadView.tilt);
+    if (!nearDetail) app.planet.uniforms.uNearDetail.value.y = 0;
   }
 
   /**
