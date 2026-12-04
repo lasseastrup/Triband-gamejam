@@ -88,6 +88,26 @@ class Harness {
     this.room.receive(id, { t: 's', d: report, b: [flags, 1, 2, 3] });
   }
 
+  /**
+   * Rides the bot from where the room has it to `dir` as a client gets anywhere: reports along the way, one a room
+   * tick, at `speed` m/s (inside the room's travel allowance, so none is refused). A single report far from the
+   * spawn is refused (and taken only after a second of them, as a resync): a test that means its player to stand
+   * somewhere rides there first. Leaves the bot reported at `dir`.
+   */
+  rideTo(id: string, dir: Vec3, speed = 25) {
+    const R = this.world.radius;
+    const from = (this.room as unknown as Internals).players.get(id)!.dir;
+    const to = normalize(dir);
+    const n = Math.max(1, Math.ceil(arcMetres(from, to, R) / (speed * DT)));
+    for (let i = 1; i <= n; i++) {
+      const t = i / n;
+      this.report(id, normalize([from[0] * (1 - t) + to[0] * t, from[1] * (1 - t) + to[1] * t, from[2] * (1 - t) + to[2] * t]), speed);
+      this.room.tick(DT);
+      this.pump();
+    }
+    expect(arcMetres((this.room as unknown as Internals).players.get(id)!.dir, to, R), 'the room has the bot where it rode').toBeLessThan(0.01);
+  }
+
   /** Keeps reporting where the bot is (as a client does at 15 Hz). */
   hold(id: string) {
     this.report(id, this.dirs.get(id)!);
@@ -896,8 +916,12 @@ describe('Room in the city', () => {
     expect(lot).toBeDefined();
     const player = walk(R, lot!.dir, lot!.front, lot!.depth / 2 + 3);
     const from = walk(R, lot!.dir, scale(lot!.front, -1) as Vec3, lot!.depth / 2 + 2);
+    // Ridden there from the spawn (one report from the street would be refused: the room would keep the player at
+    // its spawn and aim the shot there).
+    h.rideTo('a', player);
     h.report('a', player, 0);
     h.step(DT, () => h.hold('a'));
+    expect(arcMetres(r.players.get('a')!.dir, player, R)).toBeLessThan(0.01);
     const hp = h.me('a').hp;
     const e = placeEnemy(h.room, 'spitter', from);
     const near = arcMetres(from, player, R);
