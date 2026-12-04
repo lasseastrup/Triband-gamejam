@@ -1060,3 +1060,113 @@ describe('Room with a skater where no enemy can stand', () => {
     expect(field.metres([1, 0, 0])).toBe(Infinity);
   });
 });
+
+describe('Room orb drops', () => {
+  type OrbInternals = {
+    orbs: Array<{ dir: Vec3; value: number; reservedFor: string }>;
+    players: Map<string, { dir: Vec3; score: number; alive: boolean }>;
+    die(p: unknown): void;
+    dropOrbs(at: Vec3, amount: number, reservedFor: string, reservedUntil: number): void;
+  };
+
+  /** Where a board can get an orb: ground a board rides (dry main landmass or poured), a metre clear of every lot. */
+  function reachable(w: GameWorld, d: Vec3): string | null {
+    if (w.lotAt(d, 0)) return 'on a lot';
+    if (!w.walkable(d)) return 'in the sea';
+    if (w.lotAt(d, ORBS.lotClear - 0.01)) return 'within ORBS.lotClear of a lot';
+    return null;
+  }
+
+  /** Kills the bot where the room has it with `score` points on it: a quarter drops as orbs. */
+  function killAt(h: Harness, id: string, at: Vec3, score: number) {
+    h.rideTo(id, at);
+    const r = h.room as unknown as OrbInternals;
+    const p = r.players.get(id)!;
+    p.score = score;
+    r.orbs.length = 0;
+    r.die(p);
+    h.pump();
+    expect(p.alive).toBe(false);
+    return r.orbs.slice();
+  }
+
+  function expectScattered(orbs: Array<{ dir: Vec3 }>, R: number) {
+    // Not a heap on one point: no two orbs within 10 cm of each other is too strict for 24 in 2.5 m, so: most apart.
+    let close = 0;
+    for (let i = 0; i < orbs.length; i++) for (let j = i + 1; j < orbs.length; j++) if (arcMetres(orbs[i].dir, orbs[j].dir, R) < 0.05) close++;
+    expect(close, 'orbs stacked on one another').toBe(0);
+  }
+
+  it('a skater killed on a pavement against a wall drops every orb where a board can get it', () => {
+    // Seed 1234 poured: a pavement 0.25 m from a lot, where a bot riding whole rounds died against the wall.
+    const h = new Harness(1234, false, true);
+    h.join('a');
+    const w = h.world;
+    const at = normalize([0.6539, -0.2419, -0.7168]);
+    expect(w.lotAt(at, 1), 'the place is by a lot').not.toBeNull();
+    const orbs = killAt(h, 'a', at, 9600);
+    expect(orbs.length).toBe(24);
+    expect(orbs.reduce((s, o) => s + o.value, 0)).toBe(2400);
+    expect(orbs.map((o) => reachable(w, o.dir)).filter((x) => x), 'orbs a board cannot get').toEqual([]);
+    expectScattered(orbs, w.radius);
+    for (const o of orbs) expect(arcMetres(o.dir, at, w.radius), 'near where it died').toBeLessThan(8);
+  });
+
+  it('a skater killed in the water leaves its orbs on the shore it would be put back on', () => {
+    const h = new Harness(1234, false, true);
+    h.join('a');
+    const w = h.world;
+    const R = w.radius;
+    // From where the bot spawned, straight out to sea until the water is a metre deep.
+    const from = h.dirs.get('a')!;
+    let sea: Vec3 | null = null;
+    for (let k = 0; k < 16 && !sea; k++) {
+      const t = turnTangent(from, anyTangent(from), (k * Math.PI) / 8);
+      for (let m = 1; m < 300; m += 0.5) {
+        const d = moveAlong(from, t, m / R);
+        if (w.nearPoured(d)) continue;
+        if (!w.isLand(d) && w.groundRadius(d) < w.waterRadius - 1) {
+          sea = d;
+          break;
+        }
+      }
+    }
+    expect(sea, 'a sea a bot can ride to').not.toBeNull();
+    const shore = w.nearestShore(sea!).dir;
+    const orbs = killAt(h, 'a', sea!, 4000);
+    expect(orbs.length).toBe(Math.min(ORBS.maxPerDrop, Math.round(1000 / 80)));
+    expect(orbs.reduce((s, o) => s + o.value, 0)).toBe(1000);
+    expect(orbs.map((o) => reachable(w, o.dir)).filter((x) => x), 'orbs a board cannot get').toEqual([]);
+    expectScattered(orbs, R);
+    for (const o of orbs) expect(arcMetres(o.dir, shore, R), 'by the shore the skater is put back on').toBeLessThan(ORBS.scatter + 4);
+  });
+
+  it('drops by lots, the killer bonus among them, all land where a board can get them', () => {
+    const h = new Harness(1234, false, true);
+    const w = h.world;
+    const R = w.radius;
+    const r = h.room as unknown as OrbInternals;
+    const rng = new Rng(99);
+    const bad: string[] = [];
+    let drops = 0;
+    for (let tries = 0; drops < 40 && tries < 4000; tries++) {
+      const lot = w.lots[Math.floor(rng.next() * w.lots.length)];
+      const t = turnTangent(lot.dir, anyTangent(lot.dir), rng.range(0, Math.PI * 2));
+      let m = 0;
+      while (m < 80 && w.lotAt(moveAlong(lot.dir, t, m / R), 0)) m += 0.1;
+      const at = moveAlong(lot.dir, t, (m + rng.range(0.05, 1)) / R);
+      if (!w.walkable(at)) continue;
+      drops++;
+      r.orbs.length = 0;
+      r.dropOrbs(at, 300, 'k', 8);
+      const total = r.orbs.reduce((s, o) => s + o.value, 0);
+      if (total !== 300 || r.orbs.some((o) => o.reservedFor !== 'k')) bad.push(`drop ${drops}: ${total} points`);
+      for (const o of r.orbs) {
+        const why = reachable(w, o.dir);
+        if (why) bad.push(`drop ${drops}: an orb ${why}`);
+      }
+    }
+    expect(drops).toBe(40);
+    expect(bad).toEqual([]);
+  });
+});

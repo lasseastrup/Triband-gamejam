@@ -653,7 +653,12 @@ export class Match {
 
   private bailed(reason: string): void {
     const view = this.view;
-    if (view) cancelOllieCharge(view.skater.rig.board as unknown as ChargingBoard);
+    if (view) {
+      cancelOllieCharge(view.skater.rig.board as unknown as ChargingBoard);
+      // Put back from the sea, a stunned rider cannot steer: the board stands where it was put until the stun ends,
+      // rather than rolling off with them (downhill, back into the sea). Other bails coast on, the input neutral.
+      if (reason === 'water') view.skater.hold(() => this.tracker.stunned);
+    }
     this.rocket.cancel();
     if (reason === 'death') return;
     this.counts.bails++;
@@ -672,6 +677,8 @@ export class Match {
 
   /** LocalSkater's bails (water, fell, flew) go through the tracker, which stuns and calls `bailed`. */
   private onSkaterBail = (e: BailEvent): void => {
+    // A dead rider's board, left to roll, is put back out of the sea but is no bail of theirs (no splash, no count).
+    if (!this.alive) return;
     this.tracker.bail(e.reason);
   };
 

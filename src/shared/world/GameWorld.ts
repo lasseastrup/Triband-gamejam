@@ -8,7 +8,7 @@ import { computeNormals, generateTerrain, type TerrainResult } from '../../plane
 import { buildNeighbors } from '../../planet/icosphere';
 import { effectiveHeightScale, shapeParamsOf } from '../../planet/params';
 import { placeProps, sampleSurface, type PropPlacement, type PropSet, type SurfaceHit } from '../../planet/props';
-import { arcMetres, cross, dot, normalize, scale, sub, tangentToward, type Vec3 } from '../math';
+import { arcMetres, cross, dot, moveAlong, normalize, scale, sub, tangentToward, turnTangent, type Vec3 } from '../math';
 import { anyTangent } from '../frame';
 import { MAX_PROPS, TERRAFORM, TERRAIN_FREQUENCY } from './constants';
 import { CityIndex, planCity, type CityPlan, type CitySite, type RoadClass, type SphereRoadRole } from './city/sphere';
@@ -17,7 +17,7 @@ import { lotAxes, lotContains, lotPoint, type Lot, type LotAxes } from './lots';
 import { cubeCell } from './landforms/field';
 import { worldSpec, type WorldSpec } from './spec';
 import type { OpenGround } from './landforms/openGround';
-import { layoutSpots, SPOT_SHAPES, SPOT_SKIRT, type Spot } from './spots';
+import { layoutSpots, SOLID_CLEAR, SPOT_SHAPES, SPOT_SKIRT, type Spot } from './spots';
 
 /** The sea is out of bounds, so play happens on one connected landmass; these say when it is big enough. */
 export const LANDMASS = {
@@ -54,6 +54,43 @@ const SPAWN = {
   runMost: 60,
   runLeast: 30,
 };
+
+/**
+ * Where a rider who rode into the sea is put back (nearestShore). A board left alone coasts with the vendored drive's
+ * rolling drag (1.5 m/s², none under 0.05 m/s); `drag` is two thirds of it, so a place judged to hold the board
+ * holds it.
+ */
+const SHORE = {
+  /** Metres looked through round the coast nearest the entry, in rings this far apart, places this far apart. */
+  search: 40,
+  ring: 1,
+  spacing: 1.5,
+  /** The steepest the place itself may be (radians, about 7°). */
+  maxSlope: 0.12,
+  /** Metres to the water all round, at the least. */
+  fromWater: 3,
+  /** Metres off every lot, at the place and ahead of it. */
+  clearOfLots: 1.5,
+  /** Metres clear ahead (ground a board rides, no lot, no solid). */
+  ahead: 4,
+  /** Turns (radians) off straight away from the sea tried for the heading, in order. */
+  turns: [0, 0.5, -0.5, 1, -1],
+  /** A board let go there is followed this many seconds... */
+  rollSeconds: 6,
+  /** ...against this much drag (m/s²)... */
+  drag: 1,
+  /** ...and must not roll further than this (metres). */
+  roam: 2,
+  /** Metres beyond a solid's own clearance (spots.ts's SOLID_CLEAR: its trunk or walls; a piece's pad and skirt). */
+  clearOfSolids: 0.5,
+};
+const GRAVITY = 9.81;
+
+/** Something a board put back on the shore must not stand in: a unit direction and metres round it. */
+interface ShoreSolid {
+  dir: Vec3;
+  clear: number;
+}
 
 /** Walkers (walkable): natural ground counts as dry this far over the sea (metres). */
 const WALK = { dry: 0.05 };
@@ -240,6 +277,7 @@ export class GameWorld {
   private readonly cellVertex: Int32Array;
   private readonly hit: SurfaceHit = { radius: 0, height: 0, nx: 0, ny: 1, nz: 0 };
   private fingerprintValue: number | null = null;
+  private shoreSolidList: ShoreSolid[] | null = null;
 
   /** Builds the world a spec describes: poured exactly when `spec.terraform` says so. */
   constructor(spec: WorldSpec) {
@@ -736,51 +774,141 @@ export class GameWorld {
     return best;
   }
 
-  /** Where someone who rode into the sea at `dir` is put back: the nearest shore, a little inland. */
+  /**
+   * Where someone who rode into the sea at `dir` is put back: the nearest place to the coast there where a board left
+   * alone stays out of the water. A pure function of the world and `dir` (no randomness): the same entry, the same
+   * place. Looked for in rings round the coast nearest `dir`, out to SHORE.search metres, nearest first; a place is
+   * - ground a board rides (`walkable`: dry main landmass or poured, never a lot), SHORE.clearOfLots off every lot and
+   *   clear of every skate piece, tree, rock and house (`shoreSolids`);
+   * - nearly level (SHORE.maxSlope) and SHORE.fromWater metres from the water all round;
+   * - facing away from the sea (turned up to a radian either way) with SHORE.ahead metres clear ahead;
+   * - one a board let go there, facing that way, stays at (`staysPut`: rolled downhill along its heading against its
+   *   wheels' drag for SHORE.rollSeconds, it neither reaches the water nor goes more than SHORE.roam metres).
+   * Where the coast has none (a cliff, a quay wall, a narrow beach under the city's edge): the spawn point nearest
+   * `dir`, facing its clear run (spawn points are always sound).
+   */
   nearestShore(dir: Vec3): Shore {
     const d = normalize(dir);
-    if (this.coastVerts.length === 0) return { dir: d, heading: anyTangent(d) };
-    let coast = this.coastVerts[0];
-    let best = -2;
-    for (let i = 0; i < this.coastVerts.length; i++) {
-      const v = this.coastVerts[i];
-      const x = this.dirs[v * 3] * d[0] + this.dirs[v * 3 + 1] * d[1] + this.dirs[v * 3 + 2] * d[2];
-      if (x > best) {
-        best = x;
-        coast = v;
-      }
-    }
-    // A few steps inland, each to the mainland neighbour farthest from the water.
-    let v = coast;
-    for (let step = 0; step < 3; step++) {
-      let next = -1;
-      let far = this.dot(v, d);
-      for (let k = 0; k < 6; k++) {
-        const n = this.neighbors[v * 6 + k];
-        if (n < 0 || !this.mainland[n]) continue;
-        const x = this.dot(n, d);
-        if (x < far) {
-          far = x;
-          next = n;
+    const R = this.radius;
+    let c: Vec3 = d;
+    if (this.coastVerts.length) {
+      let coast = this.coastVerts[0];
+      let best = -2;
+      for (let i = 0; i < this.coastVerts.length; i++) {
+        const v = this.coastVerts[i];
+        const x = this.dirs[v * 3] * d[0] + this.dirs[v * 3 + 1] * d[1] + this.dirs[v * 3 + 2] * d[2];
+        if (x > best) {
+          best = x;
+          coast = v;
         }
       }
-      if (next < 0) break;
-      v = next;
+      c = this.vertexDir(coast);
     }
-    const at = this.vertexDir(v);
-    const toWater = tangentToward(at, d);
-    const heading: Vec3 = toWater ? [-toWater[0], -toWater[1], -toWater[2]] : anyTangent(at);
-    return { dir: at, heading };
+    const reach = (SHORE.search + SHORE.ahead + 8) / R;
+    const solids = this.shoreSolids().filter((s) => dot(s.dir, c) > Math.cos(reach));
+    const t0 = anyTangent(c);
+    for (let m = 0; m <= SHORE.search; m += SHORE.ring) {
+      const n = m === 0 ? 1 : Math.ceil((2 * Math.PI * m) / SHORE.spacing);
+      for (let k = 0; k < n; k++) {
+        const p = m === 0 ? c : moveAlong(c, turnTangent(c, t0, (2 * Math.PI * k) / n), m / R);
+        const heading = this.shoreAt(p, d, solids);
+        if (heading) return { dir: p, heading };
+      }
+    }
+    let spawn = this.spawnPoints[0];
+    for (const s of this.spawnPoints) if (dot(s, d) > dot(spawn, d)) spawn = s;
+    const away = tangentToward(spawn, d);
+    return { dir: spawn, heading: this.spawnHeading(spawn) ?? (away ? [-away[0], -away[1], -away[2]] : anyTangent(spawn)) };
+  }
+
+  /** The heading a rider put back at `p` (out of the sea at `entry`) faces, or null when `p` is no such place. */
+  private shoreAt(p: Vec3, entry: Vec3, solids: readonly ShoreSolid[]): Vec3 | null {
+    if (!this.walkable(p) || this.slope(p) > SHORE.maxSlope || this.lotAt(p, SHORE.clearOfLots)) return null;
+    if (this.inSolid(p, solids)) return null;
+    const R = this.radius;
+    const t0 = anyTangent(p);
+    for (let m = 1; m <= SHORE.fromWater; m += 1) {
+      for (let k = 0; k < 16; k++) if (this.wet(moveAlong(p, turnTangent(p, t0, (k * Math.PI) / 8), m / R))) return null;
+    }
+    const toSea = tangentToward(p, entry);
+    const away: Vec3 = toSea ? [-toSea[0], -toSea[1], -toSea[2]] : t0;
+    for (const turn of SHORE.turns) {
+      const h = turnTangent(p, away, turn);
+      if (this.clearAhead(p, h, solids) && this.staysPut(p, h)) return h;
+    }
+    return null;
+  }
+
+  /** Sea (or anything else a board cannot ride that is not a building): where a rolling board would bail. */
+  private wet(d: Vec3): boolean {
+    return !this.walkable(d) && !this.lotAt(d, 0);
+  }
+
+  /** SHORE.ahead metres along `h` from `p`: ground a board rides, off the lots, clear of the solids. */
+  private clearAhead(p: Vec3, h: Vec3, solids: readonly ShoreSolid[]): boolean {
+    const R = this.radius;
+    for (let m = 0.5; m <= SHORE.ahead; m += 0.5) {
+      const a = moveAlong(p, h, m / R);
+      if (!this.walkable(a) || this.lotAt(a, SHORE.clearOfLots) || this.inSolid(a, solids)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * A board let go at rest at `p` facing `h`: it rolls along its heading (its wheels hold it sideways) with gravity's
+   * pull along the ground and its wheels' drag, for SHORE.rollSeconds. False when it reaches the water or rolls more
+   * than SHORE.roam metres (off down a slope inland it would run on, and a rider wants to start where they were put).
+   */
+  private staysPut(p: Vec3, h: Vec3): boolean {
+    const R = this.radius;
+    const dt = 0.05;
+    const e = 0.25;
+    let s = 0;
+    let v = 0;
+    for (let t = 0; t < SHORE.rollSeconds; t += dt) {
+      const ahead = this.groundRadius(moveAlong(p, h, (s + e) / R));
+      const behind = this.groundRadius(moveAlong(p, h, (s - e) / R));
+      const rise = (ahead - behind) / (2 * e);
+      const pull = -GRAVITY * rise / Math.sqrt(1 + rise * rise);
+      // Drag holds a board at rest on a grade it cannot overcome, and slows one rolling.
+      if (v === 0 && Math.abs(pull) <= SHORE.drag) return true;
+      v += (pull - Math.sign(v || pull) * SHORE.drag) * dt;
+      s += v * dt;
+      if (Math.abs(s) > SHORE.roam || this.wet(moveAlong(p, h, s / R))) return false;
+      if (Math.abs(v) < 0.02 && Math.abs(pull) <= SHORE.drag) return true;
+    }
+    return true;
+  }
+
+  private inSolid(d: Vec3, solids: readonly ShoreSolid[]): boolean {
+    for (const s of solids) if ((1 - dot(s.dir, d)) * 2 * this.radius * this.radius < s.clear * s.clear) return true;
+    return false;
+  }
+
+  /** What a board put back on the shore must not stand in: every skate piece (its pad and skirt), tree, rock, house. */
+  private shoreSolids(): readonly ShoreSolid[] {
+    if (this.shoreSolidList) return this.shoreSolidList;
+    const R = this.radius;
+    const out: ShoreSolid[] = [];
+    for (const set of this.props.sets) {
+      const k = SOLID_CLEAR[set.kind];
+      if (k === undefined) continue;
+      for (let i = 0; i < set.count; i++) {
+        out.push({ dir: normalize([set.positions[i * 3], set.positions[i * 3 + 1], set.positions[i * 3 + 2]]), clear: k * set.scales[i] * R + SHORE.clearOfSolids });
+      }
+    }
+    for (const s of this.spots) {
+      const shape = SPOT_SHAPES[s.kind];
+      out.push({ dir: s.dir, clear: Math.hypot(shape.halfWidth, shape.halfLength) + SPOT_SKIRT + SHORE.clearOfSolids });
+    }
+    this.shoreSolidList = out;
+    return out;
   }
 
   private minDistance(d: Vec3, avoid: readonly Vec3[]): number {
     let m = Infinity;
     for (const a of avoid) m = Math.min(m, arcMetres(d, a, this.radius));
     return m;
-  }
-
-  private dot(v: number, d: Vec3): number {
-    return this.dirs[v * 3] * d[0] + this.dirs[v * 3 + 1] * d[1] + this.dirs[v * 3 + 2] * d[2];
   }
 
   /** The coarse (shaped) terrain's radius in metres under a direction, without the poured ground. */

@@ -303,7 +303,12 @@ and the room build the same one, because a rail has to be in the same place on e
 - **What is solid** (`world/propColliders.ts`): the terrain, rocks, cacti, houses and towers (their hulls), the foot
   of every tree's trunk and the middle of a conifer. Leaves and bushes are not: a wood is a slalom, not a wall.
 - **The sea is out of bounds**: a board that goes under the water bails and is put back on the nearest shore
-  (`world/LocalSkater.ts`, which also catches falling through the world and flying off it).
+  (`world/LocalSkater.ts`, which also catches falling through the world and flying off it). `GameWorld.nearestShore`
+  is a pure function of the world and the entry: the nearest place round the coast (rings out to 40 m) that is
+  `walkable`, off the lots and the skate pieces and props, nearly level, 3 m from the water all round, with 4 m clear
+  ahead facing away from the sea, where a board let go rolls (gravity along its heading against two thirds of the
+  board's rolling drag, for 6 s) less than 2 m and not into the water; else the nearest spawn point. The room drops a
+  drowned skater's orbs there too. A dead rider's board is put back but is no bail (`Match`).
 
 So the terrain's mesh frequency and the prop budget are constants (`shared/world/constants.ts`), **not** render
 quality settings. Quality only changes shading: pixel ratio, MSAA, shadows, clouds, atmosphere steps.
@@ -389,7 +394,9 @@ What the roguelike adds to the local board, kept out of the vendored files where
 - **Bails** lose the combo and stun the board for `COMBO.bailStun`: a flip caught too early, a slam (an `impact`
   whose `closing` speed along the wall's normal is `COMBO.slamSpeed` or more: a wall head-on at full speed is one, a
   glance is not), and `bail(reason)` from outside (water, death). `GatedInput` makes the input neutral while a
-  predicate holds (stunned, countdown, dead).
+  predicate holds (stunned, countdown, dead): the board coasts on. A water bail alone also holds the board where it
+  was put back (`LocalSkater.hold`: each tick its velocity along the ground and its yaw are taken away, the hover's
+  vertical kept) until the stun ends, so a stunned rider does not roll off the shore back into the sea.
 - **Upgrades that change the feel**: `applyBoardStats(stats)` scales the board's tuning from pristine values (top
   speed, push rate, turning, ollie height, flip speed; all ones restores upstream's numbers exactly), and
   `RocketTail` is the burst of speed after a banked combo. The tuning objects are page-wide, which is right because

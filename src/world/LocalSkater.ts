@@ -92,6 +92,8 @@ export class LocalSkater {
   physicsMs = 0;
   private acc = 0;
   private bailedAt = -Infinity;
+  /** While this says so (a stunned rider, `hold`), the board is held where it stands; null: free. */
+  private holding: (() => boolean) | null = null;
   private lastGood: { dir: Vec3; heading: Vec3 } | null = null;
   private readonly bailListeners = new Set<(e: BailEvent) => void>();
   private readonly app: App;
@@ -166,6 +168,21 @@ export class LocalSkater {
     this.lastGood = { dir, heading: heading ?? anyTangent(dir) };
   }
 
+  /**
+   * Holds the board where it stands for as long as `holdWhile` says so (a rider put back from the sea, stunned): each
+   * tick its roll along the ground is taken away, so it does not roll off downhill (back into the sea) with a rider
+   * who cannot steer. The ground's push and the hover stay, so it sits on the ground as ever. Let go the first tick
+   * `holdWhile` is false.
+   */
+  hold(holdWhile: () => boolean): void {
+    this.holding = holdWhile;
+  }
+
+  /** Is the board held now (`hold`)? */
+  get held(): boolean {
+    return this.holding !== null;
+  }
+
   onBail(fn: (e: BailEvent) => void): () => void {
     this.bailListeners.add(fn);
     return () => this.bailListeners.delete(fn);
@@ -186,16 +203,37 @@ export class LocalSkater {
   /** One fixed tick. Returns the tick's board events. */
   tick(): readonly BoardEvent[] {
     const rig = this.rig;
+    if (this.holding && !this.holding()) this.holding = null;
     rig.step(TICK);
+    if (this.holding) this.stopRolling(true);
     const t0 = performance.now();
     this.world.step();
     this.physicsMs += (performance.now() - t0 - this.physicsMs) * 0.1;
     this.events = rig.afterWorldStep();
+    if (this.holding) this.stopRolling(false);
     const p = rig.board.chassis.position;
     this.setFrame(rollFrame(this.frame, [p.x, p.y, p.z], this.world.R), false);
     this.time += TICK;
     this.checkBounds();
     return this.events;
+  }
+
+  /**
+   * Takes the board's velocity along the ground away (the frame's X and Z: the frame stands on the board, its +Y up),
+   * keeping the vertical, which the hover and the ground need. `body`: on the physics body (between the rig's step and
+   * the world's); else on the chassis, which the next step starts from.
+   */
+  private stopRolling(body: boolean): void {
+    const c = this.rig.board.chassis;
+    if (body) {
+      const v = c.body.linvel();
+      c.body.setLinvel({ x: 0, y: v.y, z: 0 }, true);
+      const w = c.body.angvel();
+      c.body.setAngvel({ x: w.x, y: 0, z: w.z }, true);
+    } else {
+      _v.set(0, c.linearVelocity.y, 0);
+      c.setLinearVelocity(_v);
+    }
   }
 
   private setFrame(frame: Frame, jump: boolean): void {

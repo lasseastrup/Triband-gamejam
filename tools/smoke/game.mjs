@@ -228,8 +228,8 @@ async function bankUntilOffer(page, seconds) {
 export default {
   name: 'game',
   async run({ browser, base }) {
-    // GAME_PARTS=desktop,poured,city,cityfight,respawn,sea,phone,load,rounds runs only those (while working on one).
-    const parts = process.env.GAME_PARTS?.split(',') ?? ['desktop', 'poured', 'city', 'cityfight', 'respawn', 'sea', 'phone', 'load', 'rounds'];
+    // GAME_PARTS=desktop,poured,city,cityfight,respawn,sea,shore,phone,load,rounds runs only those (while working on one).
+    const parts = process.env.GAME_PARTS?.split(',') ?? ['desktop', 'poured', 'city', 'cityfight', 'respawn', 'sea', 'shore', 'phone', 'load', 'rounds'];
     if (parts.includes('desktop')) await desktop(browser, base);
     // GAME_POURED_SEEDS=1234,52,22: the poured round on each of these page seeds (default 1234).
     if (parts.includes('poured')) for (const seed of (process.env.GAME_POURED_SEEDS ?? '1234').split(',').map(Number)) await poured(browser, base, seed);
@@ -244,6 +244,7 @@ export default {
     if (parts.includes('titleboot')) for (const seed of (process.env.GAME_BOOT_SEEDS ?? '1234').split(',').map(Number)) await titleBoot(browser, base, seed);
     if (parts.includes('respawn')) await respawn(browser, base);
     if (parts.includes('sea')) await sea(browser, base);
+    if (parts.includes('shore')) await shore(browser, base);
     if (parts.includes('phone')) await phone(browser, base);
     if (parts.includes('load')) await load(browser, base);
     if (parts.includes('rounds')) await rounds(browser, base);
@@ -1890,6 +1891,93 @@ async function sea(browser, base) {
     else c.fail(`the water bail: ${tries.join(' | ')}`);
     const s = await state(page);
     if (s.enemies !== 0) c.fail(`?calm, yet ${s.enemies} enemies`);
+    if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
+  } finally {
+    c.report(problems);
+    await context.close();
+  }
+}
+
+/**
+ * The shore a water bail puts you back on, on seed 53 poured, where a bot riding whole rounds bailed into the sea again
+ * and again (the board, set down on a steep beach, rolled straight back in while the rider was stunned): at the two
+ * places it did, the board put in the sea comes back on dry ground off every lot, is held while the rider is stunned,
+ * lets go when the stun ends, and left alone for 4 s it stays within a couple of metres and out of the water. Only a
+ * water bail holds the board: after another (a flip caught too early) it coasts on.
+ */
+async function shore(browser, base) {
+  const label = 'game-shore';
+  const c = checks(label);
+  const { context, page, problems } = await open(browser, `${base}?seed=53&solo&terraform=1&calm&quality=low&autoplay&name=Shore`, label, DESKTOP);
+  try {
+    if (!(await waitPlaying(page, 90000))) return c.fail('never played');
+    await fixedClock(page);
+    // Just off the beach at the two places (a metre or so out, 0.3 m deep and more).
+    const places = [
+      ['the south beach', [0.00323, -0.9685, -0.24898]],
+      ['the east beach', [0.80541, -0.18746, 0.5623]],
+    ];
+    for (const [name, entry] of places) {
+      const r = await debug(page, (entry) => {
+        const G = window.__game;
+        const D = G.debug;
+        const sk = D.skater();
+        const w = sk.world.world;
+        const R = w.radius;
+        const arc = (a, b) => Math.acos(Math.min(1, a[0] * b[0] + a[1] * b[1] + a[2] * b[2])) * R;
+        const wet = (d) => !w.walkable(d) && !w.lotAt(d, 0);
+        D.drive(null);
+        D.follow(null);
+        const b0 = G.state().counts.waterBails;
+        D.place(entry, null, 0);
+        for (let k = 0; k < 50 && G.state().counts.waterBails === b0; k++) G.advance(0.02);
+        if (G.state().counts.waterBails === b0) return { err: 'no water bail in the sea' };
+        const at = D.dir();
+        const shore = w.nearestShore(entry);
+        const heldAtFirst = sk.held && G.state().stunned;
+        let heldFor = 0;
+        let most = 0;
+        let wetSeen = false;
+        for (let k = 0; k < 200; k++) {
+          G.advance(0.02);
+          if (sk.held) heldFor += 0.02;
+          const d = D.dir();
+          most = Math.max(most, arc(d, at));
+          if (wet(d)) wetSeen = true;
+        }
+        const s = G.state();
+        return {
+          fromShore: arc(at, shore.dir), lot: !!w.lotAt(at, 0), heldAtFirst, heldFor, heldNow: sk.held, most,
+          backIn: s.counts.waterBails - b0 - 1, wetSeen, alive: s.alive,
+        };
+      }, entry);
+      if (r.err) {
+        c.fail(`${name}: ${r.err}`);
+        continue;
+      }
+      const seen = `${name}: put back ${r.fromShore.toFixed(2)} m from nearestShore, held ${r.heldFor.toFixed(2)} s, rolled at most ${r.most.toFixed(2)} m in 4 s, back in ${r.backIn}`;
+      if (r.fromShore < 0.5 && !r.lot && r.heldAtFirst && r.heldFor > 0.5 && r.heldFor < 1.2 && !r.heldNow && r.most < 2.5 && r.backIn === 0 && !r.wetSeen && r.alive) c.pass(seen);
+      else c.fail(`${seen} (${JSON.stringify(r)})`);
+    }
+    await shoot(page, 'game-shore.png');
+    // A caught flip at speed on a spawn point's clear run: stunned, but the board is not held and rolls on.
+    const coast = await debug(page, () => {
+      const G = window.__game;
+      const D = G.debug;
+      const sk = D.skater();
+      const w = sk.world.world;
+      const p = w.spawnPoints[0];
+      D.place(p, w.spawnHeading(p), 7);
+      G.advance(0.1);
+      const before = G.state().speed;
+      D.tracker().bail('catch');
+      G.advance(0.3);
+      return { before, after: G.state().speed, stunned: G.state().stunned, held: sk.held };
+    });
+    const said = `a caught flip at ${coast.before} m/s: stunned ${coast.stunned}, held ${coast.held}, ${coast.after} m/s 0.3 s on`;
+    if (coast.stunned && !coast.held && coast.after > coast.before * 0.6) c.pass(said);
+    else c.fail(said);
+    const s = await state(page);
     if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
   } finally {
     c.report(problems);

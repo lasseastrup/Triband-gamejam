@@ -127,7 +127,7 @@ const MAX_SHARE: Readonly<Record<SpotKind, number>> = {
 const VILLAGE_KINDS: readonly SpotKind[] = ['pyramid', 'miniramp', 'bigQuarter'];
 
 /** Clearance radius of each solid prop kind, in model units (times the prop's scale): trunk plus crown, walls. */
-const SOLID_CLEAR: Partial<Record<string, number>> = {
+export const SOLID_CLEAR: Partial<Record<string, number>> = {
   conifer: 0.45,
   broadleaf: 0.4,
   jungle: 0.42,

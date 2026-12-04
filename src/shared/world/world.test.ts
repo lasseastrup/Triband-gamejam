@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { Rng } from '../../core/rng';
+import { Rng, mixSeed } from '../../core/rng';
 import { propScale } from '../../planet/params';
-import { arcMetres, dot, normalize, type Vec3 } from '../math';
+import { anyTangent } from '../frame';
+import { arcMetres, dot, moveAlong, normalize, tangentToward, turnTangent, type Vec3 } from '../math';
 import { GameWorld, LANDMASS, buildGameWorld, worldSpec } from './index';
 
 describe('worldSpec', () => {
@@ -121,5 +122,70 @@ describe('GameWorld', () => {
       expect(v.radius).toBeGreaterThan(5);
       expect(world.isLand(v.dir)).toBe(true);
     }
+  });
+});
+
+describe('GameWorld.nearestShore on a poured world', () => {
+  // Seed 53's first round (the room builds round 1 from mixSeed(seed, 1)): a bot riding it bailed into the sea 15
+  // times a round, put back on beaches that rolled the board straight back in.
+  const world = buildGameWorld(mixSeed(53, 1));
+  const R = world.radius;
+  const wet = (d: Vec3) => !world.walkable(d) && !world.lotAt(d, 0);
+
+  /** Entries into the sea along the whole coast, about 4 m apart: out from each coast vertex until 0.3 m deep. */
+  function coastEntries(): Vec3[] {
+    const w = world as unknown as { coastVerts: Int32Array; neighbors: Int32Array };
+    const picked: Vec3[] = [];
+    const out: Vec3[] = [];
+    for (const v of w.coastVerts) {
+      const c = world.vertexDir(v);
+      if (picked.some((p) => arcMetres(p, c, R) < 4)) continue;
+      picked.push(c);
+      let sea: Vec3 | null = null;
+      for (let k = 0; k < 6; k++) {
+        const n = w.neighbors[v * 6 + k];
+        if (n >= 0 && !world.isLand(world.vertexDir(n))) sea = world.vertexDir(n);
+      }
+      const t = sea && tangentToward(c, sea);
+      if (!t) continue;
+      for (let m = 0.25; m < 12; m += 0.25) {
+        const d = moveAlong(c, t, m / R);
+        if (!world.nearPoured(d) && !world.isLand(d) && world.groundRadius(d) < world.waterRadius - 0.3) {
+          out.push(d);
+          break;
+        }
+      }
+    }
+    return out;
+  }
+
+  it('puts a rider back where a board can stand: off the lots and pieces, level, dry all round, a clear run ahead', () => {
+    // Two shores the bot bailed at again and again, and the whole coast.
+    const entries = [normalize([0.0, -0.957, -0.289]), normalize([0.786, -0.2, 0.585]), ...coastEntries()];
+    expect(entries.length).toBeGreaterThan(100);
+    const bad: string[] = [];
+    for (const e of entries) {
+      const s = world.nearestShore(e);
+      const at = `entry ${e.map((x) => x.toFixed(4))}`;
+      if (!world.walkable(s.dir)) bad.push(`${at}: not ground a board rides`);
+      if (world.lotAt(s.dir, 1.5)) bad.push(`${at}: within 1.5 m of a lot`);
+      if (world.slope(s.dir) > 0.12) bad.push(`${at}: slope ${world.slope(s.dir).toFixed(2)}`);
+      if (Math.abs(dot(s.heading, s.dir)) > 1e-6) bad.push(`${at}: heading not a tangent`);
+      for (const sp of world.spots) if (arcMetres(sp.dir, s.dir, R) < 2) bad.push(`${at}: on a skate piece`);
+      for (let m = 0.5; m <= 4; m += 0.5) {
+        const a = moveAlong(s.dir, s.heading, m / R);
+        if (!world.walkable(a) || world.lotAt(a, 1)) bad.push(`${at}: blocked ${m} m ahead`);
+      }
+      // Dry all round to 3 m, and facing away from the sea.
+      for (let k = 0; k < 16; k++) {
+        const t = turnTangent(s.dir, anyTangent(s.dir), (k * Math.PI) / 8);
+        for (let m = 1; m <= 3; m++) if (wet(moveAlong(s.dir, t, m / R))) bad.push(`${at}: water ${m} m away`);
+      }
+      const ahead = moveAlong(s.dir, s.heading, 2 / R);
+      if (arcMetres(ahead, e, R) < arcMetres(s.dir, e, R)) bad.push(`${at}: facing the sea`);
+      // A pure function of the world and the entry.
+      expect(world.nearestShore(e)).toEqual(s);
+    }
+    expect([...new Set(bad)]).toEqual([]);
   });
 });

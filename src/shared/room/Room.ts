@@ -262,6 +262,10 @@ interface Aftershock {
 
 /** Shown damage numbers gather damage over time until it is at least this much. */
 const DOT_SHOW = 5;
+/** Random tries to scatter one orb onto ground a board can get it from, before the nearest free spot is looked for. */
+const ORB_TRIES = 8;
+/** How far (metres) a drop's centre is looked for round a death on a lot or by a wall. */
+const ORB_SEARCH = 24;
 /** Reported speeds above this are clamped (no board goes this fast). */
 const MAX_SPEED = 30;
 /** A report may move the skater this fast (m/s) plus `TELEPORT_SLACK` metres; further is ignored for the rules. */
@@ -1291,13 +1295,29 @@ export class Room {
     if (values.length === 0) return;
     const rows: OrbRow[] = [];
     const R = this._world.radius;
+    const from = this.orbAnchor(at);
+    const t0 = anyTangent(from);
+    const placed: Vec3[] = [];
     for (const value of values) {
-      let dir = at;
-      if (values.length > 1) {
-        const t = turnTangent(at, anyTangent(at), this.rng.range(0, Math.PI * 2));
-        const d = moveAlong(at, t, this.rng.range(0.3, ORBS.scatter) / R);
-        if (this._world.isLand(d)) dir = d;
+      let dir: Vec3 | null = values.length > 1 ? null : from;
+      // Scattered (a heap on one point reads as one orb), each on ground a board can get it from, apart from the
+      // others.
+      for (let k = 0; !dir && k < ORB_TRIES; k++) {
+        const t = turnTangent(from, t0, this.rng.range(0, Math.PI * 2));
+        const d = moveAlong(from, t, this.rng.range(0.3, ORBS.scatter) / R);
+        if (this.orbGround(d) && this.apart(d, placed)) dir = d;
       }
+      // Where that ground is narrow (an alley between lots, a pavement by the quay): the nearest free spot of it, out
+      // to twice the scatter, so the orbs still lie apart.
+      const turn = this.rng.range(0, Math.PI * 2);
+      for (let m = 0.3; !dir && m <= 2 * ORBS.scatter; m += 0.3) {
+        for (let k = 0; !dir && k < 12; k++) {
+          const d = moveAlong(from, turnTangent(from, t0, turn + (k * Math.PI) / 6), m / R);
+          if (this.orbGround(d) && this.apart(d, placed)) dir = d;
+        }
+      }
+      dir ??= from;
+      placed.push(dir);
       const o: Orb = { id: this.nextId++, dir, value, expires: this.time + ORBS.lifetime, reservedFor, reservedUntil };
       this.orbs.push(o);
       rows.push(this.orbRow(o));
@@ -1307,6 +1327,61 @@ export class Room {
       const gone = this.orbs.splice(0, this.orbs.length - ORBS.maxOnGround);
       this.toAll({ t: 'took', ids: gone.map((o) => o.id), by: '', value: 0 });
     }
+  }
+
+  /** Is `d` at least ORBS.apart metres from each of `placed`? */
+  private apart(d: Vec3, placed: readonly Vec3[]): boolean {
+    const R = this._world.radius;
+    for (const p of placed) if (chord2(p, d) * R * R < ORBS.apart * ORBS.apart) return false;
+    return true;
+  }
+
+  /**
+   * Where a board can get an orb: ground a board rides (the world's `walkable`: dry main landmass or poured, never a
+   * lot) and ORBS.lotClear metres clear of every lot, so an orb never lies in a wall or a building's doorway.
+   */
+  private orbGround(d: Vec3): boolean {
+    return this._world.walkable(d) && !this._world.lotAt(d, ORBS.lotClear);
+  }
+
+  /**
+   * Ground an orb may lie on with room round it for a drop to scatter: at least half of six points half the scatter
+   * out are such ground too (the first such point by a wall can be a sliver between two lots' margins).
+   */
+  private roomy(d: Vec3): boolean {
+    if (!this.orbGround(d)) return false;
+    const R = this._world.radius;
+    const t0 = anyTangent(d);
+    let ok = 0;
+    for (let k = 0; k < 6 && ok < 3; k++) if (this.orbGround(moveAlong(d, turnTangent(d, t0, (k * Math.PI) / 3), ORBS.scatter / 2 / R))) ok++;
+    return ok >= 3;
+  }
+
+  /**
+   * Where a drop at `at` is scattered round: `at` itself when it is `roomy`; for a death in or over the sea (or
+   * on an island) the shore a rider who rides in there is put back on; else (by a wall, on a lot) the nearest roomy
+   * ground, in rings out to ORB_SEARCH metres; failing all of that the nearest spawn point (always sound).
+   */
+  private orbAnchor(at: Vec3): Vec3 {
+    const w = this._world;
+    if (this.roomy(at)) return at;
+    let from = at;
+    if (!w.lotAt(at, ORBS.lotClear) && !w.walkable(at)) {
+      from = w.nearestShore(at).dir;
+      if (this.roomy(from)) return from;
+    }
+    const R = w.radius;
+    const t0 = anyTangent(from);
+    for (let m = 0.5; m <= ORB_SEARCH; m += m < 4 ? 0.5 : 1) {
+      const n = Math.max(8, Math.ceil((2 * Math.PI * m) / 0.75));
+      for (let k = 0; k < n; k++) {
+        const d = moveAlong(from, turnTangent(from, t0, (2 * Math.PI * k) / n), m / R);
+        if (this.roomy(d)) return d;
+      }
+    }
+    let best = w.spawnPoints[0];
+    for (const s of w.spawnPoints) if (chord2(s, at) < chord2(best, at)) best = s;
+    return best;
   }
 
   private mayTake(o: Orb, p: Player): boolean {

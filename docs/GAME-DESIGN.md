@@ -91,8 +91,13 @@ The numbers themselves are in `src/shared/rules/`; where this page and the code 
 - **Ramming** an enemy at over 6 m/s: 15 damage and it is knocked back; you take nothing.
 - **Enemies** hurt by touch (and the spitter by its shots).
 - **Bailing** (a flip landed before the board came round, water, a hard slam: a wall, a rock or a trunk met at
-  5.5 m/s or more) loses the combo and stuns you for 0.8 s. Water puts you back on the nearest shore.
-- **Dying** drops 25 % of your score as orbs where you fell (you lose them), keeps your level and upgrades for the
+  5.5 m/s or more) loses the combo and stuns you for 0.8 s (the board coasts on, you cannot steer). Water puts you
+  back on the nearest shore where a board left alone stays, the board standing still there until the stun ends:
+  ground you can ride, nearly level, 3 m from the water all round, off every building's lot and out of every skate
+  piece, facing away from the sea with 4 m clear ahead (the same place for the same spot in the water; a spawn point
+  when no such shore lies within 40 m).
+- **Dying** drops 25 % of your score as orbs where you fell (you lose them; dying in the water, on the shore you
+  would be put back on), keeps your level and upgrades for the
   round, and you respawn after 3 s somewhere away from the fight with 2 s of shield. The last player who hit you
   within 5 s gets a 300-point kill bonus as orbs on top, kept for them alone for 8 s.
 
@@ -117,7 +122,9 @@ the first building in its way.
 
 ## Orbs
 
-Worth 20 to 300 points. They lie where they dropped for 40 s, blinking for the last 8. Within your magnet radius
+Worth 20 to 300 points. They lie where they dropped for 40 s, blinking for the last 8. A drop scatters them up to
+2.5 m round where it fell, at least 0.3 m apart, and only where a board can get them: ground you can ride (dry land
+of the main landmass or concrete), a metre clear of every building's lot, never in the sea. Within your magnet radius
 (3 m to start) they fly to you. The server decides who got one.
 
 ## Levelling
