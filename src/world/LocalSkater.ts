@@ -151,6 +151,11 @@ export class LocalSkater {
     if (fresh) this.rig.fresh({ x: 0, y: r - R, z: 0 }, 0);
     else this.rig.place({ x: 0, y: r - R, z: 0 }, 0);
     if (speed !== 0) this.rig.board.chassis.setLinearVelocity(new THREE.Vector3(0, 0, speed));
+    // The jump moved the planet body (and a fresh board is a new body): the colliders are where they now are, but the
+    // scene queries' tree still holds their bounds from the last step, so the first tick's probes would look for the
+    // ground in bounds left from wherever the last ride ended (no ground under a fresh board after one ride, ground
+    // after another: the same second ridden two ways). Refreshed here, the first tick sees the ground it stands on.
+    this.world.refreshQueries();
     // The skate camera frames afresh behind the board (a cut, not a swing round from where it was).
     this.rig.skateCamera.warp();
     this.lastGood = { dir, heading: heading ?? anyTangent(dir) };
