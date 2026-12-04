@@ -6,17 +6,22 @@
  *
  *   node tools/city/plan.mjs 1234 22 52 7 99
  *   node tools/city/plan.mjs --scan 1-60     (site climate per seed, to find snowy and sandy planets; no images)
+ *
+ * This is the round-one plan (`city/index.ts`), not the game's. A seed is the game's world seed, planned on the site
+ * the game plans its town on (`gameSite.mjs`); a page's `?seed=S` plays round 1 on world `mixSeed(S, 1)`.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tsImport } from 'tsx/esm/api';
+import { gameSiteOf } from './gameSite.mjs';
 import { Canvas } from './raster.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const load = (p) => tsImport(pathToFileURL(resolve(root, p)).href, import.meta.url);
-const { buildGameWorld } = await load('src/shared/world/GameWorld.ts');
+const worldMod = await load('src/shared/world/GameWorld.ts');
 const city = await load('src/shared/world/city/index.ts');
+const gameSite = (seed) => gameSiteOf({ ...worldMod, siteOf: city.siteOf }, seed);
 const { lotAxes, lotPoint } = await load('src/shared/world/lots.ts');
 const { colorContext, terrainAlbedo } = await load('src/planet/colors.ts');
 
@@ -407,9 +412,8 @@ if (args[0] === '--scan') {
   const [a, b] = (args[1] ?? '1-30').split('-').map(Number);
   let nulls = 0;
   for (let s = a; s <= b; s++) {
-    const world = buildGameWorld(s, { terraform: false });
-    const site = city.siteOf(world);
-    const { plan, ms } = timePlan(site, s);
+    const { bare: world, site, planSeed } = gameSite(s);
+    const { plan, ms } = timePlan(site, planSeed);
     if (!plan) {
       nulls++;
       console.log(`${s}\tnull\t${world.spec.label}`);
@@ -423,9 +427,8 @@ if (args[0] === '--scan') {
 } else {
   const rows = [];
   for (const seed of args.map(Number)) {
-    const world = buildGameWorld(seed, { terraform: false });
-    const site = city.siteOf(world);
-    const { plan, ms } = timePlan(site, seed);
+    const { bare: world, site, planSeed } = gameSite(seed);
+    const { plan, ms } = timePlan(site, planSeed);
     if (!plan) {
       console.log(`${seed}: no city`);
       continue;

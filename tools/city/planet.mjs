@@ -7,17 +7,22 @@
  *   node tools/city/planet.mjs 1234 22 52 7 99
  *   node tools/city/planet.mjs --scan 1-40     (gates and causeways per seed; no images)
  *   node tools/city/planet.mjs --time 1234     (least of five runs, with the split by stage)
+ *
+ * A seed is the game's world seed, and the plan is the game's own town on that world (`gameSite.mjs`); a page's
+ * `?seed=S` plays round 1 on world `mixSeed(S, 1)`. The first plan of a run is checked against the game's.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { tsImport } from 'tsx/esm/api';
+import { checkGameTown, gameSiteOf } from './gameSite.mjs';
 import { Canvas } from './raster.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const load = (p) => tsImport(pathToFileURL(resolve(root, p)).href, import.meta.url);
-const { buildGameWorld } = await load('src/shared/world/GameWorld.ts');
+const worldMod = await load('src/shared/world/GameWorld.ts');
 const { siteOf } = await load('src/shared/world/city/index.ts');
+const gameSite = (seed) => gameSiteOf({ ...worldMod, siteOf }, seed);
 const city = await load('src/shared/world/city/sphere/index.ts');
 const { lotAxes, lotPoint } = await load('src/shared/world/lots.ts');
 
@@ -345,14 +350,13 @@ if (args[0] === '--compare') {
   const today = await load('tmp/today/src/shared/world/city/sphere/index.ts');
   const panel = 1000;
   for (const seed of args.slice(1).map(Number)) {
-    const world = buildGameWorld(seed, { terraform: false });
-    const site = siteOf(world);
-    const old = today.planCity(site, seed);
-    const plan = city.planCity(site, seed, undefined, organic ?? city.ORGANIC.strength);
+    const { bare: world, site, planSeed } = gameSite(seed);
+    const old = today.planCity(site, planSeed);
+    const plan = city.planCity(site, planSeed, undefined, organic ?? city.ORGANIC.strength);
     const sheet = new Canvas(panel * 2, panel, 2);
     const view = orthoView(old.frame, old.level, panel);
     sheet.blit(draw(world, old, view, `${seed} TODAY  LOTS ${old.lots.length}  COVER ${old.stats.frontCover}`, undefined, true), 0, 0);
-    const sk = skelMods.planSkeleton(skelMods.pickSite(site), seed, organic ?? city.ORGANIC.strength);
+    const sk = skelMods.planSkeleton(skelMods.pickSite(site), planSeed, organic ?? city.ORGANIC.strength);
     sheet.blit(draw(world, plan, view, `${seed} MESH ${organic ?? city.ORGANIC.strength}  LOTS ${plan.lots.length}  COVER ${plan.stats.frontCover}`, undefined, true, sk.across), panel, 0);
     const name = `compare-${seed}.png`;
     writeFileSync(resolve(outDir, name), sheet.png());
@@ -364,15 +368,14 @@ if (args[0] === '--compare') {
   const shown = sheetLevels ?? [0.4, 0.7, 1];
   const panel = 1000;
   for (const seed of args.slice(1).map(Number)) {
-    const world = buildGameWorld(seed, { terraform: false });
-    const site = siteOf(world);
+    const { bare: world, site, planSeed } = gameSite(seed);
     const sheet = new Canvas(panel * 2, panel * Math.ceil((shown.length + 1) / 2), 2);
-    const old = today.planCity(site, seed);
+    const old = today.planCity(site, planSeed);
     const view = orthoView(old.frame, old.level, panel);
     sheet.blit(draw(world, old, view, `${seed} TODAY  CELLS ${old.cells.length}`, undefined, true), 0, 0);
     shown.forEach((s, i) => {
-      const { cv } = drawSkel(world, site, seed, s, view, '');
-      const sk = skelMods.planSkeleton(skelMods.pickSite(site), seed, s);
+      const { cv } = drawSkel(world, site, planSeed, s, view, '');
+      const sk = skelMods.planSkeleton(skelMods.pickSite(site), planSeed, s);
       cv.text(`${seed} MESH ${s}  CELLS ${sk.cells.length}  BANDS ${sk.bands}${sk.bad ? `  (${sk.bad} OFF MARGIN)` : ''}`, 16, 16, 3, C.white, { halo: C.panel });
       const k = i + 1;
       sheet.blit(cv, (k % 2) * panel, Math.floor(k / 2) * panel);
@@ -395,11 +398,10 @@ if (args[0] === '--compare') {
   const cols = 2;
   const rowsN = Math.ceil(shown.length / cols);
   for (const seed of args.slice(1).map(Number)) {
-    const world = buildGameWorld(seed, { terraform: false });
-    const site = siteOf(world);
+    const { bare: world, site, planSeed } = gameSite(seed);
     const sheet = new Canvas(panel * cols, panel * rowsN, 2);
     shown.forEach(([name, s], i) => {
-      const plan = city.planCity(site, seed, undefined, s);
+      const plan = city.planCity(site, planSeed, undefined, s);
       const f = plan.frame;
       const cv = draw(world, plan, orthoView(f, plan.level, panel), `${seed} ${name} (${s})  LOTS ${plan.lots.length}`, undefined, true);
       sheet.blit(cv, (i % 2) * panel, Math.floor(i / 2) * panel);
@@ -414,14 +416,15 @@ if (args[0] === '--compare') {
   let causeway = 0;
   let worst = 0;
   for (let s = a; s <= b; s++) {
-    const world = buildGameWorld(s, { terraform: false });
-    const { plan, timing } = timePlan(siteOf(world), s);
+    const game = gameSite(s);
+    const { plan, timing } = timePlan(game.site, game.planSeed);
+    if (organic === undefined) checkGameTown(game, plan);
     const main = plan.gates.slice(0, 2);
     const ok = main.length === 2 && main.every((g) => !g.causeway);
     if (ok) joined++;
     if (main.some((g) => g.causeway)) causeway++;
     worst = Math.max(worst, timing.total);
-    const r = row(world, plan, timing);
+    const r = row(game.bare, plan, timing);
     console.log(`${s}\tR ${r.R}\tbands ${r.bands}\tcells ${r.cells}\tlots ${r.lots}\topen ${r.open}\tcover ${r.cover}\troads ${r.roadShare}\tshore ${r.shore}\twild ${r.wild}\tgates ${r.gates}\t${r.ms} ms`);
   }
   console.log(`main gates joined by dry land: ${joined} of ${b - a + 1}; needing a causeway: ${causeway}; slowest ${Math.round(worst)} ms`);
@@ -452,18 +455,18 @@ if (args[0] === '--compare') {
   console.log(`street: least radius m / most turn in 10 m / most turn at one junction (deg); ${plans.map((p) => p[0]).join(' -> ')}`);
   console.log(`seed R | ${kinds.join(' | ')} | boulevard junctions: least angle / least apart`);
   for (let s = a; s <= b; s++) {
-    const site = siteOf(buildGameWorld(s, { terraform: false }));
+    const { site, planSeed } = gameSite(s);
     const cols = kinds.map(() => []);
     const jcols = [];
     let R = 0;
     for (const [name, mod, sm] of plans) {
-      const plan = mod.planCity(site, s);
+      const plan = mod.planCity(site, planSeed);
       R = plan.level;
       const m = measureStreets(plan);
       let across = null;
       let junc = null;
       if (sm) {
-        const sk = sm.planSkeleton(skelMods.pickSite(site), s);
+        const sk = sm.planSkeleton(skelMods.pickSite(site), planSeed);
         junc = junctionsAlong(sk, sk.main.filter((x) => x >= 0));
         const gj = ((agg[name] ??= {}).junctions ??= { angle: 180, apart: Infinity });
         gj.angle = Math.min(gj.angle, junc.angle);
@@ -499,15 +502,18 @@ if (args[0] === '--compare') {
   }
 } else if (args[0] === '--time') {
   for (const seed of args.slice(1).map(Number)) {
-    const world = buildGameWorld(seed, { terraform: false });
-    const { plan, timing } = timePlan(siteOf(world), seed, 5);
+    const game = gameSite(seed);
+    const { plan, timing } = timePlan(game.site, game.planSeed, 5);
+    if (organic === undefined) checkGameTown(game, plan);
     console.log(`${seed} R ${plan.level} cells ${plan.cells.length}: ${Object.entries(timing).map(([k, v]) => `${k} ${v.toFixed(1)}`).join(', ')} ms`);
   }
 } else {
   const rows = [];
   for (const seed of args.map(Number)) {
-    const world = buildGameWorld(seed, { terraform: false });
-    const { plan, timing } = timePlan(siteOf(world), seed);
+    const game = gameSite(seed);
+    const world = game.bare;
+    const { plan, timing } = timePlan(game.site, game.planSeed);
+    if (organic === undefined) checkGameTown(game, plan);
     const f = plan.frame;
     const anti = { centre: f.centre.map((v) => -v), east: f.east.map((v) => -v), south: f.south };
     writeFileSync(resolve(outDir, `planet-${seed}-centre.png`), draw(world, plan, orthoView(f, plan.level, 1100), `${seed} OVER THE CENTRE`));
