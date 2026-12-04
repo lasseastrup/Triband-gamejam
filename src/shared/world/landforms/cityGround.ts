@@ -47,10 +47,14 @@ export const CITY_GROUND = {
   /**
    * Mesh cells: the largest (metres at a face's middle; a 2.4 m square on flat paving sags 1.4 cm under a radius of 80
    * m), `tile` of them per tile edge, and how many times a cell may be halved where a kerb or the outline curves.
+   * Six, down to 4 cm: a kerb line with a true corner (a median's square end, whose kerb is its outline with no
+   * pavement to round it) is cut by the chord of the finest cell it lies in, and in a 15 cm cell (four halvings) the
+   * chord cut a median's nose 3 cm short, the kerb's foot drawn 3 cm into its top (seeds 8 and 36). The halving stops
+   * where every line keeps to its chord, so only the cells at such corners go finer (1.6 % more triangles on seed 36).
    */
   meshCell: 2.4,
   tile: 10,
-  depth: 4,
+  depth: 6,
   /** A cell is halved while a line crossing it bends more than this off its chord (metres). */
   chordTolerance: 0.01,
   /** How far below the sea the sea wall goes (metres). */
@@ -1463,6 +1467,11 @@ class TileBuilder {
           if (Math.abs(G[a * 3 + b][k] - guess) > CITY_GROUND.chordTolerance) return true;
         }
       }
+      // And the middle against each diagonal's straight guess: a line crossing the cell near two opposite corners is
+      // cut along that diagonal's chord, and the bilinear guess, which averages in the other two corners, missed its
+      // bend there (seed 17: a triangle reached past a feather's end, off the city's ground).
+      const mid = G[4][k];
+      if (Math.abs(mid - (c00 + c22) / 2) > CITY_GROUND.chordTolerance || Math.abs(mid - (c02 + c20) / 2) > CITY_GROUND.chordTolerance) return true;
     }
     return false;
   }
