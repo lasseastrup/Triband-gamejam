@@ -555,9 +555,10 @@ has the calls in the order a game makes them.
   - `input.hold(action, seconds)`, `input.stick(x, y, seconds)`, `input.tap(action)`, `input.command('pause' |
     'mute')`: scripted input, so a browser test can ride, ollie and grind without a human;
   - `debug`: the objects themselves (`game`, `app`, `hud`, `session()`, `skater()`, `tracker()`, `layer()`,
-    `room()` for the solo room) and helpers for tests: `drive(dir)` (an autopilot toward a direction),
-    `script(steps)` (input timed in game ticks, so a loaded machine plays the same line), `place(dir, heading,
-    speed)`, `heading()`, `dir()`, `enemies()`, `orbs()`, `seaNear()`, `nearestShore(dir)`,
+    `room()` for the solo room) and helpers for tests: `drive(dir)` (an autopilot toward a direction: its stick is
+    given in the skate camera's ground basis, as the game reads one, so it steers the same wherever the camera
+    stands), `script(steps)` (input timed in game ticks, so a loaded machine plays the same line), `place(dir,
+    heading, speed)`, `heading()`, `dir()`, `enemies()`, `orbs()`, `seaNear()`, `nearestShore(dir)`,
     `fastForward(seconds)` (solo), `hudState()`.
 - The game's page takes `?seed=`, `?quality=low|medium|high`, `?solo` (the room runs in the page),
   `?server=<url>` and `?room=<code>`, `?name=`, `?autoplay` (presses Play), and two test knobs for solo:

@@ -816,6 +816,32 @@ const cityTools = (page) => page.evaluate(() => {
   const metres = (a, b) => Math.acos(Math.min(1, dot(a, b))) * R;
   /** Free ground for a board: no lot within `margin` m, dry, poured. */
   const free = (d, margin = 1.5) => !w.lotAt(d, margin) && w.isLand(d);
+  /** The round's street furniture (lamps, benches, trees...: solid): unit directions and footprint radii in metres. */
+  const items = (D.game.match?.view?.dressing.drawn ?? []).flatMap((it) => [it.pos, ...(it.to ? [it.to] : [])].map((p) => ({ u: norm(p), r: Math.max(it.radius, 0.15) })));
+  /** Ground for a ride's line: `free`, and no street furniture within `margin` m of its footprint either. */
+  const clear = (d, margin = 1.5) => free(d, margin) && !items.some((it) => dot(d, it.u) > Math.cos((it.r + margin) / R));
+  const kerbs = (D.skater().world.park.railList ?? []).filter((r) => r.kerb).flatMap((r) => r.pm.points.map((p) => norm([p.x, p.y, p.z])));
+  /**
+   * How near `d` is to things a board meets, metres: a building's lot (to 0.05 m, up to 8), a kerb (its rail's
+   * nearest point) and street furniture (its footprint).
+   */
+  const gaps = (d) => {
+    let lot = 8;
+    if (w.lotAt(d, 0)) lot = 0;
+    else if (w.lotAt(d, 8)) {
+      let a = 0;
+      for (let k = 0; k < 8; k++) {
+        const m = (a + lot) / 2;
+        if (w.lotAt(d, m)) lot = m;
+        else a = m;
+      }
+    }
+    let kerb = Infinity;
+    for (const u of kerbs) kerb = Math.min(kerb, metres(d, u));
+    let item = Infinity;
+    for (const it of items) item = Math.min(item, metres(d, it.u) - it.r);
+    return { lot, kerb, item };
+  };
   /**
    * A street between fronts: from a lot's front out across the street, the free run's middle (at least 6 m of it,
    * with a lot across on the far side), and from there `length` m along the street both ways free of every lot, with
@@ -885,7 +911,7 @@ const cityTools = (page) => page.evaluate(() => {
    * A street corner: a lot at a row's end with a street beside it as well as in front (measured: 6 to 20 m of free
    * ground off its side, then a lot across; the lots do not say which ends face streets). Three points: in the front
    * street before the lot, the junction past its corner (the side street's middle), and down the side street beside
-   * it. All free of lots by 1.5 m.
+   * it. All clear of lots and street furniture by 1.5 m (the ways between them by 1.2 m).
    */
   const corner = (near) => {
     const order = w.lots.map((l, i) => i).sort((i, j) => dot(w.lots[j].dir, near) - dot(w.lots[i].dir, near));
@@ -907,14 +933,14 @@ const cityTools = (page) => page.evaluate(() => {
         const b = offset(lot.dir, lot.front, out, side, half);
         const c = offset(lot.dir, side, half, lot.front, -lot.depth / 2);
         const pts = [a, b, c];
-        if (!pts.every((p) => free(p, 1.5))) continue;
+        if (!pts.every((p) => clear(p, 1.5))) continue;
         // The ways between them free too.
         let ok = true;
         for (const [p, q] of [[a, b], [b, c]]) {
           const n = Math.ceil(metres(p, q));
           for (let m = 0; m <= n && ok; m++) {
             const t = m / n;
-            if (!free(norm(p.map((x, i) => x * (1 - t) + q[i] * t)), 1.2)) ok = false;
+            if (!clear(norm(p.map((x, i) => x * (1 - t) + q[i] * t)), 1.2)) ok = false;
           }
         }
         if (ok) return { lot: lot.id, points: pts };
@@ -924,7 +950,8 @@ const cityTools = (page) => page.evaluate(() => {
   };
   /**
    * A square: paved open ground with no lot within 12 m, in town (a lot within 30 m), the nearest to `near`; and a way
-   * onto it from a street: a start 26 m out whose line to the square is free, with a lot within 8 m of the start.
+   * onto it from a street: a start 26 m out whose line to the square is clear (of lots and street furniture by 1.5 m),
+   * with a lot within 8 m of the start.
    */
   const square = (near) => {
     let best = null;
@@ -946,10 +973,10 @@ const cityTools = (page) => page.evaluate(() => {
       for (let j = 0; j < 24; j++) {
         const b = (j / 24) * Math.PI * 2;
         const dirOut = norm(tt.map((v, k) => v * Math.cos(b) + tu[k] * Math.sin(b)));
-        let clear = true;
-        for (let m = 0; m <= 26 && clear; m++) if (!free(step(d, dirOut, m).d, 1.5)) clear = false;
+        let open = true;
+        for (let m = 0; m <= 26 && open; m++) if (!clear(step(d, dirOut, m).d, 1.5)) open = false;
         const start = step(d, dirOut, 26).d;
-        if (clear && w.lotAt(start, 8)) {
+        if (open && w.lotAt(start, 8)) {
           best = { centre: d, start, heading: step(d, dirOut, 26).t.map((v) => -v) };
           bd = x;
           break;
@@ -989,7 +1016,7 @@ const cityTools = (page) => page.evaluate(() => {
     }
     return { inside: inside(c, 0.2), blocked, metres: len, pulled: view.street.pulled };
   };
-  window.__city = { w, R, dot, step, metres, free, street, norm, cross, offset, corner, square, camera };
+  window.__city = { w, R, dot, step, metres, free, street, norm, cross, offset, corner, square, camera, gaps };
   return { lots: w.lots.length, radius: R };
 });
 
@@ -1005,23 +1032,29 @@ async function sampleWhile(page, ms, probe, shot = null) {
 }
 
 /**
- * Rides through `points` (unit directions) on the fixed clock: placed on the first facing the second at 5 m/s, pushing
- * at each next point in turn (the next once within `reach` m), stopped at the last. Every 50 ms: the camera against the
- * buildings (`__city.camera`), on a lot or not, the bails. `shot`: a screenshot when the ride reaches point `shot.at`
- * (plus `shot.after` ms). Up to `ms`; the samples, and whether it got to the end.
+ * Rides through `points` (unit directions) on the fixed clock: spawned on the first facing the second (the game's own
+ * spawn, `Match.respawnAt`: a fresh board and rider, the street camera from no pull, the frame's tick count from a
+ * tick, so nothing of an earlier ride on the page comes along) and sent off at `o.speed` m/s (default 5), pushing at
+ * each next point in turn (the next once within `reach` m), stopped at the last. `o.shift`: the start moved that many
+ * metres on along the first leg (`rideMargin`). Every 50 ms: the camera against the buildings (`__city.camera`), on a lot or
+ * not, how near a building, a kerb and street furniture (`__city.gaps`), the bails. `shot`: a screenshot when the ride
+ * reaches point `shot.at` (plus `shot.after` ms). Up to `ms`; the samples, and whether it got to the end.
  */
-async function rideThrough(page, points, ms, shot = null, reach = 3) {
-  await debug(page, ([pts, reach]) => {
+async function rideThrough(page, points, ms, shot = null, reach = 3, o = {}) {
+  await debug(page, ([pts, reach, o]) => {
     const P = window.__city;
     const D = window.__game.debug;
-    const s = P.step(pts[0], P.norm(P.cross(P.cross(pts[0], pts[1]), pts[0])), 0);
+    const along = P.norm(P.cross(P.cross(pts[0], pts[1]), pts[0]));
+    const s = P.step(pts[0], along, o.shift ?? 0);
     P.route = { pts, i: 1, done: false, reachedAt: {}, reach };
-    D.place(pts[0], s.t, 5);
-  }, [points, reach]);
+    D.game.match.respawnAt(s.d, s.t);
+    const ch = D.skater().rig.board.chassis;
+    ch.setLinearVelocity(ch.linearVelocity.clone().set(0, 0, o.speed ?? 5));
+  }, [points, reach, o]);
   const out = [];
   let shotAt = null;
   for (let t = 0; t < ms; t += 50) {
-    const x = await page.evaluate(() => {
+    const x = await page.evaluate((drawn) => {
       const P = window.__city;
       const D = window.__game.debug;
       const r = P.route;
@@ -1038,8 +1071,10 @@ async function rideThrough(page, points, ms, shot = null, reach = 3) {
         } else D.drive(r.pts[r.i]);
       }
       const s = window.__game.state();
-      return { d, i: r.i, done: r.done, onLot: !!P.w.lotAt(d, 0), cam: P.camera(), slam: s.bailsBy?.slam ?? 0, bails: s.counts.bails };
-    });
+      // The camera is judged only once a frame of this ride has been drawn: the first sample comes straight after the
+      // spawn, before any, and the camera then still stands where the last frame (another ride's) put it.
+      return { d, i: r.i, done: r.done, onLot: !!P.w.lotAt(d, 0), cam: drawn ? P.camera() : null, gaps: P.gaps(d), slam: s.bailsBy?.slam ?? 0, bails: s.counts.bails };
+    }, t > 0);
     out.push(x);
     if (shot && shotAt === null && x.i > shot.at) shotAt = t + (shot.after ?? 0);
     if (shot && shotAt !== null && t >= shotAt && !shot.taken) {
@@ -1052,6 +1087,21 @@ async function rideThrough(page, points, ms, shot = null, reach = 3) {
   return out;
 }
 
+/**
+ * A ride's margin: the same ride sent off at 4 and at 6 m/s, and with its start 0.5 m back and on along the first leg.
+ * Each must pass as the ride itself does; a ride that passes only as drawn is one tick of push timing from a bail.
+ */
+async function rideMargin(page, points, ms, reach) {
+  const out = [];
+  for (const o of [{ speed: 4 }, { speed: 6 }, { shift: -0.5 }, { shift: 0.5 }]) {
+    await tick(page, 1000);
+    const b = await state(page);
+    const r = rideLine(await rideThrough(page, points, ms, null, reach, o), b);
+    out.push({ name: o.speed ? `from ${o.speed} m/s` : `the start ${o.shift > 0 ? 'on' : 'back'} 0.5 m`, ...r });
+  }
+  return { ok: out.every((x) => x.ok), text: out.map((x) => `${x.name}: ${x.text}`).join('; ') };
+}
+
 /** A ride's samples in a line: how it went, the camera's worst, bails. */
 function rideLine(samples, before) {
   const last = samples[samples.length - 1];
@@ -1059,9 +1109,10 @@ function rideLine(samples, before) {
   const blocked = samples.filter((x) => x.cam?.blocked).length;
   const pulled = samples.filter((x) => (x.cam?.pulled ?? 0) > 0.05);
   const most = Math.max(0, ...samples.map((x) => x.cam?.pulled ?? 0));
+  const near = (k) => Math.min(...samples.map((x) => x.gaps?.[k] ?? Infinity)).toFixed(2);
   return {
     ok: last.done && last.bails === before.counts.bails && inside === 0 && blocked === 0 && !samples.some((x) => x.onLot),
-    text: `${last.done ? 'to the end' : `stopped short at point ${last.i}`} in ${(samples.length * 0.05).toFixed(1)} s, ${last.bails - before.counts.bails} bails; the camera: inside a building ${inside} and a building between it and you ${blocked} of ${samples.length} samples, pulled in on ${pulled.length} (at most ${most.toFixed(1)} m)`,
+    text: `${last.done ? 'to the end' : `stopped short at point ${last.i}`} in ${(samples.length * 0.05).toFixed(1)} s, ${last.bails - before.counts.bails} bails; the camera: inside a building ${inside} and a building between it and you ${blocked} of ${samples.length} samples, pulled in on ${pulled.length} (at most ${most.toFixed(1)} m); the board's nearest to a building ${near('lot')}, a kerb ${near('kerb')}, street furniture ${near('item')} m`,
   };
 }
 
@@ -1179,7 +1230,8 @@ async function city(browser, base) {
 
     // The chase camera among the buildings (StreetCamera: it pulls in before a wall). Round a corner at a junction, and
     // out of a street onto a square: never inside a building, never one between it and you.
-    const here = await debug(page, () => window.__game.debug.dir());
+    // Searched from the street's middle, not from wherever the wall left the board: the same corner and square every run.
+    const here = st.mid;
     const turn = await debug(page, (d) => window.__city.corner(d), here);
     if (!turn) c.fail('no street corner found by the first 300 lots');
     else {
@@ -1194,6 +1246,16 @@ async function city(browser, base) {
         const nearest = turn.points.map((p) => Math.min(...ride.map((x) => m(x.d, p))).toFixed(1));
         c.fail(`the corner (lot ${turn.lot}, legs ${m(turn.points[0], turn.points[1]).toFixed(1)} and ${m(turn.points[1], turn.points[2]).toFixed(1)} m): ${r.text}; nearest to each point ${nearest.join(', ')} m, ended ${m(ride[ride.length - 1].d, turn.points[2]).toFixed(1)} m off the last`);
       }
+      // A ride from a spawn on the fixed clock is the same ride whatever came before it on the page: the corner again,
+      // after the first, must say the same line to the last digit (a difference is something off the clock).
+      await tick(page, 1000);
+      const before2 = await state(page);
+      const r2 = rideLine(await rideThrough(page, turn.points, 12000, null, 5), before2);
+      if (r2.text === r.text) c.pass('the corner ridden again from a spawn: the same ride, to the last digit');
+      else c.fail(`the corner ridden again from a spawn is another ride: first "${r.text}", again "${r2.text}"`);
+      const mc = await rideMargin(page, turn.points, 12000, 5);
+      if (mc.ok) c.pass(`the corner with room to spare: ${mc.text}`);
+      else c.fail(`the corner without room to spare: ${mc.text}`);
     }
     await tick(page, 1000);
     const sq = await debug(page, (d) => window.__city.square(d), here);
@@ -1204,6 +1266,9 @@ async function city(browser, base) {
       const r = rideLine(ride, before);
       if (r.ok) c.pass(`out of a street onto a square: ${r.text}`);
       else c.fail(`onto the square: ${r.text}`);
+      const mq = await rideMargin(page, [sq.start, sq.centre], 10000, 3);
+      if (mq.ok) c.pass(`onto the square with room to spare: ${mq.text}`);
+      else c.fail(`onto the square without room to spare: ${mq.text}`);
     }
     await tick(page, 1000);
 
@@ -1531,7 +1596,9 @@ async function cityWall(page) {
       const { q, heading } = at0;
       st.swing = swing;
       D.follow(null);
-      D.place(q, heading, 0);
+      // A spawn there (a fresh board and rider, the frame's tick count from a tick): nothing of the furniture ride or
+      // of the last stand comes along, so the two stands differ only in the camera.
+      D.game.match.respawnAt(q, heading);
       G.advance(1);
       st.reset();
       const out = { name: at0.name, frames: 0, notWhole: 0, inBuilding: 0, wallBetween: 0, nearest: Infinity, move: 0, least: 0, swung: 0 };

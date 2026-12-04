@@ -1,7 +1,7 @@
 import { anyTangent, planetHeading } from '../shared/frame';
 import { cross, dot, normalize, type Vec3 } from '../shared/math';
 import type { LocalSkater } from '../world/LocalSkater';
-import type { GameInput, HoldAction, InputAction, InputFrame, InputSource } from './input/Input';
+import type { GameInput, GroundBasis, HoldAction, InputAction, InputFrame, InputSource } from './input/Input';
 
 /**
  * Metres along its line a follower looks back and on from the last nearest knot for the next (by metres, not knots: a
@@ -139,10 +139,37 @@ export class SteerInput implements InputSource {
     if (Math.hypot(n[0], n[1], n[2]) < 1e-6) return own;
     const want = normalize(cross(n, up));
     const ang = Math.atan2(dot(cross(heading, want), up), dot(heading, want));
-    this.frame.move.x = Math.max(-1, Math.min(1, -2.5 * ang));
-    this.frame.move.y = t.push && (!this.follower || sk.speed < (this.follower.o.speed ?? 7)) ? 1 : 0;
+    // The stick as the board's own: on (pushing) and to the side by the heading's error. The game reads a stick in the
+    // skate camera's ground basis, so it is turned into that basis: the board is told the same wherever the camera
+    // stands (swung, lagging round a bend, framed between two ticks), and a ride does not hang on the camera.
+    const side = Math.max(-1, Math.min(1, -2.5 * ang));
+    const on = t.push && (!this.follower || sk.speed < (this.follower.o.speed ?? 7)) ? 1 : 0;
+    this.toCamera(side, on, f);
     this.frame.action = own.action;
     return this.frame;
+  }
+
+  /**
+   * The stick that the game, reading it through the skate camera's ground basis (`toBoardInput`), takes for `on`
+   * along the board's flat forward `f` plus `side` to its right (the basis's sense of right: (-f.z, f.x)).
+   */
+  private toCamera(side: number, on: number, f: { x: number; z: number }): void {
+    const move = this.frame.move;
+    const fl = Math.hypot(f.x, f.z);
+    // The basis the rig reads the stick in this tick: the skate camera's (camera.js wraps the rig's `groundBasis`).
+    const cam = (this.skater!.rig.skateCamera as unknown as { cam: { groundBasis(): GroundBasis } }).cam;
+    if (fl < 1e-6) {
+      move.x = side;
+      move.y = on;
+      return;
+    }
+    const bx = f.x / fl;
+    const bz = f.z / fl;
+    const wx = bx * on - bz * side;
+    const wz = bz * on + bx * side;
+    const { f: cf, r: cr } = cam.groundBasis();
+    move.x = wx * cr.x + wz * cr.z;
+    move.y = wx * cf.x + wz * cf.z;
   }
 
   /** The follower's nearest knot, its progress, and the target `ahead` metres on. */
