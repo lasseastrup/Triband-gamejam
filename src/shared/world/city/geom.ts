@@ -267,6 +267,23 @@ export function segmentsCross(a: P, b: P, c: P, d: P): boolean {
   return o1 > 0 !== o2 > 0 && o3 > 0 !== o4 > 0 && o1 !== 0 && o2 !== 0 && o3 !== 0 && o4 !== 0;
 }
 
+/** Twice the area (m²) under which three points count as in line: a hair, far above the last bit of the corners. */
+const CROSS_TIE = 1e-9;
+
+/**
+ * Whether two segments cross outright: each one's ends lie clearly on either side of the other's line. Ends on or
+ * within a hair of the other's line (segments that touch, or lie on one line) do not cross: there the sign of a
+ * near-zero area is the last bit's, and a plan must not hang on it.
+ */
+export function segmentsCrossClear(a: P, b: P, c: P, d: P): boolean {
+  const o1 = orient(a, b, c);
+  const o2 = orient(a, b, d);
+  if (!((o1 > CROSS_TIE && o2 < -CROSS_TIE) || (o1 < -CROSS_TIE && o2 > CROSS_TIE))) return false;
+  const o3 = orient(c, d, a);
+  const o4 = orient(c, d, b);
+  return (o3 > CROSS_TIE && o4 < -CROSS_TIE) || (o3 < -CROSS_TIE && o4 > CROSS_TIE);
+}
+
 /** Projection extent of a polygon on (dx, dz). */
 export function extent(poly: readonly P[], dx: number, dz: number): [number, number] {
   let lo = Infinity;

@@ -211,7 +211,10 @@ and the room build the same one, because a rail has to be in the same place on e
   so two machines can tell whether they built the same planet. Planning must come out the same on a phone and on
   the server, whose maths differ in the last bit: no choice in it may rest on a float landing exactly on a boundary
   (`plan.test.ts` nudges every Math call and requires the same plan: the whole world on 13 seeds, and the city's
-  `planCity(...).fingerprint` alone on 34, the smallest and largest planets of seeds 1 to 200 among them).
+  `planCity(...).fingerprint` alone on 34, the smallest and largest planets of seeds 1 to 200 among them). Where
+  the plan's own geometry ties, nothing is asked that a last bit answers: lots in a row share a side and their
+  fronts lie on one line, so wall-to-wall neighbours are judged by the gap along the row, and two outlines cross
+  only when each one's ends lie clearly on either side of the other's line (`segmentsCrossClear`, `city/geom.ts`).
 - **The city on the client** (`world/landformMeshes.ts`, `PlanetWorld`): renderer and colliders are built from the
   same height functions. A ribbon's feather is collided with the rest but drawn as the ground it lies on: its
   triangles leave the concrete mesh and are drawn as one mesh with the terrain's own material, each vertex carrying
@@ -473,9 +476,10 @@ has the calls in the order a game makes them.
   a lamp's pool lit against the same spot with every lamp dark (at least 1.4 times, with a counter-check that a moon
   strong enough to drown the lamps brings it under that), and the moon's share of noon on the lamp's own concrete
   pad, the same material on every planet.
-- The city plan is tested headless too: `plan.test.ts` (the same plan with every Math call a last bit off) and
-  `city/sphere/sphere.test.ts`; `tools/city/measure.ts` measures how the big streets ride (least centre-line
-  radius, most turn in 10 m, most turn at a junction) for `planet.mjs --streets`.
+- The city plan is tested headless too: `plan.test.ts` (the same plan with every Math call a last bit off),
+  `city/lotting.test.ts` (sixty blocks with straight fronts, built to sit on the lots' ties, lotted the same with
+  and without the nudge) and `city/sphere/sphere.test.ts`; `tools/city/measure.ts` measures how the big streets
+  ride (least centre-line radius, most turn in 10 m, most turn at a junction) for `planet.mjs --streets`.
 - `npx tsx tools/buildings/probe.ts [from] [to]` builds the buildings of seeds 1 to 40 without a browser and
   measures on each what `dev/buildings.html` checks on one planet: rays at every building's collider (and how far
   the collider's hit is from the drawn mesh's), shared walls with gaps or doubled faces, and how far a footprint

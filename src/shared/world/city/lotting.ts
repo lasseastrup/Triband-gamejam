@@ -13,7 +13,7 @@ import { Rng, mixSeed } from '../../../core/rng';
 import type { Vec3 } from '../../math';
 import { lotLocal, lotAxes, lotRow, type Lot, type LotUse, type RowLot } from '../lots';
 import type { BlockDraft } from './blocks';
-import { DEG, centroid, dist, pointIn, segDist2, segmentsCross, snap, snapP, snapUnit, type P } from './geom';
+import { DEG, centroid, dist, pointIn, segDist2, segmentsCrossClear, snap, snapP, snapUnit, type P } from './geom';
 import { APRON, lotQuad } from './measure';
 import { LOT_CORNER, LOT_MIN_DEPTH, LOT_MIN_WIDTH, LOT_STYLE, type LotStyle } from './params';
 import type { CityChart, DistrictKind, RoadClass } from './types';
@@ -374,7 +374,8 @@ function freeSpansAlong(poly: readonly P[], line: Polyline, dc: number, placed: 
   // Sample the line every quarter metre, then find each end of a free stretch to a centimetre or so.
   const step = 0.25;
   const len = line.cum[line.cum.length - 1];
-  const steps = Math.floor(len / step);
+  // A line within a nanometre of a whole number of steps has that many (the last bit of its length does not decide).
+  const steps = Math.floor(len / step + 1e-9);
   const ok: boolean[] = [];
   for (let s = 0; s <= steps; s++) ok.push(free(s * step));
   const edge = (bad: number, good: number): number => {
@@ -473,7 +474,7 @@ function chainChords(
     const nz = ux;
     const quad: P[] = [c.a, [c.a[0] + ux * len, c.a[1] + uz * len], [c.a[0] + ux * len + nx * dc, c.a[1] + uz * len + nz * dc], [c.a[0] + nx * dc, c.a[1] + nz * dc]];
     const box = rectOf(quad);
-    // Its neighbours along the stretch may stand wall to wall with it (a row): tested a hair short at both ends.
+    // Its neighbours along the stretch may stand wall to wall with it (a row): they may overlap it by this hair.
     const e = 0.02;
     const short: P[] = [
       [quad[0][0] + ux * e, quad[0][1] + uz * e],
@@ -492,7 +493,10 @@ function chainChords(
       const off = (r.pts[0][0] - quad[0][0]) * -uz + (r.pts[0][1] - quad[0][1]) * ux;
       const inLine = Math.abs(ux * vz - uz * vx) / vl < 0.005 && ux * vx + uz * vz > 0 && Math.abs(off) < 0.01 && Math.abs(Math.hypot(r.pts[3][0] - r.pts[0][0], r.pts[3][1] - r.pts[0][1]) - dc) < 0.01;
       if (!inLine) return quadsClash(front, r.pts, TURNED_GAP);
-      // In line, it either joins the neighbour's row (within JOIN of it) or stands clear of it like a turned one.
+      // In line, it either joins the neighbour's row (within JOIN of it) or stands clear of it like a turned one. The
+      // gap between the two along the line decides, negative where they overlap: more than the hair `e` of overlap
+      // clashes. Not their outlines: wall to wall, the two share a side and their fronts lie on one line, and which of
+      // two collinear edges "crosses" the other is the last bit's to say (it flipped a seed's plan between machines).
       let lo = Infinity;
       let hi = -Infinity;
       for (const v of r.pts) {
@@ -501,7 +505,7 @@ function chainChords(
         hi = Math.max(hi, t);
       }
       const along = Math.max(lo - len, -hi);
-      return (along > JOIN && along < TURNED_GAP) || quadsClash(short, r.pts, 0);
+      return along < -e || (along > JOIN && along < TURNED_GAP);
     };
     if (quads.some(clash)) return null;
     if (placed.some((r) => !apart(r, box.x0, box.z0, box.x1, box.z1, gap) && quadsClash(quad, r.pts, gap))) return null;
@@ -618,7 +622,7 @@ function quadInside(poly: readonly P[], quad: readonly P[]): boolean {
   for (let k = 0; k < poly.length; k++) {
     const p = poly[k];
     const q = poly[(k + 1) % poly.length];
-    if (segmentsCross(a1, b1, p, q) || segmentsCross(b1, c, p, q) || segmentsCross(c, d, p, q) || segmentsCross(d, a1, p, q)) return false;
+    if (segmentsCrossClear(a1, b1, p, q) || segmentsCrossClear(b1, c, p, q) || segmentsCrossClear(c, d, p, q) || segmentsCrossClear(d, a1, p, q)) return false;
   }
   return true;
 }
@@ -634,7 +638,7 @@ function quadsClash(a: readonly P[], b: readonly P[], gap: number): boolean {
     for (let k = 0; k < b.length; k++) {
       const r = b[k];
       const t = b[(k + 1) % b.length];
-      if (segmentsCross(p, q, r, t)) return true;
+      if (segmentsCrossClear(p, q, r, t)) return true;
       if (segDist2(p[0], p[1], r[0], r[1], t[0], t[1]) < g2 || segDist2(r[0], r[1], p[0], p[1], q[0], q[1]) < g2) return true;
     }
   }
@@ -650,7 +654,7 @@ function nearRect(pts: readonly P[], fx: number, fz: number, nx: number, nz: num
   for (let i = 0; i < pts.length; i++) {
     const p = pts[i];
     const q = pts[(i + 1) % pts.length];
-    if (segmentsCross(s0, s1, p, q)) return true;
+    if (segmentsCrossClear(s0, s1, p, q)) return true;
     // Two segments that do not cross are nearest at one of the four ends.
     if (segDist2(p[0], p[1], s0[0], s0[1], s1[0], s1[1]) < g2) return true;
     if (segDist2(s0[0], s0[1], p[0], p[1], q[0], q[1]) < g2) return true;
