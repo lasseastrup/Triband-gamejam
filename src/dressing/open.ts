@@ -6,9 +6,10 @@
  * - Squares, pocket plazas, the central plaza and the plazas: benches, planters and (on the big ones) trees in a band
  *   BAND metres wide along the fronts and corners; nothing within MOUTH_CLEAR of a mouth onto the pavements; the
  *   middle stays empty for the skate pieces.
- * - The market: stalls in rows along its long axis, facing a lane down the middle, with cross alleys.
- * - The park: trees, low planting and picnic tables in its outer third only (its middle two thirds become a mound with
- *   bowls in it, and stay free).
+ * - The market: stalls along the rows the skate pieces keep off (`rows`), facing the aisle between them, with cross
+ *   alleys (without rows: along its long axis, facing a lane down the middle).
+ * - The park: floodlights round its mound's foot, aimed at the bowls; trees, low planting and picnic tables off the
+ *   mound (without one, in its outer third only).
  * - The quay: bollards along the water, a metre and more back from the edge, cargo further in, and one crane whose
  *   jib reaches over the water.
  * - Boulevard medians: low planting the length of them and trees between the lamps, no trunk within 1.5 m of a
@@ -45,6 +46,16 @@ export interface OpenGroundLike {
   readonly length: number;
   readonly width: number;
   readonly mouths: readonly { dir: Vec3; length: number }[];
+  /** The market only: the stall rows the skate pieces keep off (unit directions, end to end). */
+  readonly rows?: readonly (readonly [Vec3, Vec3])[];
+}
+
+/** What open.ts reads of a landform: the park's mound (kind 'park'), to keep off it and light it. */
+export interface OpenLandformLike {
+  readonly kind: string;
+  readonly centre: Vec3;
+  /** Metres outside its poured edge (`out.d`, negative on it), or false beyond what it grades. */
+  edge(dir: Vec3, out: { d: number; r: number; surface: number; sink: number }): boolean;
 }
 
 export interface OpenDressingWorld {
@@ -53,6 +64,7 @@ export interface OpenDressingWorld {
   readonly cityIndex?: CityIndex | null;
   readonly openGround?: readonly OpenGroundLike[];
   readonly waterRadius: number;
+  readonly landforms?: readonly OpenLandformLike[];
   isLand(dir: Vec3): boolean;
   ground(dir: Vec3): { radius: number };
 }
@@ -164,7 +176,28 @@ export function cityOpenPlaces(world: OpenDressingWorld, seed: number): OpenCand
         break;
       }
       case 'market': {
-        // Rows along the long axis facing a lane down the middle; a cross alley every fourth stall.
+        // On the rows the skate pieces keep off (squares.ts), facing the middle aisle between them; a cross alley every
+        // fourth stall.
+        if (og.rows?.length) {
+          const mid = normalize(og.rows.reduce((m, [p, q]) => add(m, add(p, q)), [0, 0, 0] as Vec3));
+          let k = 0;
+          for (const [p, q] of og.rows) {
+            const len = arc(p, q, R);
+            const t = toward(p, q);
+            let i = 0;
+            for (let u = 1.55; u <= len - 1.55 + 1e-6; u += 3.1, i++) {
+              if (i % 4 === 3) continue;
+              const d = walk(p, t, u, R);
+              // Square to the row, toward the middle aisle.
+              const n = normalize(cross(d, toward(d, walk(p, t, u + 1, R))));
+              const face = dot(n, toward(d, mid)) >= 0 ? n : scale(n, -1);
+              if (depth(og.block, d) < 1.35 + 1) continue;
+              push('stall', d, face, k++ % 2, (k % 3 ? colours : [PAINT.red, PAINT.white]) as [number, number], at);
+            }
+          }
+          break;
+        }
+        // (Without rows: along the long axis facing a lane down the middle.)
         const c = og.centre;
         const a = og.axis;
         const b = normalize(cross(c, a));
@@ -192,20 +225,43 @@ export function cityOpenPlaces(world: OpenDressingWorld, seed: number): OpenCand
         const hu = og.length / 2;
         const hv = og.width / 2;
         const step = 5.5;
-        // Floodlights first, in the outer third at the four diagonals, aimed at the middle: the bowls dug into its mound
-        // are lit like the wild ones.
-        for (const [su, sv] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
-          const f = 0.86 / Math.SQRT2;
-          const q = walk(walk(c, a, su * hu * f, R), b, sv * hv * f, R);
-          if (depth(og.block, q) > 2.2) push('floodlight', q, toward(q, c), 0, colours, `park ${og.id}`);
+        // Floodlights first, aimed at the middle: the bowls dug into its mound are lit like the wild ones. The mound
+        // stands wherever the park's irregular cell had room (park.ts), so they stand round its foot: out from its
+        // middle at the four diagonals (or up to 30° either side), a metre and a half past the foot.
+        const mound = world.landforms?.find((l) => l.kind === 'park' && arc(l.centre, c, R) < Math.max(hu, hv));
+        const edge = { d: 0, r: 0, surface: 0, sink: 0 };
+        const offMound = (q: Vec3, m: number) => !mound || !mound.edge(q, edge) || edge.d >= m;
+        if (mound) {
+          const mc = mound.centre;
+          const ma = toward(mc, walk(mc, a, 1, R));
+          const mb = normalize(cross(mc, ma));
+          for (const diag of [45, 135, 225, 315]) {
+            for (const turn of [0, 15, -15, 30, -30]) {
+              const th = ((diag + turn) * Math.PI) / 180;
+              const dir = normalize(add(scale(ma, Math.cos(th)), scale(mb, Math.sin(th))));
+              let m = 4;
+              while (m < 60 && !offMound(walk(mc, dir, m, R), 0)) m += 0.5;
+              const q = walk(mc, dir, m + 1.5, R);
+              if (m >= 60 || depth(og.block, q) <= 2.2) continue;
+              push('floodlight', q, toward(q, mc), 0, colours, `park ${og.id}`);
+              break;
+            }
+          }
+        } else {
+          for (const [su, sv] of [[1, 1], [-1, 1], [-1, -1], [1, -1]]) {
+            const f = 0.86 / Math.SQRT2;
+            const q = walk(walk(c, a, su * hu * f, R), b, sv * hv * f, R);
+            if (depth(og.block, q) > 2.2) push('floodlight', q, toward(q, c), 0, colours, `park ${og.id}`);
+          }
         }
         let k = 0;
         for (let u = -hu; u <= hu; u += step) {
           for (let v = -hv; v <= hv; v += step) {
             const ju = u + (rng.next() - 0.5) * 2.2;
             const jv = v + (rng.next() - 0.5) * 2.2;
-            if ((ju / hu) ** 2 + (jv / hv) ** 2 < PARK_FREE * PARK_FREE * 1.1) continue;
             const q = walk(walk(c, a, ju, R), b, jv, R);
+            // Off the mound and a metre round its foot where there is one; else the middle two thirds stay free.
+            if (mound ? !offMound(q, 1) : (ju / hu) ** 2 + (jv / hv) ** 2 < PARK_FREE * PARK_FREE * 1.1) continue;
             if (depth(og.block, q) < 1.5) continue;
             const pick = rng.next();
             const kind: DressingKind = pick < 0.55 ? 'tree' : pick < 0.9 ? 'shrub' : 'picnicTable';

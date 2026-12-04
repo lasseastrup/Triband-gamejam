@@ -36,6 +36,11 @@ export const CITY_LOOP = {
   clearAntipode: 12,
   /** In town every knot this far inside the carriageway (the kerb field, metres; the kerb's face is at 0.04). */
   keepOff: 0.6,
+  /** A knot that is moved aims this much further in, the bump round it spreads over this many knots (sigma), in at
+   *  most this many rounds. */
+  keepAim: 0.2,
+  keepSigma: 12,
+  keepRounds: 8,
   /** Rounding the town's corners: Gaussian passes (knots, 0.5 m each). */
   townSigma: 8,
   townPasses: 3,
@@ -240,18 +245,23 @@ export function planCityLoop(ctx: PlanContext, city: CityGround, plan: CityPlan,
   return { wild, line, townKnots: town.length, free: [freeA, freeB] };
 }
 
-/** Limits grades like limitGrade, never moving the held knots. */
 /**
  * Keeps the town's knots on the carriageway: rounding the main line's corners can cut one over a median's or a
- * corner's kerb. A knot nearer a kerb than `CITY_LOOP.keepOff` moves across the line to the nearest point within
- * 3 m that is that far in (or the furthest in there), then the line is smoothed a little and resampled; until none
- * moves (at most 6 rounds). The ends (the gates) are held.
+ * corner's kerb. A knot nearer a kerb than `CITY_LOOP.keepOff` asks to move across the line to the nearest point
+ * within 3 m that is `keepOff + keepAim` in (or the furthest in there); the line then moves by a smooth bump round
+ * each such knot (a Gaussian of `keepSigma` knots, the largest ask winning where bumps overlap: a point move
+ * smoothed afterwards gave back half of each move and never converged by a sharp kerb corner) and is resampled;
+ * until none asks (at most `keepRounds` rounds). The ends (the gates) are held.
  */
 function keepOnStreet(town: Vec3[], city: CityGround, spacing: number, R: number): Vec3[] {
-  for (let round = 0; round < 6; round++) {
-    const out = town.slice();
-    let moved = 0;
-    for (let i = 1; i + 1 < town.length; i++) {
+  const aim = CITY_LOOP.keepOff + CITY_LOOP.keepAim;
+  const sig = CITY_LOOP.keepSigma;
+  const reach = Math.ceil(3 * sig);
+  for (let round = 0; round < CITY_LOOP.keepRounds; round++) {
+    const n = town.length;
+    const off = new Float64Array(n);
+    let asked = 0;
+    for (let i = 1; i + 1 < n; i++) {
       const d = town[i];
       if (city.field(d) >= CITY_LOOP.keepOff) continue;
       const t = normalize(sub(town[i + 1], town[i - 1]));
@@ -263,24 +273,33 @@ function keepOnStreet(town: Vec3[], city: CityGround, spacing: number, R: number
           const f = city.field(moveAlong(d, across, x / R));
           // (Better by a micrometre at least: a knot midway between two kerbs reads the same either way, and the
           // side tried first wins on every machine.)
-          if (bestF < CITY_LOOP.keepOff && f > bestF + 1e-6) {
+          if (bestF < aim && f > bestF + 1e-6) {
             bestF = f;
             best = x;
           }
         }
-        if (bestF >= CITY_LOOP.keepOff) break;
+        if (bestF >= aim) break;
       }
-      if (best !== 0) {
-        out[i] = moveAlong(d, across, best / R);
-        moved++;
+      if (best === 0) continue;
+      asked++;
+      for (let j = Math.max(1, i - reach); j <= Math.min(n - 2, i + reach); j++) {
+        const v = best * Math.exp(-((j - i) * (j - i)) / (2 * sig * sig));
+        if (Math.abs(v) > Math.abs(off[j])) off[j] = v;
       }
     }
-    if (!moved) break;
-    town = resample(smoothPath(out, 2, false), false, spacing, R);
+    if (!asked) break;
+    const out = town.slice();
+    for (let j = 1; j + 1 < n; j++) {
+      if (off[j] === 0) continue;
+      const t = normalize(sub(town[j + 1], town[j - 1]));
+      out[j] = moveAlong(town[j], normalize(cross(t, town[j])), off[j] / R);
+    }
+    town = resample(out, false, spacing, R);
   }
   return town;
 }
 
+/** Limits grades like limitGrade, never moving the held knots. */
 function gradeHeld(levels: number[], s: number[], grade: number, held: (number | null)[]): number[] {
   const v = levels.slice();
   const n = v.length;

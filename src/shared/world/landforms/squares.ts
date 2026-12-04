@@ -1,9 +1,10 @@
 /**
  * Skate pieces on the city's open ground: a line on every square and pocket plaza big enough, a street course on the
- * big plaza (and the other open plaza cells), ledges and manual pads down the market's aisles, and a pinwheel of
- * lines round the central landmark. Each piece is a `Spot` standing on the city's ground (`pad: false`): the ground
- * under it rises to the piece's own flat plane and blends back (`CityGround.setPieces`), so a flat piece sits flush
- * on a curved planet.
+ * big plaza (and the other open plaza cells), ledges and manual pads down the market's aisles, and a carousel of
+ * pieces round the central landmark. The open cells are irregular neighbourhood corners, so where the course's or
+ * the market's own lines find no room, more lines fill the room that is left (`fill`). Each piece is a `Spot`
+ * standing on the city's ground (`pad: false`): the ground under it rises to the piece's own flat plane and blends
+ * back (`CityGround.setPieces`), so a flat piece sits flush on a curved planet.
  *
  * Worked out flat in each block's own cell chart (true metres through `scaleAt`). A piece (its footprint, SPOT_SHAPES'
  * half extents) keeps `FRONT` metres off building fronts, lots and the water, `MOUTH` metres off every edge that opens
@@ -18,7 +19,7 @@ import type { Vec3 } from '../../math';
 import { cellChart, type CityChart, type CityPlan, type DistrictKind } from '../city/sphere';
 import { lotQuad } from '../city/measure';
 import { SPOT_SHAPES, type Spot, type SpotKind } from '../spots';
-import { inside, segDistance, type OpenGround } from './openGround';
+import { inside, type OpenGround } from './openGround';
 
 export const SQUARES = {
   /** Metres a piece keeps off building fronts, lots and the water (the dressing's band), and off a mouth's edge. */
@@ -37,6 +38,11 @@ export const SQUARES = {
    */
   endTurn: (20 * Math.PI) / 180,
 };
+/**
+ * The gap as the overlap test takes it: 13 mm over, so that no sum of two half widths (tenths of a metre) and the gap
+ * is exactly an offset between two parallel lines (whole and half metres). At a tie a last bit decides the overlap.
+ */
+const GAP = SQUARES.gap + 0.013;
 /** The quarter pipe kinds that end a line (turned by SQUARES.endTurn). */
 const END_TURNED: ReadonlySet<SpotKind> = new Set(['quarter', 'bigQuarter']);
 const TURN_C = Math.cos(SQUARES.endTurn);
@@ -98,6 +104,8 @@ export class Ground {
   readonly ch: CityChart;
   readonly poly: number[];
   readonly roads: number[];
+  /** Per outline edge: the metres of room it asks (SQUARES.mouth on a pavement, SQUARES.front else, by default). */
+  readonly wants: number[];
   readonly holes: number[][];
   readonly k: number;
   readonly cx: number;
@@ -108,13 +116,14 @@ export class Ground {
   readonly half: number;
   readonly placed: Placed[] = [];
 
-  constructor(plan: CityPlan, o: OpenGround, charts: Map<number, CityChart>) {
+  constructor(plan: CityPlan, o: OpenGround, charts: Map<number, CityChart>, want?: (road: boolean, pavement: number) => number) {
     let ch = charts.get(o.cell);
     if (!ch) charts.set(o.cell, (ch = cellChart(plan, o.cell)));
     this.ch = ch;
     const b = plan.blocks[o.block];
     this.poly = b.outline;
     this.roads = b.roads;
+    this.wants = b.roads.map((r, i) => (want ? want(r >= 0, b.pavements[i] ?? 0) : r >= 0 ? SQUARES.mouth : SQUARES.front));
     this.holes = o.lots.map((li) => lotQuad(ch!, plan.lots[li]).flat());
     const c = ch.toChart(o.centre);
     this.k = ch.scaleAt(c[0], c[1]);
@@ -192,29 +201,35 @@ export class Ground {
     const P = this.poly;
     const n = P.length / 2;
     let best = Infinity;
+    const k = this.k;
     for (let i = 0; i < n; i++) {
-      const j = (i + 1) % n;
-      const want = this.roads[i] >= 0 ? SQUARES.mouth : SQUARES.front;
-      best = Math.min(best, segDistance(x, z, P[i * 2], P[i * 2 + 1], P[j * 2], P[j * 2 + 1]) * this.k - want);
+      const j = i + 1 === n ? 0 : i + 1;
+      best = Math.min(best, segDist(x, z, P[i * 2], P[i * 2 + 1], P[j * 2], P[j * 2 + 1]) * k - this.wants[i]);
     }
     for (const h of this.holes) {
       if (inside(h, x, z)) return -1;
       const m = h.length / 2;
       for (let i = 0; i < m; i++) {
-        const j = (i + 1) % m;
-        best = Math.min(best, segDistance(x, z, h[i * 2], h[i * 2 + 1], h[j * 2], h[j * 2 + 1]) * this.k - SQUARES.front);
+        const j = i + 1 === m ? 0 : i + 1;
+        best = Math.min(best, segDist(x, z, h[i * 2], h[i * 2 + 1], h[j * 2], h[j * 2 + 1]) * k - SQUARES.front);
       }
     }
     return best;
   }
 
   /** A piece of `kind` at chart (x, z) ridden along chart unit (ux, uz) fits: room all round and off the others. */
-  fits(kind: SpotKind, x: number, z: number, ux: number, uz: number): Placed | null {
+  fits(kind: SpotKind, x: number, z: number, ux: number, uz: number, mid = this.room(x, z)): Placed | null {
     const s = SPOT_SHAPES[kind];
     const hx = s.halfWidth / this.k;
     const hz = s.halfLength / this.k;
     const p: Placed = { x, z, ux, uz, hx, hz };
-    for (const o of this.placed) if (overlaps(p, o, SQUARES.gap / this.k)) return null;
+    // (Room is a distance less a margin: under the narrower half extent at the middle, an edge or a lot reaches
+    // inside the footprint. A quick no before the outline.)
+    if (mid < Math.min(s.halfWidth, s.halfLength)) return null;
+    for (const o of this.placed) if (overlaps(p, o, GAP / this.k)) return null;
+    // Room a metre a metre at most: with the half diagonal and half a metre to spare at the middle, every point of the
+    // footprint has the half metre the samples below ask for.
+    if (mid >= Math.hypot(s.halfWidth, s.halfLength) + 0.5) return p;
     // Its corners exactly, then its outline every metre with half a metre to spare (room changes by at most a metre
     // a metre, so between two samples it dips by no more than half the spacing).
     for (const [lx, lz] of [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz]]) if (this.room(x - uz * lx + ux * lz, z + ux * lx + uz * lz) < 0) return null;
@@ -241,6 +256,7 @@ export class Ground {
     for (let i = kinds.length - 1; i >= 0; i--) {
       const kind = kinds[i];
       const hz = SPOT_SHAPES[kind].halfLength / this.k;
+      const need = Math.min(SPOT_SHAPES[kind].halfWidth, SPOT_SHAPES[kind].halfLength);
       let got: Placed | null = null;
       let tt = 0;
       // The end's quarter pipe turned one way, the other, then square on (the first that fits anywhere wins).
@@ -251,7 +267,15 @@ export class Ground {
         const vz = uz * cs + ux * sn;
         for (let t = limit - hz; t - hz >= tMin; t -= step) {
           const [x, z] = at(t);
-          got = this.fits(kind, x, z, vx, vz);
+          const r = this.room(x, z);
+          if (r < need) {
+            // Room grows by at most a metre a metre: the next places it cannot reach `need` by are skipped (the
+            // same places are tried as one by one, so the same piece is found).
+            const skip = Math.floor((need - r) / 0.5);
+            if (skip > 1) t -= (skip - 1) * step;
+            continue;
+          }
+          got = this.fits(kind, x, z, vx, vz, r);
           if (got) {
             tt = t;
             break;
@@ -266,7 +290,7 @@ export class Ground {
       this.placed.push(got);
       out.push({ kind, p: got, t: tt });
       // (A centimetre more than the gap: exactly the gap is a tie in the overlap test that a last bit decides.)
-      limit = tt - hz - (SQUARES.gap + 0.01) / this.k;
+      limit = tt - hz - (GAP + 0.01) / this.k;
     }
     if (!out.length) return null;
     out.reverse();
@@ -277,6 +301,18 @@ export class Ground {
   drop(n: number): void {
     this.placed.length = Math.max(0, this.placed.length - n);
   }
+}
+
+/** Distance from (x, z) to segment a-b (openGround's `segDistance` with a square root: the placer's hot loop). */
+function segDist(x: number, z: number, ax: number, az: number, bx: number, bz: number): number {
+  const ex = bx - ax;
+  const ez = bz - az;
+  const l2 = ex * ex + ez * ez;
+  let t = l2 > 0 ? ((x - ax) * ex + (z - az) * ez) / l2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  const dx = ax + ex * t - x;
+  const dz = az + ez * t - z;
+  return Math.sqrt(dx * dx + dz * dz);
 }
 
 /** A point on a centred rectangle's outline (local x across, z along), u in 0..1. */
@@ -372,13 +408,20 @@ export function planSquarePieces(plan: CityPlan, open: readonly OpenGround[], la
       let best: { recipe: Recipe; sgn: number; v: number; score: number } | null = null;
       // Then, on a narrow square, the street pieces of each without the end (a quarter pipe is 8 m wide).
       const tries = [...list.map((_, r) => list[(turn + r) % list.length]), ...list.map((_, r) => list[(turn + r) % list.length].slice(0, -1))];
+      // (Every trial is undone, so a last kind that did not fit on a line never will: recipes ending in it are skipped.)
+      const failed = new Set<string>();
       for (let r = 0; r < tries.length && !best; r++) {
         const recipe = tries[r];
         const least = r < list.length ? 2 : 1;
         for (const sgn of [1, -1]) {
           for (const v of [0, -1.5, 1.5, -3, 3]) {
+            const key = `${recipe[recipe.length - 1]} ${sgn} ${v}`;
+            if (failed.has(key)) continue;
             const run = g.run(recipe, g.ax * sgn, g.az * sgn, v / g.k, -g.half, g.half);
-            if (!run) continue;
+            if (!run) {
+              failed.add(key);
+              continue;
+            }
             g.drop(run.length);
             if (run.length >= least && (!best || run.length > best.score)) best = { recipe, sgn, v, score: run.length };
           }
@@ -421,7 +464,7 @@ function course(plan: CityPlan, o: OpenGround, charts: Map<number, CityChart>, e
     }
   }
   if (m) emit(g, [Object.assign(m, { kind: mk })], o);
-  const from = m ? m.hz + SQUARES.gap / g.k : 0;
+  const from = m ? m.hz + (GAP + 0.01) / g.k : 0;
   const end: SpotKind = big ? 'bigQuarter' : 'quarter';
   const arms: [Recipe, number][] = big
     ? [
@@ -445,11 +488,16 @@ function course(plan: CityPlan, o: OpenGround, charts: Map<number, CityChart>, e
       }
       if (run) break;
     }
+    // A short arm (an irregular cell's middle can sit near an edge): the end and what fits before it.
+    for (const v of [0, -2, 2, -4, 4]) {
+      if (run) break;
+      run = g.run(small, g.ax * sgn, g.az * sgn, v / g.k, from, g.half);
+    }
     if (run) emit(g, run, o);
   }
   // Across: street pieces either side of the middle, ridden across the long axis.
   const wide = (o.width / 2) / g.k;
-  const fromX = m ? m.hx + SQUARES.gap / g.k : 0;
+  const fromX = m ? m.hx + (GAP + 0.01) / g.k : 0;
   const cross: [Recipe, number][] = [
     [big ? ['manual', 'rail'] : ['rail'], 1],
     [big ? ['ledge', 'quarter'] : ['ledge'], -1],
@@ -472,7 +520,75 @@ function course(plan: CityPlan, o: OpenGround, charts: Map<number, CityChart>, e
     const run = g.run(recipe, g.ax * sgn, g.az * sgn, (sgn * v) / g.k, -g.half, g.half);
     if (run) emit(g, run, o);
   }
+  fill(g, o, emit, big ? FILL_BIG : FILL_PLAZA, big ? 14 : 10);
 }
+
+/** Street lines that fill an open cell's room where the course's own lines found none (riding order). */
+const FILL_BIG: readonly Recipe[] = [
+  ['kicker', 'ledge', 'quarter'],
+  ['manual', 'rail', 'ledge'],
+  ['rail', 'manual'],
+  ['ledge'],
+  ['manual'],
+  ['kicker'],
+];
+const FILL_PLAZA: readonly Recipe[] = [
+  ['manual', 'ledge', 'quarter'],
+  ['rail', 'manual'],
+  ['ledge'],
+  ['manual'],
+  ['kicker'],
+];
+const FILL_MARKET: readonly Recipe[] = [
+  ['ledge', 'manual'],
+  ['manual', 'ledge'],
+  ['manual'],
+];
+
+/**
+ * Lines in the room an open cell has left, until it has `target` pieces: along the long axis, then across it, at
+ * offsets `spacing` metres apart from the middle out (a fixed order), each the first recipe that places anything. The course's
+ * own lines assume a roomy cell; a corner of an irregular neighbourhood leaves room in odd places, and this finds it.
+ */
+function fill(g: Ground, o: OpenGround, emit: Emit, recipes: readonly Recipe[], target: number, spacing = 2): void {
+  let have = g.placed.length;
+  const w = Math.max(o.width, o.length) / 2;
+  const offsets: number[] = [0];
+  for (let k = 1; k * spacing <= w; k++) offsets.push(-k * spacing, k * spacing);
+  const dirs: [number, number][] = [
+    [g.ax, g.az],
+    [-g.ax, -g.az],
+    [-g.az, g.ax],
+    [g.az, -g.ax],
+  ];
+  for (const [ux, uz] of dirs) {
+    for (const v of offsets) {
+      if (have >= target) return;
+      // (A run is kept only when its last kind fits: one that did not fit here rules out every recipe ending in it.)
+      const failed = new Set<SpotKind>();
+      for (const recipe of recipes) {
+        const last = recipe[recipe.length - 1];
+        if (failed.has(last)) continue;
+        const run = g.run(recipe, ux, uz, v / g.k, -g.half, g.half);
+        if (!run) {
+          failed.add(last);
+          continue;
+        }
+        emit(g, run, o);
+        have += run.length;
+        break;
+      }
+    }
+  }
+}
+
+export const MARKET = {
+  /** A stall row's offset from the middle aisle (metres): a stall's half width (1.2), the gap, a manual pad's half
+   * width (1.8), and a little over so that is no tie. */
+  row: 5.7,
+  /** The longest a stall row runs (metres); it runs half the free ground's length along its line at most. */
+  length: 24,
+};
 
 /**
  * The market: two rows of stalls down its length (the look agent's), and between and beside them three aisles of
@@ -480,10 +596,17 @@ function course(plan: CityPlan, o: OpenGround, charts: Map<number, CityChart>, e
  */
 function market(plan: CityPlan, o: OpenGround, charts: Map<number, CityChart>, emit: Emit): [Vec3, Vec3][] {
   const g = new Ground(plan, o, charts);
-  const w = o.width / 2;
-  // Rows at a third of the way out each side; aisles in the middle and outside the rows.
-  const rowsAt = [-w / 3, w / 3];
-  const aisles = [0, -(2 * w) / 3, (2 * w) / 3];
+  // The free ground across the middle (an irregular cell's middle is seldom halfway across): the rows stand either
+  // side of its middle with room for the middle aisle between them, the outer aisles as far out again.
+  const step = 0.5 / g.k;
+  let vl = 0;
+  let vr = 0;
+  const across = (v: number) => g.room(g.cx - g.az * v, g.cz + g.ax * v) >= 0;
+  while (vr < g.half && across(vr + step)) vr += step;
+  while (vl > -g.half && across(vl - step)) vl -= step;
+  const m = ((vl + vr) / 2) * g.k;
+  const rowsAt = [m - MARKET.row, m + MARKET.row];
+  const aisles = [m, m - 2 * MARKET.row, m + 2 * MARKET.row];
   const rows: [Vec3, Vec3][] = [];
   for (const v of rowsAt) {
     const vv = v / g.k;
@@ -492,9 +615,13 @@ function market(plan: CityPlan, o: OpenGround, charts: Map<number, CityChart>, e
     // The row's ends: as far along as the ground leaves 2.5 m to the edge.
     let t0 = 0;
     let t1 = 0;
-    const step = 0.5 / g.k;
     while (t1 < g.half && g.room(bx + g.ax * (t1 + step), bz + g.az * (t1 + step)) >= 0) t1 += step;
     while (t0 > -g.half && g.room(bx + g.ax * (t0 - step), bz + g.az * (t0 - step)) >= 0) t0 -= step;
+    // At most MARKET.length long and half the run, about its middle: the ends are left to the pieces.
+    const len = Math.min(MARKET.length, ((t1 - t0) * g.k) / 2);
+    const tm = (t0 + t1) / 2;
+    t0 = tm - len / 2 / g.k;
+    t1 = tm + len / 2 / g.k;
     if (t1 - t0 > 4 / g.k) rows.push([g.ch.toDir(bx + g.ax * t0, bz + g.az * t0), g.ch.toDir(bx + g.ax * t1, bz + g.az * t1)]);
     // Keep the pieces off the row: a stall's width (2 m) either side, as placed rectangles.
     g.placed.push({ x: bx + g.ax * ((t0 + t1) / 2), z: bz + g.az * ((t0 + t1) / 2), ux: g.ax, uz: g.az, hx: 1.2 / g.k, hz: (t1 - t0) / 2 + 0.01 });
@@ -508,13 +635,19 @@ function market(plan: CityPlan, o: OpenGround, charts: Map<number, CityChart>, e
     const run = g.run(recipes[i], g.ax, g.az, v / g.k, -g.half, g.half);
     if (run) emit(g, run, o);
   });
+  // (The stall rows are two placed rectangles: what fills keeps off them.)
+  fill(g, o, emit, FILL_MARKET, 9 + 2, 1);
   return rows;
 }
 
 /**
- * The middle plaza: a carousel round the landmark. Eight street pieces stand round the tower in the ring of paving
- * between it and the Ring, all ridden the same way round, so a skater circles the tower piece after piece and can
- * leave by any mouth. From orbit: a ring of pieces round the tallest tower.
+ * The middle plaza: a carousel round the landmark. Eight street pieces stand round the tower on the middle line of the
+ * paving between it and the Ring, all ridden the same way round, so a skater circles the tower piece after piece and
+ * can leave by any mouth. From orbit: a ring of pieces round the tallest tower.
+ *
+ * The paving is whatever the Ring leaves (an oval, a rounded polygon), so the carousel follows it: its middle line is
+ * the middle of the paving along rays from the tower, the pieces stand at equal steps of length along that line, and
+ * each is ridden along it, not square to its ray.
  */
 function pinwheel(plan: CityPlan, o: OpenGround, charts: Map<number, CityChart>, emit: Emit): void {
   const g = new Ground(plan, o, charts);
@@ -529,29 +662,71 @@ function pinwheel(plan: CityPlan, o: OpenGround, charts: Map<number, CityChart>,
   const kinds: SpotKind[] = ['ledge', 'kicker', 'rail', 'manual', 'curvedLedge', 'rollers', 'rainbow', 'manual'];
   const th0 = Math.atan2(g.az, g.ax);
   const step = 0.25 / g.k;
-  for (let a = 0; a < kinds.length; a++) {
-    const th = th0 + (a * Math.PI * 2) / kinds.length;
+  // The middle line: per ray (counter-clockwise from the long axis), the middle of the first run of room out from the
+  // tower; a ray with none leaves a gap.
+  const N = PINWHEEL_RAYS;
+  const mid: ([number, number] | null)[] = [];
+  for (let a = 0; a < N; a++) {
+    const th = th0 + (a * Math.PI * 2) / N;
     const rx = Math.round(Math.cos(th) * 1e6) / 1e6;
     const rz = Math.round(Math.sin(th) * 1e6) / 1e6;
-    // The ring of room along this ray: its middle.
     let t0 = -1;
     let t1 = -1;
-    for (let t = 0; t < (o.length / g.k); t += step) {
+    for (let t = 0; t < o.length / g.k; t += step) {
       const ok = g.room(lx + rx * t, lz + rz * t) >= 0;
       if (ok && t0 < 0) t0 = t;
       if (ok) t1 = t;
       else if (t0 >= 0) break;
     }
-    if (t0 < 0) continue;
-    const mid = (t0 + t1) / 2;
-    // Ridden round the tower (counter-clockwise seen from outside): the tangent is the ray turned a quarter.
+    mid.push(t0 < 0 ? null : [lx + rx * ((t0 + t1) / 2), lz + rz * ((t0 + t1) / 2)]);
+  }
+  // Length along the line (a gap counts as a straight step across it, so the pieces stay spread round the tower).
+  const at: number[] = [];
+  let len = 0;
+  let prev: [number, number] | null = null;
+  for (let a = 0; a <= N; a++) {
+    const p = mid[a % N];
+    if (p && prev) len += Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+    at.push(len);
+    if (p) prev = p;
+  }
+  if (len <= 0) return;
+  for (let i = 0; i < kinds.length; i++) {
+    // The ray nearest this piece's share of the length that has a middle, then the line's way there.
+    const want = (i * len) / kinds.length;
+    let a = 0;
+    while (a < N - 1 && at[a + 1] <= want) a++;
     let got: Placed | null = null;
-    for (const dt of [0, -0.5, 0.5, -1, 1]) {
-      got = g.fits(kinds[a], lx + rx * (mid + dt / g.k), lz + rz * (mid + dt / g.k), -rz, rx);
+    let kind = kinds[i];
+    // Its own kind, else a narrower one (the paving is narrow beside a big tower).
+    for (const k of [kinds[i], 'rail', 'kicker'] as const) {
+      kind = k;
+      for (const da of [0, 1, -1, 2, -2]) {
+        const q = (a + da + N) % N;
+        const p = mid[q];
+        const pn = mid[(q + 1) % N] ?? p;
+        const pp = mid[(q + N - 1) % N] ?? p;
+        if (!p || !pn || !pp) continue;
+        let ux = pn[0] - pp[0];
+        let uz = pn[1] - pp[1];
+        const ul = Math.hypot(ux, uz);
+        if (ul <= 0) continue;
+        ux /= ul;
+        uz /= ul;
+        // Across the line (out from the tower) a little either way when it does not fit on it.
+        for (const dv of [0, -0.5, 0.5, -1, 1]) {
+          got = g.fits(kind, p[0] + (uz * dv) / g.k, p[1] - (ux * dv) / g.k, ux, uz);
+          if (got) break;
+        }
+        if (got) break;
+      }
       if (got) break;
     }
     if (!got) continue;
     g.placed.push(got);
-    emit(g, [Object.assign(got, { kind: kinds[a] })], o);
+    emit(g, [Object.assign(got, { kind })], o);
   }
 }
+
+/** Rays round the landmark the carousel's middle line is found along (a multiple of 8: a piece's place is a ray). */
+const PINWHEEL_RAYS = 64;

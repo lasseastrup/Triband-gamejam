@@ -15,6 +15,9 @@ import { worldSpec } from './spec';
 /** Tiny and small worlds of every environment (the first twelve seeds, and the test seeds of landforms.test.ts). */
 const SEEDS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 22, 52, 1234];
 const TRIALS = 3;
+/** Seeds whose city plan alone is nudged (the seeds above are nudged whole, the city in them). */
+const CITY_SEEDS = [...Array.from({ length: 30 }, (_, i) => i + 11), 53, 115, 131, 166];
+const CITY_TRIALS = 2;
 const NAMES = ['sin', 'cos', 'tan', 'atan2', 'atan', 'asin', 'acos', 'pow', 'exp', 'log', 'hypot', 'sqrt', 'cbrt'] as const;
 
 const f64 = new Float64Array(1);
@@ -82,6 +85,23 @@ describe('the plan on another machine', () => {
       perturb(1000 + trial * 7919 + seed, 0.3);
       try {
         got.push(planPrint(planLandforms(planWorldOf(w, seed), seed), w.radius));
+      } finally {
+        restore();
+      }
+    }
+    expect(got).toEqual(got.map(() => expected));
+  }, 120000);
+
+  // The city plan alone (its mesh, streets, cells and lots), on more planets: seeds 11 to 40, and the smallest
+  // (R 77.7 to 77.8: 18, 131, 166) and largest (R 111.1 to 111.4: 14, 53, 115) of seeds 1 to 200.
+  it.each(CITY_SEEDS)('seed %i: the same city plan with every Math call a last bit off', (seed) => {
+    const site = siteOf(naturalOf(seed));
+    const expected = planCity(site, seed).fingerprint;
+    const got: string[] = [];
+    for (let trial = 0; trial < CITY_TRIALS; trial++) {
+      perturb(3000 + trial * 7919 + seed, 0.3);
+      try {
+        got.push(planCity(site, seed).fingerprint);
       } finally {
         restore();
       }

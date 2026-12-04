@@ -9,7 +9,7 @@ import { BLOCKS } from '../params';
 import type { CityChart } from '../types';
 
 /** The share of a cell's built area its square aims at (the brief: a quarter to a third at most). */
-export const SQUARE_SHARE = 0.27;
+export const SQUARE_SHARE = 0.25;
 
 /**
  * Set a square into the corner of `block` at one end (`atEnd`: the far end) of its front along `road`, about `target`

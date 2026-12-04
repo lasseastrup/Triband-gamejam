@@ -5,11 +5,12 @@
  *
  * Kinds:
  * - `middle`: the central plaza round the central landmark (cell 0).
- * - `square`: a neighbourhood's square (one in every built cell, at a corner of a ring-road front).
+ * - `square`: a neighbourhood's square (one in every built cell, at a corner of the cell's street front).
  * - `pocket`: a pocket plaza (a built block no row fitted on).
  * - `park`: the park cell (the first open cell).
- * - `bigPlaza`: the open plaza cell nearest the middle (lowest band, then lowest cell id): the street course.
- * - `market`: the next open plaza cell (the same order): ledges and manual pads along lanes the stalls stand on.
+ * - `bigPlaza`: the open plaza cell nearest the middle (lowest band, then lowest cell id) with a circle of
+ *   ROOMY_RADIUS in it (an irregular cell can be a thin wedge), else simply the nearest: the street course.
+ * - `market`: the next such (the same order and the same rule): ledges and manual pads along lanes the stalls stand on.
  * - `plaza`: any further open plaza cell.
  * - `quay`: a quay along the water.
  */
@@ -81,8 +82,19 @@ export function openGroundOf(plan: CityPlan): OpenGround[] {
     const holes = lots.map((li) => lotQuad(ch!, plan.lots[li]).flat());
     out.push({ ...measure(out.length, kind, b.id, b.cell, b.district, b.area, b.outline, b.roads, ch, holes), lots, pieces: 0 });
   }
+  // The big plaza, then the market: each the first open plaza cell left (nearest the middle first) roomy enough for it.
+  const rest = openCells.map((c) => out.find((o) => o.cell === c && (o.kind === 'bigPlaza' || o.kind === 'market' || o.kind === 'plaza')));
+  for (const o of rest) if (o) o.kind = 'plaza';
+  for (const kind of ['bigPlaza', 'market'] as const) {
+    const left = rest.filter((o) => o && o.kind === 'plaza');
+    const got = left.find((o) => o!.radius >= ROOMY_RADIUS) ?? left[0];
+    if (got) got.kind = kind;
+  }
   return out;
 }
+
+/** The least inscribed radius (metres) of a cell the big plaza or the market goes on when the open cells offer one. */
+export const ROOMY_RADIUS = 14;
 
 function measure(id: number, kind: OpenKind, block: number, cell: number, district: number, area: number, poly: number[], roads: number[], ch: CityChart, holes: number[][]): Omit<OpenGround, 'lots' | 'pieces' | 'rows'> {
   const n = poly.length / 2;

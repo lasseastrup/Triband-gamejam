@@ -124,7 +124,7 @@ export interface Piece {
  * Split a piece along the chord from a (on edge ea) to b (on edge eb). The chord's edge in each half gets road
  * `chord`. Null when a half comes out degenerate.
  */
-export function splitPiece(piece: Piece, a: P, ea: number, b: P, eb: number, chord: number): [Piece, Piece] | null {
+export function splitPiece(piece: Piece, a: P, ea: number, b: P, eb: number, chord: number, mid: readonly P[] = []): [Piece, Piece] | null {
   const poly = piece.poly;
   const n = poly.length;
   const walk = (from: P, fromEdge: number, to: P, toEdge: number): Piece => {
@@ -138,6 +138,11 @@ export function splitPiece(piece: Piece, a: P, ea: number, b: P, eb: number, cho
     roads.push(piece.roads[toEdge]);
     out.push(to);
     roads.push(chord);
+    // Back along the chord's bends, from `to` to `from`.
+    for (const m of from === a ? mid.slice().reverse() : mid) {
+      out.push(m);
+      roads.push(chord);
+    }
     return clean({ poly: out, roads });
   };
   const h1 = walk(a, ea, b, eb);

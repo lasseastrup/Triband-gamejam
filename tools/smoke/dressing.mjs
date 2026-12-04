@@ -223,7 +223,12 @@ async function planet(browser, base, c, seed, quality, shots, cold = false, pour
 
 /** The night side under a full moon: before (moon off) and after, the same cameras; brightness against noon. */
 const MOON = {
-  /** Open ground at midnight against the same ground at noon, as seen on screen (a quarter to a third, roughly). */
+  /**
+   * The moonlit ground at midnight against the same ground at noon, as seen on screen (a quarter to a third, roughly).
+   * Measured on the lamp place's concrete pad with every lamp dark: the same material on every planet. Open ground
+   * beside it is reported too but not judged: snow at noon is nearly white on screen, which makes its share look
+   * larger than it is (47 % beside snow where grass gives 28 %).
+   */
   groundRatio: [0.2, 0.45],
   /**
    * The lamps stay the brightest thing at night: a lamp's pool at midnight with its lamp lit against the same place
@@ -270,10 +275,11 @@ async function moonNight(browser, base, c) {
     const pool = around(shots['after midnight'].png, probe.pool);
     const poolDark = around(shots['dark midnight'].png, probe.pool);
     const drowned = around(shots['drowned midnight'].png, probe.pool) / Math.max(1, around(shots['drowned-dark midnight'].png, probe.pool));
-    const ratio = besideNight / besideNoon;
+    const padNoon = around(shots['after noon'].png, probe.pool);
+    const ratio = poolDark / padNoon;
     log(`  ground on screen (lower half): noon ${mean('after noon').toFixed(1)}, midnight ${mean('before midnight').toFixed(1)} before -> ${mean('after midnight').toFixed(1)} with the moon, terminator ${mean('before terminator').toFixed(1)} -> ${mean('after terminator').toFixed(1)}`);
     log(`  orbit, night side (whole frame): ${pixelStats(shots['before orbit-night'].png, [0, 0, 1, 1]).mean.toFixed(1)} -> ${pixelStats(shots['after orbit-night'].png, [0, 0, 1, 1]).mean.toFixed(1)}`);
-    const line = `full moon (strength ${moon}): open ground at midnight ${besideNight.toFixed(1)} against ${besideNoon.toFixed(1)} at noon (${(ratio * 100).toFixed(0)} %, was ${besideBefore.toFixed(1)}); a lamp's pool ${pool.toFixed(1)} lit, ${poolDark.toFixed(1)} with every lamp dark (${(pool / Math.max(1, poolDark)).toFixed(2)}x; the ground beside it ${besideNight.toFixed(1)}); under a moon ${MOON.drown}x as strong ${drowned.toFixed(2)}x`;
+    const line = `full moon (strength ${moon}): the pad at midnight with every lamp dark ${poolDark.toFixed(1)} against ${padNoon.toFixed(1)} at noon (${(ratio * 100).toFixed(0)} %); open ground beside it ${besideNight.toFixed(1)} against ${besideNoon.toFixed(1)} at noon (${((besideNight / besideNoon) * 100).toFixed(0)} %, ${besideBefore.toFixed(1)} before the moon); a lamp's pool ${pool.toFixed(1)} lit, ${poolDark.toFixed(1)} with every lamp dark (${(pool / Math.max(1, poolDark)).toFixed(2)}x; the ground beside it ${besideNight.toFixed(1)}); under a moon ${MOON.drown}x as strong ${drowned.toFixed(2)}x`;
     if (ratio < MOON.groundRatio[0] || ratio > MOON.groundRatio[1]) c.fail(`${line}: wanted ${MOON.groundRatio.map((r) => r * 100).join(' to ')} % of noon`);
     else if (pool < Math.max(1, poolDark) * MOON.poolRatio) c.fail(`${line}: the lamps should stay the brightest: the pool lit at least ${MOON.poolRatio}x itself dark`);
     else if (drowned >= MOON.poolRatio) c.fail(`${line}: under a moon ${MOON.drown}x as strong the lamps should drown (the check would not see it)`);

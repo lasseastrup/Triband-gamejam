@@ -44,7 +44,8 @@ src/
     rules/                      numbers and pure functions: tricks, XP curve, upgrades, damage, enemies, rounds
     room/                       the authoritative room simulation (Room), transport-agnostic
     world/                      what a world is: seed -> params, radius in metres, spawn points, skate spots layout;
-                                city/sphere/: the city plan (roads, blocks, squares, lots, districts, landmarks);
+                                city/sphere/: the city plan (the neighbourhood mesh, roads, blocks, squares,
+                                districts, landmarks); city/lotting.ts: the lots along its street fronts;
                                 landforms/: the poured ground (the city's streets and kerbs, the Loop, bowls, lanes);
                                 lots.ts: building plots
   net/                          the client's side: Connection (WebSocket or in-page loopback), Session, snapshots
@@ -66,6 +67,7 @@ src/
 server/                         Node entry: HTTP + WebSocket, the rooms registry, the built client; bots.ts (scripted players)
 tools/                          tools/smoke.mjs and tools/smoke/: open the pages in a real browser and check them
                                 tools/artifact/: builds the game as a Claude artifact (docs/ARTIFACT.md)
+                                tools/city/: draws and measures city plans (planet.mjs, measure.ts)
 public/                         models, sounds, icons
 art/                            Blender sources and scripts
 docs/
@@ -150,52 +152,85 @@ and the room build the same one, because a rail has to be in the same place on e
   a great circle on flat mainland, and a funbox with one big piece in each village. Each spot is a pad fitted to the
   ground, and the trees and rocks that stood on it are taken out of the world's props before anyone draws or collides
   with them. Spawn points keep clear of spots.
-- **The city plan** (`shared/world/city/sphere`, `planCity`): on a poured planet everything within 120 degrees of
-  the city's centre is city, three quarters of the surface. The plan is data and nothing else: ring roads and radial
-  avenues by class (`plan.roads`, `plan.classes`), the cells between them, each cell cut into blocks with a square
-  set into a corner, about one cell in six left open (a park, a big plaza, a market), lots along every street front
-  (180 to 440 a planet), 8 to 12 districts, 5 to 7 landmark lots, and `plan.mainLine`, the Loop's way through
-  town. `CityIndex` answers which block and which lot lie under a direction. `tools/city/planet.mjs <seeds>` draws
-  a plan.
+- **The city plan** (`shared/world/city/sphere`, `planCity`; its numbers in `sphere/params.ts`): on a poured planet
+  everything within 120 degrees of the city's centre is city, three quarters of the surface. The plan is data and
+  nothing else. Its neighbourhoods are a mesh of irregular cells (`sphere/mesh.ts`): the Voronoi cells on the sphere
+  of sites set in bands round the middle and moved a seeded way (`ORGANIC.strength`), 25 to 43 a planet. Every
+  decision in the mesh has a margin (`MESH`); a site that misses one is nudged and the mesh built again, and when
+  the rebuilds cannot clear every margin the mesh is planned again from fresh sites at a lower strength
+  (`planMesh`, `MESH.calm`), so no last bit decides which mesh a seed gets. The big streets are routed through the
+  mesh's edges and drawn through their junctions as pairs of arcs, so none has a corner (`sphere/skeleton.ts`): the
+  Ring, an oval round the middle plaza; the main street's two boulevards from the city gates to the Ring; more
+  avenues from the Ring out and one across town; and the Edge Road along the city's outline, a quay where it meets
+  the shore. `plan.mainLine` is the Loop's way through town (gate, boulevard, the shorter way round the Ring,
+  boulevard, gate), its least centre-line radius about 13 m. Roads are kept by class (`plan.roads`,
+  `plan.classes`). Each cell is planned flat in a chart fitted to it (`sphere/cells.ts`, `fittedChart`: centred on
+  the smallest cap that holds the cell, its scale balanced, so the cell is true within 4 %), cut into blocks by
+  streets of its own, with a square set into a corner; about one cell in six is left open (a park, a big plaza, a
+  market). Lots stand along every street front (`city/lotting.ts`; 188 to 444 a planet, along about four fifths of
+  the fronts), with 9 to 12 districts and 4 to 7 landmark lots (those beyond the middle shrunk until their corners
+  stand on their block, `outerLandmarks`). `CityIndex` answers which block and which lot lie under a direction.
+  `tools/city/planet.mjs <seeds>` draws a plan, `--scan 1-40` gives a row of its numbers per seed (cells, lots, the
+  open and road shares, how much of the street fronts the lots take) and `--time <seed>` how long it takes.
 - **Poured ground** (`shared/world/landforms`, behind the `TERRAFORM` switch in `shared/world/constants.ts`, which
   is on: the game plays on it, and `?terraform=0` is the planet as it was): after the terrain and props, the world
   plans landforms from the seed. Each is a height function over its footprint. The first is the city's ground
   (`cityGround.ts`, `world.cityGround`): pavements, squares, medians and quays on one level, the sea plus 1 m;
-  carriageways 8 cm lower; a kerb between the two all the way, with a grind rail traced along it from the blocks'
-  outlines. The Loop (`cityLoop.ts`, `world.loop`) is one closed line round the planet: its first
-  `world.loopTown` knots are the plan's main line, a lane of the main street with nothing poured, and the rest is a
-  poured ribbon round the wild quarter from one city gate to the other. Bowls, links and lanes stand in the wild
-  quarter. `groundRadius` answers the top poured surface where there is one (found through a cube-map index,
-  `field.ts`), otherwise the coarse terrain, which is graded under and around the concrete. A ribbon runs out at a
-  plain edge in a feather, 1.2 m of concrete sloping down to the ground; the terrain is graded 5 mm under that
-  feather (`besideLevel`, `EdgeHit.feather`), so its coarse triangles never stand above it and a board crossing the
-  edge at speed stays on the ground (`landforms/seam.test.ts`). Tags on the surfaces
-  give the board its transitions. Props on concrete are cleared, spawn points stand in the right-hand lane of the
-  town's streets and on the wild Loop, facing along (`world.spawnHeading`), and `levelDesign()` measures coverage,
-  reach, overlaps and wet concrete. `world.walkable(dir)` is the one rule for where something can stand: never on
-  a lot, anywhere on poured ground, otherwise on dry natural ground of the city's landmass. `world.streets` names
-  the streets, and `world.openGround` lists the open paved ground (every square, pocket plaza and open cell: its
-  centre, the largest circle that fits, its kind, outline and mouths onto the streets, and a market's stall rows).
-  The skate pieces of the town are planned from that list (`landforms/squares.ts`: lines of pieces by kind of
-  place, never on a lot, on a carriageway or within a metre of a kerb, the ground lifted to meet each), and the park
-  is a raised mound with pools sunk into its top (`landforms/park.ts`). `dev/planet.html` shows it all. A world is poured exactly when its spec says so
-  (`WorldSpec.terraform`), and `world.fingerprint` hashes what was planned to the millimetre, so two machines can
-  tell whether they built the same planet. Planning must come out the same on a phone and on the server, whose
-  maths differ in the last bit: no choice in it may rest on a float landing exactly on a boundary (`plan.test.ts`
-  nudges every Math call and requires the same plan).
+  carriageways 8 cm lower; a kerb between the two all the way, with a grind rail traced along it from each block's
+  outline that closes at its end point (`traceBlock`). The Loop (`cityLoop.ts`, `world.loop`) is one closed line
+  round the planet: its first `world.loopTown` knots are the plan's main line, a lane of the main street with
+  nothing poured, kept off the kerbs by smooth bumps along the line wherever a knot comes too near one
+  (`keepOnStreet`, `CITY_LOOP.keepAim`, `keepSigma`, `keepRounds`), and the rest is a poured ribbon round the wild
+  quarter from one city gate to the other. Bowls, links and lanes stand in the wild quarter. `groundRadius` answers
+  the top poured surface where there is one (found through a cube-map index, `field.ts`), otherwise the coarse
+  terrain, which is graded under and around the concrete. A ribbon runs out at a plain edge in a feather, 1.2 m of
+  concrete sloping down to the ground; the terrain is graded 5 mm under that feather (`besideLevel`,
+  `EdgeHit.feather`), so its coarse triangles never stand above it and a board crossing the edge at speed stays on
+  the ground (`landforms/seam.test.ts`). Tags on the surfaces give the board its transitions. Props on concrete are
+  cleared. Spawn points stand in the right-hand lane of the town's streets and on the wild Loop, where every free
+  metre is a candidate (`loopSpawns`); each faces the way along with the longer clear run before a kerb, a lot or
+  the sea (`clearRun`, `facingClearRuns`), and one with under `SPAWN.runLeast` (30 m) either way is dropped, though
+  every district and the Loop keep their best (`world.spawnHeading`). `levelDesign()` measures coverage, reach,
+  overlaps and wet concrete (a park's two pools sharing their deck are a meant overlap, `landforms/checks.ts`).
+  `world.walkable(dir)` is the one rule for where something can stand: never on a lot, anywhere on poured ground,
+  otherwise on dry natural ground of the city's landmass. `world.streets` names the streets, and `world.openGround`
+  lists the open paved ground (every square, pocket plaza and open cell: its centre, the largest circle that fits,
+  its kind, outline and mouths onto the streets, and a market's stall rows). The skate pieces of the town are
+  planned from that list (`landforms/squares.ts`: lines of pieces by kind of place, never on a lot, on a
+  carriageway or within a metre of a kerb, the ground lifted to meet each). The open cells are irregular
+  neighbourhood corners, so each kind of place has a layout of its own and a fill pass: a street course on the big
+  plaza and the plazas, the market's two stall rows either side of the middle of its free ground with an aisle of
+  pieces between and beside them, and lines filling whatever room the layout left. The big plaza and the market are
+  each the first open cell (nearest the middle) with a circle 14 m in radius in it (`ROOMY_RADIUS`). The middle
+  plaza's carousel follows the paving between the tower and the Ring: eight pieces evenly spaced along the paving's
+  middle line, each ridden along it. Pieces on parallel lines keep a gap of 2.613 m, so no last bit decides whether
+  they overlap. The park is a raised mound with one or two pools sunk into its top (`landforms/park.ts`), tried at
+  every whole metre of the park's cell (two pools turned up to a right angle off its long axis), with its foot kept
+  1.5 m off the kerbs rather than the squares' margins. `dev/planet.html` shows it all. A world is poured exactly
+  when its spec says so (`WorldSpec.terraform`), and `world.fingerprint` hashes what was planned to the millimetre,
+  so two machines can tell whether they built the same planet. Planning must come out the same on a phone and on
+  the server, whose maths differ in the last bit: no choice in it may rest on a float landing exactly on a boundary
+  (`plan.test.ts` nudges every Math call and requires the same plan: the whole world on 13 seeds, and the city's
+  `planCity(...).fingerprint` alone on 34, the smallest and largest planets of seeds 1 to 200 among them).
 - **The city on the client** (`world/landformMeshes.ts`, `PlanetWorld`): renderer and colliders are built from the
   same height functions. A ribbon's feather is collided with the rest but drawn as the ground it lies on: its
   triangles leave the concrete mesh and are drawn as one mesh with the terrain's own material, each vertex carrying
   the terrain's normal and data from the triangle under it (`FeatherGround`; the view's material through
-  `terrainMaterial()`, of which an app has one). The city's ground is built in tiles of about 24 m (`CityTiles`): every tile within 40 m of
-  the board at once whenever the frame is set, so a spawn has its streets before the first tick, then one more
-  tile a tick, nearest first (`CITY_BUILD`). That is a count and never a clock: what is solid must not depend on
-  how busy the machine is. A tile built within 20 m of the board refreshes the physics queries in the same tick
-  (`refreshQueries`), because a collider added in a tick is invisible to the board's probes until the next step.
-  `liveLandformResources()` counts what is built and not yet disposed, and is 0 once the last `PlanetWorld` is
-  disposed. The street paint (`world/cityPaint.ts`) is drawn only and collides with nothing: the Loop as one broad
-  line with arrows through town, lane lines on boulevards and avenues, crossings at junctions, all following
-  `world.loop`, the roads and the kerb field.
+  `terrainMaterial()`, of which an app has one). The city's ground is built in tiles of about 24 m (`CityTiles`):
+  every tile within 40 m of the board at once whenever the frame is set, so a spawn has its streets before the
+  first tick, then one more tile a tick, nearest first (`CITY_BUILD`). That is a count and never a clock: what is
+  solid must not depend on how busy the machine is. A tile built within 20 m of the board refreshes the physics
+  queries in the same tick (`refreshQueries`), because a collider added in a tick is invisible to the board's
+  probes until the next step. A placement (`LocalSkater.placeAt`) refreshes them too: it moves the planet body, and
+  the queries' tree keeps the last step's bounds until the next step, so without it the first tick after a spawn
+  would probe for ground where the last ride left it. `liveLandformResources()` counts what is built and not yet
+  disposed, and is 0 once the last `PlanetWorld` is disposed. The street paint (`world/cityPaint.ts`) is drawn only
+  and collides with nothing: the Loop as one broad line with arrows through town, lane lines on boulevards and
+  avenues, crossings at junctions, all following `world.loop`, the roads and the kerb field. The set dressing
+  (`src/dressing`, `open.ts`, `layout.ts`) is a pure layout from the world too: in the park the floodlights stand
+  round the mound's foot, aimed at it, and light a two-pool mound as one place, and trees, planting and picnic
+  tables keep a metre off its foot; the market's stalls stand on the rows the skate pieces keep off; a floodlight
+  mast on the Loop with no room on its own side tries the other.
 - **The city in a round and on the title** (`game/Match.ts`, `game/TitleCity.ts`, `game/StreetCamera.ts`): a round
   bakes its buildings and dressing behind the loading screen (`Buildings.prewarmAsync` in slices of 12 ms,
   `Dressing.prewarm`) and builds every tile of the city's ground there too, in the same slices, so the frame that
@@ -205,15 +240,20 @@ and the room build the same one, because a rail has to be in the same place on e
   with the scene's lights: enemies are hidden until the first wave, whose first frame otherwise compiled them). For
   the page checks a change of world can be made to wait at the moment no round is alive (`Game.holdBetween`, null
   for a player): there the heap is read after a collection, and it must be flat from round to round. The title
-  shows its planet's
-  city without physics: its ground is `buildTitleGround` (the city coarse, drawn only), built whole in one go
-  before the title shows, so the title's first frame has the whole city and the title builds nothing after. In a
-  street the camera is pulled in short of the first building between it and the rider (`world.lotAt` and the
-  buildings' heights), at once, and eased back out.
-- **Lots** (`shared/world/lots.ts`) are the plots buildings stand on: level rectangles designed flat and bent onto
-  the planet by `lotPoint`, so floors are shells of one radius and walls stand along radii. A poured world's lots
-  are the plan's (`world.lots`; `world.lotAt(dir, margin)` finds the one under a direction), and `src/buildings`
-  builds what stands on them.
+  shows its planet's city without physics: its ground is `buildTitleGround` (the city coarse, drawn only), built
+  whole in one go before the title shows, so the title's first frame has the whole city and the title builds
+  nothing after. In a street the camera is pulled in short of the first building between it and the rider
+  (`world.lotAt` and the buildings' heights), at once, and eased back out.
+- **Lots** (`shared/world/lots.ts`) are the plots buildings stand on: each a level rectangle designed flat and bent
+  onto the planet by `lotPoint`, so floors are shells of one radius and walls stand along radii. A poured world's
+  lots are the plan's (`world.lots`; `world.lotAt(dir, margin)` finds the one under a direction). They follow bent
+  street fronts lot by lot (`city/lotting.ts`): a row turns with its front, lots in line stand wall to wall and lots
+  turned from each other keep a few centimetres apart, and a corner lot can be shallow. So a block's lots are
+  checked as the quads they make in its chart (`lotQuad`), and their depth as the chart draws it at their own
+  corners (`chainChords`), not as rectangles in a neat row. `src/buildings` builds what stands on them; where two
+  buildings leave a wedge a board could stick in, a wall closes it (`findGaps`, `gapWall`), running on into each
+  building by up to 15 cm but never out past the front it meets, so where a row turns it does not stand proud of
+  the facade.
 - **The renderer does not make a world of its own.** The game creates the `App` with `externalWorld` and hands it
   the GameWorld's terrain and props with `app.showWorld`; only the moons still come from the App's generator.
 - **What is solid** (`world/propColliders.ts`): the terrain, rocks, cacti, houses and towers (their hulls), the foot
@@ -258,7 +298,9 @@ to it through a few objects:
   placing helpers place with `SkaterRig.fresh` (a new board and a new rider, handed to the camera, the audio and the
   scorer): the same ride then gives the same events whatever was ridden before. `rig.board` and `rig.rider` are
   getters for that reason: never keep them. Every spawn in the game (a round's first and each respawn, `Match`)
-  places the same way, so the second after a respawn is the same ride whatever was ridden before it.
+  places the same way, so the second after a respawn is the same ride whatever was ridden before it. On the planet
+  `LocalSkater.placeAt` also refreshes the scene queries after it moves the planet body, so the first tick after any
+  spawn sees the ground it stands on (see "The city on the client").
 - `Rider` (`rider.js`): Featherless's Skateboard animator layer as a state machine over the skate clips. It needs an
   avatar with `mixer` and bones named `Root`, `Skateboard`, `Spine_02`, `Spine_03`, `Head`. **It is not only
   drawing**: the push clip's foot-down frame is what makes the board push, so a board never runs without a `Rider`.
@@ -424,6 +466,13 @@ has the calls in the order a game makes them.
 - `dev/actors.html` (`?seed=`, `?players=`, `?speed=`, `?stress=1`) runs a real in-page round with scripted players
   and draws it with the gameplay layer; a panel triggers every effect. Its smoke module counts draw calls and frame
   time with 120 enemies and 210 orbs.
+- `dev/dressing.html` shows the dressing kit and a dressed planet. Its smoke module's night checks (`moonNight`) judge
+  a lamp's pool lit against the same spot with every lamp dark (at least 1.4 times, with a counter-check that a moon
+  strong enough to drown the lamps brings it under that), and the moon's share of noon on the lamp's own concrete
+  pad, the same material on every planet.
+- The city plan is tested headless too: `plan.test.ts` (the same plan with every Math call a last bit off) and
+  `city/sphere/sphere.test.ts`; `tools/city/measure.ts` measures how the big streets ride (least centre-line
+  radius, most turn in 10 m, most turn at a junction) for `planet.mjs --streets`.
 - `dev/yard.html?unlock=start` rides with the starting tricks only (`all` by default); its `__game.debug` has the
   combo tracker, `applyStats(partial)` and `rocket(dv, seconds)`.
 - The `__game` types and the scripted input live in `src/game/testing.ts`.

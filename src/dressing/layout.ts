@@ -891,10 +891,13 @@ export function layoutDressing(world: DressingWorld, seed: number, options: Dres
     let side = 1;
     for (const i of knots) {
       side = -side;
-      for (const extra of [2.6, 3.6, 5]) {
-        const p = loop.pointAt(i, side * (loop.halfWidth + extra));
-        const face = tangentToward(p, loop.pointAt(i, 0)) ?? [0, 1, 0];
-        if (put('floodlight', p, face, { at: 'loop' })) break;
+      // Its own side first, then the other (a wild stretch can run beside a bowl, a lane or the water on one side).
+      done: for (const sd of [side, -side]) {
+        for (const extra of [2.6, 3.6, 5]) {
+          const p = loop.pointAt(i, sd * (loop.halfWidth + extra));
+          const face = tangentToward(p, loop.pointAt(i, 0)) ?? [0, 1, 0];
+          if (put('floodlight', p, face, { at: 'loop' })) break done;
+        }
       }
     }
   }

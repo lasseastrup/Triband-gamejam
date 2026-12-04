@@ -164,6 +164,24 @@ export class Canvas {
     return String(str).length * 6 * size - size;
   }
 
+  /** Copy another canvas (same supersampling) in with its top left at (x, y) output pixels. */
+  blit(other, x, y) {
+    const s = this.ss;
+    for (let yy = 0; yy < other.H; yy++) {
+      const ty = y * s + yy;
+      if (ty < 0 || ty >= this.H) continue;
+      for (let xx = 0; xx < other.W; xx++) {
+        const tx = x * s + xx;
+        if (tx < 0 || tx >= this.W) continue;
+        const o = (yy * other.W + xx) * 3;
+        const t = (ty * this.W + tx) * 3;
+        this.px[t] = other.px[o];
+        this.px[t + 1] = other.px[o + 1];
+        this.px[t + 2] = other.px[o + 2];
+      }
+    }
+  }
+
   /** Box-filter down to the output size and encode as PNG. */
   png() {
     const { w, h, ss, W } = this;

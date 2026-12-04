@@ -126,7 +126,10 @@ describe('the dressing layout', () => {
           }
         }
         if (squares.length) expect(furnished, `${furnished} of ${squares.length} squares furnished`).toBeGreaterThanOrEqual(squares.length / 2);
-        // The park: nothing in its middle two thirds; trees round it.
+        // The park: nothing on its mound (which stands wherever the park's irregular cell had room for it, park.ts),
+        // or, with no mound, nothing in its middle two thirds; trees round it.
+        const mound = world.landforms.find((l) => l.kind === 'park');
+        const edge = { d: 0, r: 0, slope: 0, dip: 0, surface: 0, sink: 0 };
         for (const og of world.openGround.filter((o) => o.kind === 'park')) {
           const b = normalize([og.centre[1] * og.axis[2] - og.centre[2] * og.axis[1], og.centre[2] * og.axis[0] - og.centre[0] * og.axis[2], og.centre[0] * og.axis[1] - og.centre[1] * og.axis[0]]);
           for (const it of layout.items) {
@@ -135,7 +138,9 @@ describe('the dressing layout', () => {
             const u = ((d[0] - og.centre[0]) * og.axis[0] + (d[1] - og.centre[1]) * og.axis[1] + (d[2] - og.centre[2]) * og.axis[2]) * R;
             const v = ((d[0] - og.centre[0]) * b[0] + (d[1] - og.centre[1]) * b[1] + (d[2] - og.centre[2]) * b[2]) * R;
             const e = (u / (og.length / 2)) ** 2 + (v / (og.width / 2)) ** 2;
-            expect(e, `${it.kind} ${it.id} (${it.at}) in the park's middle`).toBeGreaterThanOrEqual(PARK_FREE * PARK_FREE - 1e-6);
+            if (!mound) expect(e, `${it.kind} ${it.id} (${it.at}) in the park's middle`).toBeGreaterThanOrEqual(PARK_FREE * PARK_FREE - 1e-6);
+            // Its footprint wholly off the mound and its banks.
+            else if (mound.edge(d, edge as never)) expect(edge.d, `${it.kind} ${it.id} (${it.at}) on the park's mound`).toBeGreaterThanOrEqual(it.radius - 1e-6);
           }
           expect(at(`park`).filter((it) => it.at === `park ${og.id}` && it.kind === 'tree').length, `trees in park ${og.id}`).toBeGreaterThanOrEqual(3);
         }

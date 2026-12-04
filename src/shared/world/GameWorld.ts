@@ -48,6 +48,11 @@ const SPAWN = {
   /** Metres beyond a spot's pad and skirt. */
   clearOfSpots: 3,
   tries: 1500,
+  /** Spawn points face a clear run (facingClearRuns): measured in steps of runStep metres to runMost; under runLeast
+   *  either way a point goes. */
+  runStep: 1,
+  runMost: 60,
+  runLeast: 30,
 };
 
 /** Walkers (walkable): natural ground counts as dry this far over the sea (metres). */
@@ -313,8 +318,12 @@ export class GameWorld {
       // With a city: on the carriageways all over town, and on the Loop round the wild quarter.
       const town = this.city && this.cityGround ? this.citySpawns(this.city, this.cityGround) : { points: [], headings: [] };
       const sp = this.loopSpawns(this.loop, this.loopTown);
-      this.spawnPoints = [...town.points, ...sp.points];
-      this.spawnHeadings = [...town.headings, ...sp.headings];
+      const runs = this.facingClearRuns([...town.points, ...sp.points], [...town.headings, ...sp.headings], [
+        ...town.points.map((d) => (this.city ? this.cityDistrictAt(this.city, d) : -1)),
+        ...sp.points.map(() => -2),
+      ]);
+      this.spawnPoints = runs.points;
+      this.spawnHeadings = runs.headings;
     } else this.spawnPoints = this.findSpawnPoints();
     if (this.city) {
       this.streets = this.city.roads.map((r) => ({ id: r.id, name: r.name, cls: r.cls, role: r.role, line: r.line, length: r.length }));
@@ -360,6 +369,70 @@ export class GameWorld {
       }
     }
     return { points, headings };
+  }
+
+  /**
+   * Metres a board rolls straight (along the great circle) from `p` along `h` before it meets a kerb (the city's
+   * kerb field under `KERB.face`), a lot or the sea, in steps of `SPAWN.runStep`, at most `SPAWN.runMost`.
+   */
+  private clearRun(p: Vec3, h: Vec3): number {
+    const city = this.cityGround;
+    const R = this.radius;
+    for (let m = SPAWN.runStep; m <= SPAWN.runMost; m += SPAWN.runStep) {
+      const a = m / R;
+      const c = Math.cos(a);
+      const s = Math.sin(a);
+      const d = normalize([p[0] * c + h[0] * s, p[1] * c + h[1] * s, p[2] * c + h[2] * s]);
+      if (city && city.covers(d) && city.field(d) < KERB.face) return m - SPAWN.runStep;
+      if (this.lotAt(d, 0) || !this.isLand(d)) return m - SPAWN.runStep;
+    }
+    return SPAWN.runMost;
+  }
+
+  /**
+   * Each spawn point faces the way with the longer clear run (`clearRun`; the way it was given on a tie), and a
+   * point with under `SPAWN.runLeast` either way goes, but a group (a town district, or the Loop's points: `group`)
+   * never loses all of its: the one with the longest run stays. Facing along its lane whatever lay ahead, a board
+   * rolling from about half of all spawn points met a kerb or a lot within 36 m.
+   */
+  private facingClearRuns(points: Vec3[], headings: Vec3[], group: number[]): { points: Vec3[]; headings: Vec3[] } {
+    const n = points.length;
+    const best = new Float64Array(n);
+    const hs = headings.slice();
+    for (let i = 0; i < n; i++) {
+      const h = headings[i];
+      const ahead = this.clearRun(points[i], h);
+      const back = ahead >= SPAWN.runMost ? 0 : this.clearRun(points[i], [-h[0], -h[1], -h[2]]);
+      if (back > ahead) hs[i] = [-h[0], -h[1], -h[2]];
+      best[i] = Math.max(ahead, back);
+    }
+    // Per group: its longest run (kept whatever it is), or none when one of its points clears the bar.
+    const longest = new Map<number, number>();
+    for (let i = 0; i < n; i++) {
+      const k = longest.get(group[i]);
+      if (k === undefined || best[i] > best[k]) longest.set(group[i], i);
+    }
+    const out: { points: Vec3[]; headings: Vec3[] } = { points: [], headings: [] };
+    for (let i = 0; i < n; i++) {
+      if (best[i] < SPAWN.runLeast && longest.get(group[i]) !== i) continue;
+      out.points.push(points[i]);
+      out.headings.push(hs[i]);
+    }
+    return out;
+  }
+
+  /** The district of the city's cell nearest `d` among those whose cap holds it (-1 outside every cap). */
+  private cityDistrictAt(plan: CityPlan, d: Vec3): number {
+    let best = -1;
+    let bestDot = -Infinity;
+    for (const c of plan.cells) {
+      const k = c.cap.dir[0] * d[0] + c.cap.dir[1] * d[1] + c.cap.dir[2] * d[2];
+      if (k > c.cap.cos && k > bestDot) {
+        bestDot = k;
+        best = c.district;
+      }
+    }
+    return best;
   }
 
   /** What the planners see: the natural ground, before anything is poured. */
@@ -452,7 +525,12 @@ export class GameWorld {
     const s0 = fromKnot > 0 ? loop.s[fromKnot] + 20 : 3;
     const s1 = fromKnot > 0 ? loop.length - 20 : loop.length - 3;
     const step = Math.max(SPAWN.spacing, (s1 - s0) / SPAWN.count);
-    for (let s = s0; s < s1 && points.length < SPAWN.count; s += step) {
+    // Every free metre is a candidate, the first one at least `step` past the last point taken: a point that
+    // falls on a feature moves on to the first free metre after it rather than being lost (on a short wild Loop a
+    // fixed grid dropped most of its room on the curbs).
+    let last = -Infinity;
+    for (let s = s0; s < s1 && points.length < SPAWN.count; s += 1) {
+      if (s < last + step) continue;
       // Not on a feature or just before one: a clear run ahead.
       if (loop.features.some((f) => s > f.s0 - 4 && s < f.s1 + 1)) continue;
       const i = loop.knotAtS(s);
@@ -461,6 +539,7 @@ export class GameWorld {
       if (this.lotAt(d, SPAWN.clearOfLots)) continue;
       points.push(d);
       headings.push(tangentToward(d, loop.knot((i + 1) % loop.n)) ?? anyTangent(d));
+      last = s;
     }
     if (points.length === 0) {
       points.push(loop.knot(0));

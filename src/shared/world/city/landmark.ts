@@ -2,7 +2,7 @@
 import { mixSeed } from '../../../core/rng';
 import type { Lot } from '../lots';
 import type { BlockDraft } from './blocks';
-import { bearing, centroid, dist, segDist2, snap, snapUnit, type P } from './geom';
+import { bearing, centroid, dist, pointIn, segDist2, snap, snapUnit, type P } from './geom';
 import { LANDMARK } from './params';
 import type { CityChart } from './types';
 
@@ -38,9 +38,66 @@ export function squaredFacing(poly: readonly P[], toward: number): number {
   return pick;
 }
 
-/** The landmark on the central plaza: a lot on its own at the plaza's middle, its front toward the first gate. */
-export function landmarkLot(chart: CityChart, level: number, seed: number, plaza: BlockDraft, facing: number, id: number, district: number): Lot {
-  const [cx, cz] = centroid(plaza.poly);
+/** Chart metres from (x, z) to the nearest side of a polygon. */
+function clearance(poly: readonly P[], x: number, z: number): number {
+  let inner = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i];
+    const b = poly[(i + 1) % poly.length];
+    inner = Math.min(inner, Math.sqrt(segDist2(x, z, a[0], a[1], b[0], b[1])));
+  }
+  return inner;
+}
+
+/**
+ * The point of a polygon farthest from its sides, and how far that is (chart metres): the middle of the widest
+ * circle it holds. A grid over it, then finer grids round the best point; ties go to the first point found.
+ */
+export function widestPoint(poly: readonly P[]): { at: P; r: number } {
+  let x0 = Infinity;
+  let z0 = Infinity;
+  let x1 = -Infinity;
+  let z1 = -Infinity;
+  for (const [x, z] of poly) {
+    x0 = Math.min(x0, x);
+    z0 = Math.min(z0, z);
+    x1 = Math.max(x1, x);
+    z1 = Math.max(z1, z);
+  }
+  let step = Math.max(x1 - x0, z1 - z0) / 24;
+  const [ccx, ccz] = centroid(poly);
+  let best: P = [snap(ccx), snap(ccz)];
+  let bestR = pointIn(poly, best[0], best[1]) ? clearance(poly, best[0], best[1]) : -1;
+  let cx = (x0 + x1) / 2;
+  let cz = (z0 + z1) / 2;
+  let half = 12;
+  for (let round = 0; round < 4 && step > 1e-3; round++) {
+    for (let i = -half; i <= half; i++) {
+      for (let k = -half; k <= half; k++) {
+        const x = snap(cx + i * step);
+        const z = snap(cz + k * step);
+        if (!pointIn(poly, x, z)) continue;
+        const r = clearance(poly, x, z);
+        if (r > bestR + 1e-6) {
+          bestR = r;
+          best = [x, z];
+        }
+      }
+    }
+    cx = best[0];
+    cz = best[1];
+    step /= 4;
+    half = 4;
+  }
+  return { at: best, r: Math.max(0, bestR) };
+}
+
+/**
+ * The landmark on a plaza: a lot on its own at the plaza's middle (or at `at`), its front toward `facing`; as big as
+ * leaves a forecourt of 4 m all round, up to the landmark's own size, and never over the plaza's edge.
+ */
+export function landmarkLot(chart: CityChart, level: number, seed: number, plaza: BlockDraft, facing: number, id: number, district: number, at?: P): Lot {
+  const [cx, cz] = at ?? centroid(plaza.poly);
   const mx = snap(cx);
   const mz = snap(cz);
   // As big as leaves a forecourt of 4 m all round, up to the landmark's own size.
@@ -51,10 +108,19 @@ export function landmarkLot(chart: CityChart, level: number, seed: number, plaza
     inner = Math.min(inner, Math.sqrt(segDist2(mx, mz, a[0], a[1], b[0], b[1])));
   }
   const sc = chart.scaleAt(mx, mz);
-  const side = snap(Math.max(9, Math.min(LANDMARK.width, (inner * sc - 4) * Math.SQRT2)));
+  let side = snap(Math.max(9, Math.min(LANDMARK.width, (inner * sc - 4) * Math.SQRT2)));
   const dir = chart.toDir(mx, mz);
   const fx = snapUnit(Math.cos(facing));
   const fz = snapUnit(Math.sin(facing));
+  // Its corners (chart metres, a hair inside) on the plaza: a narrow plaza takes a smaller landmark.
+  const fits = (s: number): boolean => {
+    const h = s / 2 / sc + 0.05;
+    for (const [a, b] of [[1, 1], [1, -1], [-1, -1], [-1, 1]]) {
+      if (!pointIn(plaza.poly, mx + (fx * a - fz * b) * h, mz + (fz * a + fx * b) * h)) return false;
+    }
+    return true;
+  };
+  while (side > 6 && !fits(side)) side = snap(side - 0.25);
   const q = chart.toDir(mx + fx * 0.05, mz + fz * 0.05);
   let tx = q[0] - dir[0];
   let ty = q[1] - dir[1];

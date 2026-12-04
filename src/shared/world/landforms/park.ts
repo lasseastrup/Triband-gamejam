@@ -10,8 +10,8 @@
  * deck at the mound's top; the mound answers nothing inside a bowl's lip. The city's ground is cut away under the
  * mound's upper part (`ParkMound.holeDistance`, through `CityMap.setHoles`), so nothing of the street caps a bowl.
  *
- * Kept off the street: the whole mound with its banks stands at least SQUARES.mouth metres inside the park's outline
- * (the back of its pavements, so a pavement's width more from every kerb). If the park is too small for two bowls it
+ * Kept off the street: the mound's foot is grass meeting the pavement and stands at least PARK.kerb metres from every
+ * kerb, and half a metre inside the park's outline at least (`planPark`). If the park is too small for two bowls it
  * gets one; too small for one, none (the mound is made smaller, never steeper).
  */
 import { BOWL, BOWL_DEPTH, Bowl, POOL_LIP } from './bowl';
@@ -29,6 +29,8 @@ export const PARK = {
   /** The steepest a bank gets (rise over run), and the ease at its top and foot (metres). */
   slope: 0.36,
   ease: 1,
+  /** Metres the mound's foot keeps off a kerb (the foot is sampled with a quarter metre more). */
+  kerb: 1.5,
   /** The least height of any bowl point over the sea (metres). */
   overSea: 0.5,
   /** A bowl's lip radius in the park ('pool' shape) and its deck (narrower than BOWL.deck: room is short). */
@@ -243,69 +245,89 @@ const HOLE_EDGE = (() => {
 })();
 
 /**
- * The park on the plan's park cell, if it fits: a mound with two bowls end to end along the long axis, else one.
- * Tried at the park's widest place and a few metres either way along its axis, the first that fits wins (the tries
- * are in a fixed order, and each is kept off every edge with half a metre to spare).
+ * The park on the plan's park cell, if it fits: a mound with two bowls end to end, else one. The park is a corner of
+ * an irregular neighbourhood, so the mound is tried all over it: at every whole metre along and across its long axis,
+ * nearest the middle of its free ground first, turned off the long axis by up to a right angle in 15° steps; the
+ * first that fits wins (a fixed order; each is kept off every edge with a quarter metre to spare).
  */
 export function planPark(plan: CityPlan, o: OpenGround, firstId: number, R: number, foot: number): { mound: ParkMound; bowls: Bowl[] } | null {
-  const g = new Ground(plan, o, new Map());
+  // The mound's foot is grass meeting the pavement: it keeps PARK.kerb off the kerb (and half a metre off the block's
+  // edge at least), not the squares' margins, which leave room for a pavement's furniture and a piece's run.
+  const g = new Ground(plan, o, new Map(), (road, pavement) => (road ? Math.max(PARK.kerb - pavement, 0.5) : 0.5));
   const deck = PARK.lip + PARK.deck;
+  const rad = deck + BANK_RUN;
+  // Every whole metre of the cell, nearest the middle first (a fixed order), where the mound could stand: its
+  // middle needs its radius of room and a quarter metre (a circle of that round it is inside the mound's foot).
+  const ra = Math.ceil(o.length / 2);
+  const rc = Math.ceil(o.width / 2);
+  const tries: [number, number][] = [];
+  for (let a = -ra; a <= ra; a++) {
+    for (let c = -rc; c <= rc; c++) {
+      if (g.room(g.cx + (g.ax * a - g.az * c) / g.k, g.cz + (g.az * a + g.ax * c) / g.k) >= rad + 0.25) tries.push([a, c]);
+    }
+  }
+  tries.sort((p, q) => p[0] * p[0] + p[1] * p[1] - (q[0] * q[0] + q[1] * q[1]) || p[0] - q[0] || p[1] - q[1]);
+  // The foot all round a mound at chart (sx, sz) along chart unit (ax, az): a quarter metre of room at every sample
+  // half a metre apart, round the capsule's outline (two half circles and two sides).
+  const fits = (sx: number, sz: number, ax: number, az: number, half: number): boolean => {
+    const len = 2 * Math.PI * rad + 4 * half;
+    const per = Math.ceil(2 * len);
+    for (let q = 0; q < per; q++) {
+      let t = (q / per) * len;
+      let lx: number;
+      let lz: number;
+      if (t < Math.PI * rad) {
+        const a = t / rad;
+        lx = Math.cos(a) * rad;
+        lz = half + Math.sin(a) * rad;
+      } else if ((t -= Math.PI * rad) < 2 * half) {
+        lx = -rad;
+        lz = half - t;
+      } else if ((t -= 2 * half) < Math.PI * rad) {
+        const a = Math.PI + t / rad;
+        lx = Math.cos(a) * rad;
+        lz = -half + Math.sin(a) * rad;
+      } else {
+        t -= Math.PI * rad;
+        lx = rad;
+        lz = -half + t;
+      }
+      // Local x across (the axis turned a quarter), z along the axis.
+      if (g.room(sx + (-az * lx + ax * lz) / g.k, sz + (ax * lx + az * lz) / g.k) < 0.25) return false;
+    }
+    return true;
+  };
   for (const n of [2, 1]) {
     const half = n === 2 ? (2 * PARK.lip + PARK.deck) / 2 : 0;
-    const rad = deck + BANK_RUN;
-    // Along the axis and across it, nearest the widest place first (a fixed order).
-    const tries: [number, number][] = [];
-    for (let a = -6; a <= 6; a++) for (let c = -4; c <= 4; c++) tries.push([a, c]);
-    tries.sort((p, q) => p[0] * p[0] + p[1] * p[1] - (q[0] * q[0] + q[1] * q[1]) || p[0] - q[0] || p[1] - q[1]);
     for (const [shift, side] of tries) {
       const sx = g.cx + (g.ax * shift - g.az * side) / g.k;
       const sz = g.cz + (g.az * shift + g.ax * side) / g.k;
-      // The foot all round: a quarter metre of room at every sample half a metre apart.
-      let ok = true;
-      const per = Math.ceil(2 * (2 * Math.PI * rad + 4 * half));
-      for (let q = 0; q < per && ok; q++) {
-        const u = q / per;
-        // Round the capsule's outline: two half circles and two sides.
-        const len = 2 * Math.PI * rad + 4 * half;
-        let t = u * len;
-        let lx: number;
-        let lz: number;
-        if (t < Math.PI * rad) {
-          const a = t / rad;
-          lx = Math.cos(a) * rad;
-          lz = half + Math.sin(a) * rad;
-        } else if ((t -= Math.PI * rad) < 2 * half) {
-          lx = -rad;
-          lz = half - t;
-        } else if ((t -= 2 * half) < Math.PI * rad) {
-          const a = Math.PI + t / rad;
-          lx = Math.cos(a) * rad;
-          lz = -half + Math.sin(a) * rad;
-        } else {
-          t -= Math.PI * rad;
-          lx = rad;
-          lz = -half + t;
-        }
-        // Local x across (the axis turned a quarter), z along the axis.
-        if (g.room(sx + (-g.az * lx + g.ax * lz) / g.k, sz + (g.ax * lx + g.az * lz) / g.k) < 0.25) ok = false;
+      for (const turn of n === 2 ? PARK_TURNS : [0]) {
+        const ax = g.ax * Math.cos(turn) - g.az * Math.sin(turn);
+        const az = g.az * Math.cos(turn) + g.ax * Math.sin(turn);
+        // Both bowls' middles need the mound's room too (a quick no before the outline).
+        if (n === 2 && (g.room(sx + (ax * half) / g.k, sz + (az * half) / g.k) < rad + 0.25 || g.room(sx - (ax * half) / g.k, sz - (az * half) / g.k) < rad + 0.25)) continue;
+        if (!fits(sx, sz, ax, az, half)) continue;
+        const centre = g.ch.toDir(sx, sz);
+        const ahead = g.ch.toDir(sx + ax * 0.01, sz + az * 0.01);
+        const axis: Vec3 = [ahead[0] - centre[0], ahead[1] - centre[1], ahead[2] - centre[2]];
+        const plane = new TangentPlane(centre, axis, R);
+        const top = foot + PARK.rise;
+        const district = plan.districts[o.district];
+        // (Landforms paint by colour slot: the park's district's.)
+        const slot = district?.colour ?? -1;
+        const bowls: Bowl[] = [];
+        const zs = n === 2 ? [-half, half] : [0];
+        zs.forEach((z, i) => {
+          bowls.push(new Bowl(firstId + 1 + i, `Bowl ${i + 1}, the Park, ${district?.name ?? ''}`, slot, 'pool', plane.toDir(0, z), plane.forward, top, R, PARK.deck, 0));
+        });
+        const mound = new ParkMound(firstId, slot, centre, plane.forward, half, deck, foot, R, bowls, district?.name ?? '');
+        return { mound, bowls };
       }
-      if (!ok) continue;
-      const centre = g.ch.toDir(sx, sz);
-      const ahead = g.ch.toDir(sx + g.ax * 0.01, sz + g.az * 0.01);
-      const axis: Vec3 = [ahead[0] - centre[0], ahead[1] - centre[1], ahead[2] - centre[2]];
-      const plane = new TangentPlane(centre, axis, R);
-      const top = foot + PARK.rise;
-      const district = plan.districts[o.district];
-      // (Landforms paint by colour slot: the park's district's.)
-      const slot = district?.colour ?? -1;
-      const bowls: Bowl[] = [];
-      const zs = n === 2 ? [-half, half] : [0];
-      zs.forEach((z, i) => {
-        bowls.push(new Bowl(firstId + 1 + i, `Bowl ${i + 1}, the Park, ${district?.name ?? ''}`, slot, 'pool', plane.toDir(0, z), plane.forward, top, R, PARK.deck, 0));
-      });
-      const mound = new ParkMound(firstId, slot, centre, plane.forward, half, deck, foot, R, bowls, district?.name ?? '');
-      return { mound, bowls };
     }
   }
   return null;
 }
+
+/** How far a two-bowl mound is turned off the park's long axis (radians), in the order tried: square on first. */
+const PARK_TURNS: readonly number[] = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6].map((k) => (k * 15 * Math.PI) / 180);

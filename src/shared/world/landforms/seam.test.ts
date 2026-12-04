@@ -9,7 +9,8 @@ import { Ribbon, type Landform } from './index';
  * rolls over across the edge has no convex bend that throws it: the coarse terrain's chords from a vertex sunk under
  * the concrete run under the feather, and the graded ground meets the feather's foot. Ground at the edge's own level
  * made those chords a ridge just outside the edge (seed 22's Loop, s 357.5: a board crossing at 8 m/s was in the air
- * for 5 ticks). From the height function alone (`groundRadius`), over the three test planets of the planet page.
+ * for 5 ticks). From the height function alone (`groundRadius`), over the three test planets of the planet page and
+ * seed 7.
  */
 
 /** A board at 8 m/s stays on the ground over a convex bend while v²κ <= g: κ <= 9.81 / 64 per metre. */
@@ -17,7 +18,9 @@ const LIMIT = 9.81 / 64;
 /** The bend is measured as the second difference over this many metres either side (about three ticks at 8 m/s). */
 const WINDOW = 0.4;
 
-const SEEDS = [22, 52, 1234];
+// (And 7: on the street-mesh plan seed 22's wild Loop is 164 m, half of it curbs, and gives 47 profiles where the
+// ring-and-spoke plan gave many more; 7 has 162 m of Loop and a lane to read.)
+const SEEDS = [22, 52, 1234, 7];
 
 const worlds = new Map<number, GameWorld>();
 const world = (seed: number) => {
@@ -99,7 +102,8 @@ describe.each(SEEDS)('the seam where a ribbon meets the natural ground, seed %i'
         }
       }
     });
-    expect(n).toBeGreaterThan(50);
+    // (Enough edge read to mean something: 47 on seed 22, about 100 to 210 on the others.)
+    expect(n).toBeGreaterThan(40);
     expect(bad.slice(0, 5)).toEqual([]);
   }, 60000);
 

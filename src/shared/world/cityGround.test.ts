@@ -283,6 +283,29 @@ function nudgeMath(seed: number, p: number): void {
 }
 const plainAgain = () => NUDGED.forEach((n) => (M[n] = plainMath[n]));
 
+/**
+ * Metres of a block's kerb with some rail along it: the outline's pieces that face a road across a pavement, sampled
+ * every 0.25 m, a sample railed where a rail knot (any block's) lies within the pavement's width and 0.25 m of it.
+ */
+function railedAlong(b: CityGround['map']['blocks'][number], Rm: number, knots: readonly Vec3[]): number {
+  const dirs = knots.map((p) => normalize(p));
+  let railed = 0;
+  for (let k = 0; k < b.ring.length; k++) {
+    const e = b.pieceEdge[k];
+    if (b.roads[e] < 0 || b.pavements[e] <= 0) continue;
+    const p = b.ring[k];
+    const q = b.ring[(k + 1) % b.ring.length];
+    const len = Math.acos(Math.min(1, p[0] * q[0] + p[1] * q[1] + p[2] * q[2])) * Rm;
+    const m = Math.max(1, Math.ceil(len / 0.25));
+    const reach = Math.cos((b.pavements[e] + 0.25) / Rm);
+    for (let j = 0; j < m; j++) {
+      const d = normalize([p[0] + ((q[0] - p[0]) * (j + 0.5)) / m, p[1] + ((q[1] - p[1]) * (j + 0.5)) / m, p[2] + ((q[2] - p[2]) * (j + 0.5)) / m]);
+      if (dirs.some((r) => r[0] * d[0] + r[1] * d[1] + r[2] * d[2] > reach)) railed += len / m;
+    }
+  }
+  return railed;
+}
+
 /** Rails as numbers to compare: per rail its closure and its knots to the millimetre. */
 const railPrint = (rails: readonly RailSpec[]) => rails.map((r) => [r.closed ? 1 : 0, ...r.points.flatMap((p) => p.map((x) => Math.round(x * 1000)))]);
 
@@ -342,6 +365,7 @@ describe('the city on any machine: its kerb rails, cells, sea wall and middle', 
     const inside = c as unknown as CityInside;
     const bad: string[] = [];
     let blocks = 0;
+    let knots: Vec3[] | undefined;
     c.map.blocks.forEach((b, bi) => {
       // The outline facing a road across a pavement (a median's kerb is its outline: no pavement, no rail).
       let kerb = 0;
@@ -361,6 +385,10 @@ describe('the city on any machine: its kerb rails, cells, sea wall and middle', 
       // (Seeds 1, 22, 52, 1234: at least 0.83 of a kerb of 20 m or more, 0.25 of any; a gate's Loop or the outline
       // near a verge cuts the rest. Every block's outward side once tied, and a third of them had no rail at all.)
       const floor = kerb >= 20 ? 0.8 : 0.2;
+      // Where two blocks' kerbs run on in one line the rail is one, traced by whichever block the kerb field names
+      // there: a sliver between two such blocks (a verge with a metre of front on the street mesh) has its kerb's
+      // rail from its neighbours. So short of its own, the kerb counts as railed where any block's rail runs along it.
+      if (rail < floor * kerb) rail = Math.max(rail, railedAlong(b, c.Rm, knots ??= c.rails.flatMap((r) => r.points)));
       if (rail < floor * kerb) bad.push(`block ${bi} (${b.use}): ${rail.toFixed(1)} m of rail along ${kerb.toFixed(1)} m of kerb`);
     });
     expect(blocks).toBeGreaterThan(20);

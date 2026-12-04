@@ -12,7 +12,7 @@
  * Every street ends on another road: no dead ends. The inside of the Ring is the central plaza: no streets there.
  */
 import { Rng, mixSeed } from '../../../core/rng';
-import { DEG, area, centroid, dist, extent, inset, lineHits, rayHit, snap, snapP, snapUnit, splitPiece, type P, type Piece } from './geom';
+import { DEG, area, centroid, dist, extent, inset, lineHits, pointIn, rayHit, snap, snapP, snapUnit, splitPiece, type P, type Piece } from './geom';
 import { EDGE, GRID, RING, ROAD_CLASSES, halfWidth } from './params';
 import type { CityChart, CityOutline, DistrictKind, RoadClass, RoadRole } from './types';
 
@@ -39,6 +39,13 @@ export interface CellDraft {
   gridCls?: RoadClass;
   /** Street spacing (true metres), when not the district's own. */
   spacing?: number;
+  /**
+   * Grown streets (the planet city): each cut turns off the grid by up to `wander` radians, bends once at a kink
+   * up to `kink` of its length aside, and meets its roads at no sharper angle than `minAngle` degrees.
+   */
+  wander?: number;
+  kink?: number;
+  minAngle?: number;
 }
 
 export interface PieceDraft extends Piece {
@@ -375,7 +382,10 @@ export class Cutter {
   ) {
     this.offA = snap(rng.next());
     this.offB = snap(rng.next());
+    this.rng = rng;
   }
+
+  private readonly rng: Rng;
 
   /** The kind a piece of this cell would be: the cell's, its outer part harbour or residential past the band. */
   kindOf(poly: readonly P[], roads: readonly number[]): DistrictKind {
@@ -412,7 +422,13 @@ export class Cutter {
     const sc = this.chart.scaleAt(cx, cz);
     const kind = this.kindOf(piece.poly, piece.roads);
     const spacing = (this.cell.spacing ?? GRID.spacing[kind === 'park' ? 'midtown' : kind]) / sc;
-    const { ax, az } = this.cell;
+    let { ax, az } = this.cell;
+    if (this.cell.wander) {
+      const w = snapUnit((this.rng.next() * 2 - 1) * this.cell.wander);
+      const c = Math.cos(w);
+      const s = Math.sin(w);
+      [ax, az] = [snapUnit(ax * c - az * s), snapUnit(ax * s + az * c)];
+    }
     const bx = -az;
     const bz = ax;
     const [a0, a1] = extent(piece.poly, ax, az);
@@ -470,25 +486,37 @@ export class Cutter {
     const [e0, e1] = ends;
     const len = dist(e0.p, e1.p);
     if (len < GRID.minStreet / sc) return null;
-    const dx = e1.p[0] - e0.p[0];
-    const dz = e1.p[1] - e0.p[1];
+    // A grown street bends once, aside from its middle (drawn even when too small to use, so the stream stays put).
+    const kink = this.cell.kink ?? 0;
+    const bend = kink > 0 ? snap((this.rng.next() * 2 - 1) * kink) : 0;
+    const along = kink > 0 ? snap(0.35 + 0.3 * this.rng.next()) : 0.5;
+    const mid: P[] = [];
+    if (Math.abs(bend) * len * sc >= 1) {
+      const k = snapP(e0.p[0] + (e1.p[0] - e0.p[0]) * along - (e1.p[1] - e0.p[1]) * bend, e0.p[1] + (e1.p[1] - e0.p[1]) * along + (e1.p[0] - e0.p[0]) * bend);
+      if (pointIn(poly, k[0], k[1])) mid.push(k);
+    }
+    const minSin = snapUnit(Math.sin((this.cell.minAngle ?? GRID.minAngle) * DEG));
     for (const e of ends) {
       const a = poly[e.edge];
       const b = poly[(e.edge + 1) % poly.length];
       const ex = b[0] - a[0];
       const ez = b[1] - a[1];
+      // The street's own first or last leg.
+      const o = mid.length === 0 ? (e === e0 ? e1.p : e0.p) : mid[0];
+      const dx = o[0] - e.p[0];
+      const dz = o[1] - e.p[1];
       const sin = snapUnit(Math.abs(dx * ez - dz * ex) / (Math.sqrt(dx * dx + dz * dz) * Math.sqrt(ex * ex + ez * ez)));
-      if (sin < snapUnit(Math.sin(GRID.minAngle * DEG))) return null;
+      if (sin < minSin) return null;
     }
     const id = this.roads.length;
-    const halves = splitPiece(piece, e0.p, e0.edge, e1.p, e1.edge, id);
+    const halves = splitPiece(piece, e0.p, e0.edge, e1.p, e1.edge, id, mid);
     if (!halves) return null;
     // Both halves must leave a block worth building on once the roads have their widths.
     const cls: RoadClass = this.cell.gridCls ?? (this.cell.kind === 'oldtown' ? 'lane' : 'street');
     for (const h of halves) if (this.blockArea(h, id, cls) < GRID.minBlock) return null;
     for (const e of ends) this.log.commit(e.road, e.p, e.side, e.join);
     // Both crossing roads keep their ids; the new street runs from end to end.
-    this.roads.push({ id, role: 'grid', cls, line: [e0.p, e1.p], cell: this.cell.index });
+    this.roads.push({ id, role: 'grid', cls, line: [e0.p, ...mid, e1.p], cell: this.cell.index });
     return halves;
   }
 

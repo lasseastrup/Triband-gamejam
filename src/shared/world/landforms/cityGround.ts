@@ -1185,7 +1185,12 @@ export class CityGround implements Landform {
       // The corner at c: where the outline turns away from the street (convex), an arc sweeping to the next normal.
       const kn = (k + 1) % n;
       const pn = pav(kn);
-      if (pn <= 0) continue;
+      if (pn <= 0) {
+        // The kerb ends with this piece: its last point too (the next piece puts it only when it faces a road, so a
+        // rail stopped up to a step short, and a kerb shorter than two steps beside another block's lost its rail).
+        put(c, nrm[k], p);
+        continue;
+      }
       const turn = nrm[k][0] * tang[kn][0] + nrm[k][1] * tang[kn][1] + nrm[k][2] * tang[kn][2];
       const ang = Math.acos(Math.max(-1, Math.min(1, nrm[k][0] * nrm[kn][0] + nrm[k][1] * nrm[kn][1] + nrm[k][2] * nrm[kn][2])));
       if (turn > 0 && ang > 1e-3 && Math.abs(p - pn) < 1e-6) {

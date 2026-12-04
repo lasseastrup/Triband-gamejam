@@ -16,6 +16,17 @@ import type { CityPlan } from './types';
 /** True metres: farther than this from every block is not in town (wider than any road and junction). */
 export const REACH = 16;
 const ROW = 4;
+/**
+ * The query's own handles on Math, taken when the module loads. Calls through `Math.sqrt` compile to the machine's
+ * square root only while Math's properties have never been reassigned; once anything in the process has swapped one
+ * (the determinism tests do, and put it back), every call returns a boxed number and a hundred thousand queries grow
+ * the heap by megabytes. A const handle stays a known builtin. The planner does not use the query, so a swapped Math
+ * still reaches everything that decides the plan.
+ */
+const sqrt = Math.sqrt;
+const acos = Math.acos;
+const atan2 = Math.atan2;
+const floor = Math.floor;
 const COL = 4;
 
 export interface CityHit {
@@ -255,14 +266,19 @@ export class CityIndex {
     out.distance = Infinity;
     out.road = -1;
     out.pavement = 0;
-    const p = polarOf(this.frame, this.level, dir, this.polar);
-    const r = Math.floor(p[0] / ROW);
+    // Its polar place, as polarOf works it out.
+    const F = this.frame;
+    const l = sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]) || 1;
+    const cc = (dir[0] * F.centre[0] + dir[1] * F.centre[1] + dir[2] * F.centre[2]) / l;
+    const rho = acos(cc < -1 ? -1 : cc > 1 ? 1 : cc) * this.level;
+    let theta = atan2(dir[0] * F.south[0] + dir[1] * F.south[1] + dir[2] * F.south[2], dir[0] * F.east[0] + dir[1] * F.east[1] + dir[2] * F.east[2]);
+    if (theta < 0) theta += TAU;
+    const r = floor(rho / ROW);
     if (r >= this.rowCols.length) return out;
     const m = this.rowCols[r];
-    let col = Math.floor((p[1] / TAU) * m);
+    let col = floor((theta / TAU) * m);
     if (col >= m) col = m - 1;
     const c = this.rowStart[r] + col;
-    const l = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]) || 1;
     const C = this.charts;
     const E = this.edges;
     let bestD = Infinity;
@@ -312,7 +328,7 @@ export class CityIndex {
         }
         if (az > z !== bz > z && x < ((bx - ax) * (z - az)) / (bz - az) + ax) inside = !inside;
       }
-      const s = (inside ? -Math.sqrt(near) : Math.sqrt(near)) * scale;
+      const s = (inside ? -sqrt(near) : sqrt(near)) * scale;
       if (s < bestD) {
         bestD = s;
         bestBlock = i;

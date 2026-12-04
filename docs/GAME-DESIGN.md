@@ -161,13 +161,13 @@ rebuilt into a planet the skaters have poured, paved and built on. The game play
 kerbs and squares are poured, a building stands on every lot, lamps line the streets and the open ground has its
 benches, trees and market stalls. The Loop is the main street, and you start on a street. Between buildings the
 camera pulls in rather than end up inside one. Every square has something to skate, set out in lines: a kicker
-into a quarter pipe, ledges and manual pads, a street course on the big plaza, aisles of ledges at the market. The
-park is a concrete mound with pools sunk into its top, and the Loop is painted through town as one broad line with
-arrows. Still to come: raised medians to grind, dropped kerbs at the corners, and a layout that looks grown rather
-than drawn. Where it is going:
+into a quarter pipe, ledges and manual pads, a street course on the big plaza, aisles of ledges between the
+market's stalls, a carousel of pieces round the middle plaza's tower. The park is a concrete mound with one or two
+pools sunk into its top, and the Loop is painted through town as one broad line with arrows. Still to come: raised
+medians to grind and dropped kerbs at the corners. Where it is going:
 
-1. **From orbit** you can tell at a glance who owns it: three quarters of it is city, with rings of streets round
-   one big landmark, a concrete line right round the planet, bowls sunk in like craters, painted lines and coloured
+1. **From orbit** you can tell at a glance who owns it: three quarters of it is city, its streets gathered round one
+   big landmark, a concrete line right round the planet, bowls sunk in like craters, painted lines and coloured
    coping.
 2. **On the ground** you are never more than a few seconds from something to skate, and things link: a line can go
    on for a whole lap.
@@ -181,25 +181,27 @@ the planet's surface, with the sea and the wild land as the rest; the share is o
 
 **A town that grew** (Lasse, 2026-12-03, on seeing the first city from orbit: "I am not a huge fan of how inorganic
 the city layout is. It is very symmetric and roads are either straight or perfect curves"). That is read here as
-the same kind of town, but not one drawn with a compass and a ruler: the middle sits off-centre, the ring roads are
-uneven loops, avenues bend and some end in a T-junction, the old town's lanes are crooked, and each district has a
-grain of its own. How far that goes is one number in the city plan. It is being built: the planet you play today
-still has the drawn layout.
+the same kind of town, but not one drawn with a compass and a ruler, and that is the town you play: its
+neighbourhoods are of uneven shape and size, fitted together round the middle like cells, so no two corners are
+alike; its big streets bend and swing through their junctions without a sharp turn; its rows of houses turn with
+the street; and the middle sits a little off-centre. How far that goes is one number in the city plan.
 
 What a planet gets:
 
 - **The city**: everything within 120 degrees of its centre ("more roads and buildings", laid out after the city in
   his swinging game "but with more open plazas instead of some of the tall buildings"). It is planned like a town
-  that grew from its middle: a ring boulevard round a central plaza where the landmark stands, more ring roads
-  further out, radial avenues between them, and an edge road that follows the city's outline and its quays. What
-  lies between two ring roads and two radials is a neighbourhood with a street grid, a name and a square of its
-  own: downtown and midtown round the centre, then an old town of narrow lanes, homes, and a harbour of sheds on the
-  shore. Where that city has towers this one has room to skate: the middle is a plaza, every neighbourhood has a
-  square, about one neighbourhood in six is open altogether (the skate park with its bowls, a big plaza, a market),
-  and the buildings stay low but for a few landmarks to steer by. Kerbs grind round corners. The plan is data in
-  the shared world, so every player and the room stand in the same streets.
+  that grew from its middle: neighbourhoods of uneven shape and size fitted together round a central plaza where
+  the landmark stands, each with streets of its own, a name and a square. The big streets bend and run through the
+  neighbourhoods' corners: the Ring, an oval boulevard round the central plaza; the main street's two boulevards
+  from the city's gates to the Ring; avenues from the Ring out to the edge and one across town; and an edge road
+  that follows the city's outline and its quays. Downtown and midtown lie round the centre, then an old town of
+  narrow lanes, homes, and a harbour of sheds on the shore; the rows of houses turn with their streets. Where that
+  city has towers this one has room to skate: the middle is a plaza, every neighbourhood has a square, about one
+  neighbourhood in six is open altogether (the skate park with its bowls, a big plaza, a market), and the
+  buildings stay low but for a few landmarks to steer by. Kerbs grind round corners. The plan is data in the
+  shared world, so every player and the room stand in the same streets.
 - **The Loop**: one closed line round the whole planet. In town it is the main street: in by one gate, along a
-  boulevard to the ring in the middle, round it, and out by another gate. In the wild quarter it is poured
+  boulevard to the Ring in the middle, round it, and out by another gate. In the wild quarter it is poured
   concrete, graded smooth, its turns banked, with rollers to pump, gaps, and curbs to grind for tens of metres.
 - **Plazas**: the city's squares, with the rails, ledges, boxes and ramps set out in lines that work.
 - **Bowls** sunk in the ground, in the parks and out in the hills: round, kidney, capsule, with coping to grind all

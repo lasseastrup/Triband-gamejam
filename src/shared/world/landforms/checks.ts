@@ -107,7 +107,9 @@ export function levelDesign(world: GameWorld, samples = 6000): LevelDesign {
       const meant = (x: Landform, y: Landform) =>
         (x as { joinStart?: Landform | null }).joinStart === y || (x.kind === 'link' && x.name === `Link to ${y.name}`) || (x.kind === 'loop' && y.kind === 'city') ||
         // The park's mound stands on the city, its bowls are dug into the mound's top.
-        (x.kind === 'park' && y.kind === 'city') || (x.kind === 'bowl' && y.kind === 'park' && (y as { bowls?: readonly Landform[] }).bowls?.includes(x) === true);
+        (x.kind === 'park' && y.kind === 'city') || (x.kind === 'bowl' && y.kind === 'park' && (y as { bowls?: readonly Landform[] }).bowls?.includes(x) === true) ||
+        // A park's two pools share the deck between them (park.ts sets them a lip and a deck apart, on one level).
+        (x.kind === 'bowl' && y.kind === 'bowl' && lfs.some((p) => p.kind === 'park' && (p as { bowls?: readonly Landform[] }).bowls?.includes(x) === true && (p as { bowls?: readonly Landform[] }).bowls?.includes(y) === true));
       if (!meant(A, B) && !meant(B, A)) overlaps.push(`${A.name} / ${B.name}`);
     }
   }
