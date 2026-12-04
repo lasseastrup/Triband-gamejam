@@ -1088,8 +1088,15 @@ async function main(): Promise<void> {
     // From the start to the Loop's centre line.
     const toMid = across ? metres / 2 : metres;
     const features = loop.features;
-    for (let k = 0; k < 2 * Math.ceil(loop.length / 2.5); k++) {
-      const s = Math.floor(k / 2) * 2.5;
+    // The places tried, from where the poured Loop starts (with a city, its first gate; the town's line before it
+    // can change length without moving the ground ridden here): every 2.5 m, both turns at each, and where none of
+    // those will do, every half metre (a tiny planet's wild quarter may have one clear stretch for a shallow
+    // crossing, and the coarse places can step over it).
+    const s0 = world.loopTown > 0 ? loop.s[world.loopTown] : 0;
+    const coarse = 2 * Math.ceil((loop.length - s0) / 2.5);
+    const fine = 2 * Math.ceil((loop.length - s0) / 0.5);
+    for (let k = 0; k < coarse + fine; k++) {
+      const s = k < coarse ? s0 + Math.floor(k / 2) * 2.5 : s0 + Math.floor((k - coarse) / 2) * 0.5;
       const turn = k % 2 ? theta : -theta;
       // Nothing of a feature (on the Loop, at its edges) along the stretch the line is on it for, and 6 m more.
       const reach = (Math.cos(theta) * hw) / Math.sin(theta) + 6;
@@ -1138,7 +1145,7 @@ async function main(): Promise<void> {
         if (solid.some((x) => (1 - dot(x.d, d)) * 2 * R0 * R0 < x.clear * x.clear)) ok = false;
       }
       if (!ok) continue;
-      return { s, dir: start, heading: hs, normal: normalize(cross(start, hs)), metres, across };
+      return { s, along: s - s0, dir: start, heading: hs, normal: normalize(cross(start, hs)), metres, across };
     }
     return null;
   }

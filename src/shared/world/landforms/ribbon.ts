@@ -77,6 +77,25 @@ export interface RibbonPoint {
 const BLOCK = 24;
 /** How far a joined ribbon blends from the surface it starts on (metres). */
 const JOIN = 3;
+/**
+ * Metres past the edge of what a joined ribbon starts on over which it keeps that one's level (the level the grading
+ * carries on from its edge) before it eases into its own: the host's feather. Where a lane
+ * left the Loop downhill and blended from the Loop's edge on, its feather and the ground graded under it lay below the
+ * Loop's feather beside the mouth, whose foot stood as a step over them (12 cm on seed 22's Loop at 134.5 m along,
+ * 22 cm by a link on seed 9: a 12° to 23° notch for a board crossing the Loop's edge there at 8 m/s). Held at the
+ * host's level until it is a feather's width clear, the two feathers fall alike from the same level and their feet
+ * meet. (Held through the shoulder too, the lanes leaving downhill ran steeper after it, at up to 59 %.)
+ */
+const JOIN_HOLD = EDGE.featherWidth;
+/**
+ * The steepest the ease from a host's level adds to a joined ribbon's own grade (a smoothstep over L metres climbs 1.5
+ * times its rise over L at most), and the longest ease: kept at the host's level through the feather and eased over
+ * JOIN alone, lanes leaving the Loop downhill ran steeper than they did easing from its edge (34 %; 40 % so).
+ */
+const JOIN_GRADE = 0.15;
+const JOIN_EASE_MAX = 10;
+/** Strips across a joined ribbon's feather in its mesh (see `columns`). */
+const JOIN_FEATHER = 4;
 /** Slack (metres) at the poured ground's outer lines, for points a chord of the mesh puts a hair outside them. */
 const SLACK = 0.01;
 
@@ -122,6 +141,12 @@ export class Ribbon implements Landform {
   /** The knot range of `joinStart` (a ribbon) its first metres lie over, as an index hint; -1 for none. */
   private joinLo = -1;
   private joinHi = -1;
+  /** Arc length past which a joined ribbon is its own (its concrete JOIN_HOLD + joinEase past its host's edge). */
+  private joinReach = 0;
+  /** Per knot within the join, how far its concrete's nearest point lies past the host's edge (metres). */
+  private joinNear = new Float64Array(0);
+  /** Metres past JOIN_HOLD over which it eases from its host's level into its own (JOIN or more). */
+  private joinEase = JOIN;
   private readonly pt: RibbonPoint = { i: 0, u: 0, s: 0, t: 0, overrun: 0 };
   /** Where `stepAlong` landed (scratch). */
   private readonly seg = { i: 0, u: 0 };
@@ -186,11 +211,37 @@ export class Ribbon implements Landform {
     let far = 0;
     for (let i = 0; i < n; i++) far = Math.max(far, Math.acos(clamp(dot(this.centre, this.knot(i)), -1, 1)));
     this.reach = Math.min(Math.PI, far + (this.halfWidth + EDGE.shoulder + this.shapeWidth + 25) / this.R);
+    if (this.joinStart) {
+      // How far along it the join reaches: to the first knot whose whole width is past the hold and the blend.
+      const host = this.joinStart;
+      const e = this.joinHit;
+      const near = new Float64Array(n).fill(Infinity);
+      let gap = 0;
+      for (let i = 0; i < n; i++) {
+        for (const t of [-this.halfWidth, 0, this.halfWidth]) {
+          const at = this.pointAt(i, t);
+          if (host instanceof Ribbon ? host.edgeLevel(at, e) !== null : host.edge(at, e)) near[i] = Math.min(near[i], e.d);
+        }
+        if (near[i] >= JOIN_HOLD + JOIN_EASE_MAX) break;
+        // How far its own level lies from its host's where it may ease: the ease is as long as that needs.
+        if (near[i] >= JOIN_HOLD) gap = Math.max(gap, Math.abs(this.levels[i] - this.joinLevel(this.knot(i))) || 0);
+      }
+      // (A short lane eased over most of its length came out at its end steeper than it went in, and one going on from
+      // that end steeper still: no more than three fifths of it.)
+      this.joinEase = clamp((1.5 * gap) / JOIN_GRADE, JOIN, Math.max(JOIN, Math.min(JOIN_EASE_MAX, this.length * 0.6)));
+      this.joinNear = new Float64Array(n).fill(Infinity);
+      for (let i = 0; i < n; i++) {
+        this.joinReach = this.s[i];
+        // (Its last knot too, past the ease: the weight between the two runs on to 1, not to a jump.)
+        this.joinNear[i] = Number.isFinite(near[i]) ? near[i] : JOIN_HOLD + this.joinEase;
+        if (near[i] >= JOIN_HOLD + this.joinEase) break;
+      }
+    }
     if (this.joinStart instanceof Ribbon) {
-      // The join's first JOIN metres, sides included, lie within a few metres of where it leaves: hint those knots.
+      // The join's first metres, sides included, lie within a few metres of where it leaves: hint those knots.
       const host = this.joinStart;
       const p = host.project(this.knot(0), -1, -1, host.halfWidth + EDGE.featherWidth + 4);
-      const span = p ? Math.ceil((JOIN + this.halfWidth + 4) / (host.length / host.n)) + 2 : 0;
+      const span = p ? Math.ceil((this.joinReach + this.halfWidth + 4) / (host.length / host.n)) + 2 : 0;
       if (p && 2 * span + 1 < host.n) {
         if (host.closed) {
           this.joinLo = (p.i - span + host.n) % host.n;
@@ -446,20 +497,55 @@ export class Ribbon implements Landform {
     let h = this.lv + t * this.sl;
     const fi = this.featureAt[i] >= 0 ? this.featureAt[i] : this.featureAt[this.next(i)];
     if (fi >= 0) h += this.featureHeight(this.features[fi], s, t);
-    if (this.joinStart && s < JOIN) {
-      // Meet the surface it starts on exactly, whatever that one's grade and bank, then ease into its own. Its
-      // surface where it is poured; beyond its edge, the ground the grading carries on from it (a banked turn's slope
-      // carried over the edge, not the edge's level: that made a crest between two mesh rows, 3 cm off the mesh).
-      const e = this.joinHit;
-      const host = this.joinStart;
-      const at = this.pointAtSU(i, u, t, this.joinDir);
-      // (Only the host's level is wanted here, not the sinks and dips its grading works out.)
-      if (host instanceof Ribbon ? host.edgeLevel(at, e, this.joinLo, this.joinHi) !== null : host.edge(at, e, this.joinLo, this.joinHi)) {
-        const r = e.d < 0 ? e.surface : e.r + carried(e.slope ?? 0, e.d);
-        h = r + (h - r) * smoothstep(0, JOIN, s);
-      }
+    if (this.joinStart && s < this.joinReach) {
+      // Meet the surface it starts on exactly, whatever that one's grade and bank, then ease into its own.
+      const r = this.joinLevel(this.pointAtSU(i, u, t, this.joinDir));
+      if (!Number.isNaN(r)) h = r + (h - r) * this.joinBlend(i, u);
     }
     return h;
+  }
+
+  /**
+   * The level of what a joined ribbon starts on under `at`: its surface where it is poured; beyond its edge, the ground
+   * the grading carries on from it (a banked turn's slope carried over the edge, not the edge's level: that made a
+   * crest between two mesh rows, 3 cm off the mesh). NaN where the host does not reach.
+   */
+  private joinLevel(at: Vec3): number {
+    const e = this.joinHit;
+    const host = this.joinStart!;
+    // (Only the host's level is wanted here, not the sinks and dips its grading works out.)
+    if (!(host instanceof Ribbon ? host.edgeLevel(at, e, this.joinLo, this.joinHi) !== null : host.edge(at, e, this.joinLo, this.joinHi))) return NaN;
+    return e.d < 0 ? e.surface : e.r + carried(e.slope ?? 0, e.d);
+  }
+
+  /**
+   * Beside a joined ribbon's edge at a projected point (its feather, the ground beyond): the edge's level `edge` and
+   * what its own cross slope adds out there (`rise`), where it has eased into its own level; where it still keeps
+   * its host's level, the host's level where the point lies (the host's grade along its length, carried square across
+   * from the edge instead, stood a feather 8 to 14 cm off the host's beside a mouth on seed 9). Equal to `edge` at
+   * the edge itself.
+   */
+  private joinBeside(p: RibbonPoint, edge: number, rise: number): number {
+    if (!this.joinStart || p.s >= this.joinReach) return edge + rise;
+    const k = this.joinBlend(p.i, p.u);
+    if (k >= 1) return edge + rise;
+    const hw = this.halfWidth;
+    const here = this.joinLevel(this.pointAtSU(p.i, p.u, p.t, this.joinDir));
+    const side = this.joinLevel(this.pointAtSU(p.i, p.u, Math.sign(p.t || 1) * Math.min(hw, Math.abs(p.t)), this.joinDir));
+    if (Number.isNaN(here) || Number.isNaN(side)) return edge + rise;
+    return edge + rise * k + (here - side) * (1 - k);
+  }
+
+  /**
+   * How far a joined ribbon has eased from its host's level into its own at segment (i, u): 0 until its concrete's
+   * nearest point is JOIN_HOLD past the host's edge, 1 after `joinEase` more. One weight for the whole cross-section, so the
+   * concrete, its feather and the ground beside it ease together.
+   */
+  private joinBlend(i: number, u: number): number {
+    const N = this.joinNear;
+    const a = N[i];
+    const b = i + 1 < this.n ? N[i + 1] : a;
+    return smoothstep(JOIN_HOLD, JOIN_HOLD + this.joinEase, a + (b - a) * u);
   }
 
   /**
@@ -486,7 +572,7 @@ export class Ribbon implements Landform {
     const edge = this.heightAt(p.i, p.u, p.s, side * Math.min(hw, at));
     let rise = across > 0 ? side * this.sl * across : 0;
     if (over > 0) rise += (start ? this.startGrade() : this.endGrade()) * over;
-    return edge + rise - EDGE.featherDrop * Math.min(1, out / fw);
+    return this.joinBeside(p, edge, rise) - EDGE.featherDrop * Math.min(1, out / fw);
   }
 
   surface(dir: Vec3, lo = -1, hi = -1): number {
@@ -539,6 +625,12 @@ export class Ribbon implements Landform {
     const aside = Math.max(0, across);
     out.slope = p.overrun > 0 ? (p.overrun * grade + aside * side * this.sl) / (p.overrun + aside) : side * this.sl;
     if (out.d < 0) out.surface = this.heightAt(p.i, p.u, p.s, p.t);
+    else if (this.joinStart && p.s < this.joinReach && p.overrun <= 0) {
+      // Beside the mouth the ground goes on from the host's level where it lies, as the feather does: the level
+      // carried in `r` (slope 0), so the ground beside both edges is one, under both feathers.
+      out.r = this.joinBeside(p, out.r, carried(out.slope, out.d));
+      out.slope = 0;
+    }
     return p;
   }
 
@@ -644,6 +736,9 @@ export class Ribbon implements Landform {
         add(sg * t);
     }
     for (let t = -hw + 0.5; t < hw - 0.25; t += 0.5) add(t);
+    // A joined ribbon's feather beside its mouth falls from its host's level where it lies, which bends where it
+    // crosses the host's edge: columns every 0.3 m across it (one strip cut the bend 2.5 cm on seed 2's Lane 5).
+    if (this.joinStart) for (const sg of [-1, 1]) for (let k = 1; k < JOIN_FEATHER; k++) add(sg * (hw + (EDGE.featherWidth * k) / JOIN_FEATHER));
     // A kicker's table eases down to the flat half across a metre (a smoothstep of 0.6 m): columns every 20 cm there,
     // or the half-metre chords cut 4 cm under it.
     if (this.features.some((f) => f.kind === 'table')) {
@@ -670,7 +765,7 @@ export class Ribbon implements Landform {
     };
     // The join reads the surface it starts on, which kinks where it crosses that one's edge (a plaza's ground lifted
     // toward a piece, a bank): quarter-metre rows there too (half-metre ones cut the kink 3 cm).
-    if (this.joinStart) fill(-0.25, JOIN);
+    if (this.joinStart) fill(-0.25, this.joinReach);
     for (const f of this.features) {
       if (f.kind === 'table') {
         extra.push(f.s0 + T.up, f.s0 + T.up + T.top);
@@ -696,7 +791,9 @@ export class Ribbon implements Landform {
         if (s > this.s[i] + 0.01 && s < sj - 0.01) rows.push({ i, u: (s - this.s[i]) / (sj - this.s[i]), s, over: 0 });
       }
     }
-    if (!this.closed) rows.push({ i: n - 2, u: 1, s: this.length, over: EDGE.featherWidth });
+    // (A joined ribbon's feather has JOIN_FEATHER columns a side, so the square corners past its end get as many rows.)
+    const endRows = this.closed ? 0 : this.joinStart ? JOIN_FEATHER : 1;
+    for (let k = 1; k <= endRows; k++) rows.push({ i: n - 2, u: 1, s: this.length, over: (EDGE.featherWidth * k) / endRows });
     return rows;
   }
 
@@ -779,7 +876,7 @@ export class Ribbon implements Landform {
       const b = ((i + 1) % rows) * C;
       // The feather's square corners past an end: split along the diagonal out from the concrete's corner, so each
       // triangle is one plane of the feather (the other diagonal folds it 4 cm off).
-      const endStrip = !this.closed && i === rows - 2;
+      const endStrip = !this.closed && i >= rows - 1 - (this.joinStart ? JOIN_FEATHER : 1);
       const startStrip = !this.closed && !this.joinStart && i === 0;
       for (let j = 0; j < C - 1; j++) {
         const plus = cols[j] >= hw - 1e-6;

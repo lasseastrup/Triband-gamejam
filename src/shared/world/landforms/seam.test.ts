@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dot, type Vec3 } from '../../math';
+import { dot, moveAlong, normalize, scale, sub, turnTangent, type Vec3 } from '../../math';
 import { buildGameWorld, type GameWorld } from '../index';
 import { EDGE, type EdgeHit } from './types';
 import { Ribbon, type Landform } from './index';
@@ -124,4 +124,95 @@ describe.each(SEEDS)('the seam where a ribbon meets the natural ground, seed %i'
     expect(EDGE.featherDrop + EDGE.grassDrop).toBeGreaterThanOrEqual(EDGE.sink);
     expect(bad.slice(0, 5)).toEqual([]);
   }, 60000);
+});
+
+/**
+ * Across the Loop, where the planet page's seam check may ride (`seamPlan` in dev/planet.ts, at its loosest slope):
+ * every quarter metre along the poured Loop, both turns, at 15°, 45° and 90°, the crease the board meets at an edge,
+ * by the page's own formula (its jolt per 0.02 s tick at 8 m/s as the crease that gives it in one tick, `asin(jolt /
+ * 0.16)`), read at every 2 cm phase of the ticks. A lane or link leaving the Loop downhill pulled the ground in the
+ * corner of its mouth under the Loop's feather, whose foot stood over it as a step (seed 22, 134.5 m along: 11.8° here,
+ * 13.6° on the page at 135 m); a 2.5 m grid of places missed it or met it by luck.
+ *
+ * The board here is the ground averaged over its 0.8 m. The page's board read 2 to 4.9° more than that at eleven
+ * places (its suspension, the ticks' phase), so the limit is the page's 10° less 5.
+ */
+const CROSSING_LIMIT = 5;
+
+describe.each([22, 1234])('crossing the Loop where the page check may ride, seed %i', (seed) => {
+  it(`meets no crease of ${CROSSING_LIMIT}° or more at an edge (by the page check's formula)`, () => {
+    const w = world(seed);
+    const loop = w.loop!;
+    const poured = w.landforms.find((l) => l.kind === 'loop')!;
+    const R = w.radius;
+    const hw = loop.halfWidth;
+    const s0 = w.loopTown > 0 ? loop.s[w.loopTown] : 0;
+    const L = loop.length;
+    const crease = (j: number) => (Math.asin(Math.min(1, j / 0.16)) * 180) / Math.PI;
+    let n = 0;
+    const bad: string[] = [];
+    for (const angle of [15, 45, 90]) {
+      const theta = (angle * Math.PI) / 180;
+      const metres = 16 + (2 * hw) / Math.sin(theta);
+      const reach = (Math.cos(theta) * hw) / Math.sin(theta) + 6;
+      for (let along = 0; s0 + along < L; along += 0.25) {
+        const s = s0 + along;
+        // seamPlan's filter: no feature near, not in town or its gates' leads, then along the line below.
+        if (loop.features.some((f) => [s, s + L, s - L].some((x) => x >= f.s0 - reach && x <= f.s1 + reach))) continue;
+        if (w.loopTown > 0 && (s < s0 + 20 || s > L - 20)) continue;
+        const i = loop.knotAtS(s);
+        const j = (i + 1) % loop.n;
+        const u = Math.max(0, Math.min(1, (s - loop.s[i]) / ((j === 0 ? L : loop.s[j]) - loop.s[i] || 1)));
+        const mid = loop.pointAtSU(i, u, 0);
+        const ahead = loop.pointAtSU(j, 0, 0);
+        const heading = normalize(sub(ahead, scale(mid, dot(ahead, mid))));
+        for (const turn of [1, -1]) {
+          const start = moveAlong(mid, turnTangent(mid, heading, turn * theta), -(metres / 2) / R);
+          const hs = normalize(sub(mid, scale(start, dot(mid, start))));
+          const at = (m: number) => moveAlong(start, hs, m / R);
+          let ok = !w.landformAt(at(0));
+          let edges = 0;
+          let first = Infinity;
+          let was = false;
+          for (let m = 0; m <= metres + 3.2 && ok; m += 0.5) {
+            const d = at(m);
+            const lf = w.landformAt(d);
+            if ((lf && lf !== poured) || (m > metres && lf) || !w.isLand(d) || w.slope(d) > 0.37) ok = false;
+            if (!!lf !== was && !edges++) first = m;
+            was = !!lf;
+          }
+          if (!ok || edges !== 2 || first < 3.5) continue;
+          n++;
+          // The ride as the page records it: from 0.3 s in to 0.4 s past the line.
+          const N = Math.round((metres + 3.2 - 1.6) / 0.02);
+          const g = new Float64Array(N);
+          const on: boolean[] = [];
+          for (let k = 0; k < N; k++) {
+            const d = at(1.6 + k * 0.02);
+            g[k] = w.groundRadius(d);
+            on.push(!!w.landformAt(d));
+          }
+          const H = (k: number) => {
+            let t = 0;
+            for (let q = -20; q <= 20; q += 5) t += g[k + q];
+            return t / 9;
+          };
+          let worst = 0;
+          let where = 0;
+          for (let k = 1; k < N; k++) {
+            if (on[k] === on[k - 1]) continue;
+            // Within 3 ticks (0.48 m) of the edge, and the reach of the jolt read there.
+            for (let c = Math.max(28, k - 32); c <= Math.min(N - 29, k + 32); c++) {
+              const v = crease(Math.abs(H(c + 8) - 2 * H(c) + H(c - 8)));
+              if (v > worst) [worst, where] = [v, 1.6 + c * 0.02];
+            }
+          }
+          if (worst >= CROSSING_LIMIT) bad.push(`${angle}° ${turn > 0 ? 'right' : 'left'} at ${along} m along: ${worst.toFixed(1)}° at ${where.toFixed(2)} m`);
+        }
+      }
+    }
+    // (About 140 such crossings on seed 22 and 200 on 1234.)
+    expect(n).toBeGreaterThan(30);
+    expect(bad.slice(0, 5)).toEqual([]);
+  }, 90000);
 });

@@ -717,7 +717,7 @@ async function terraformed({ browser, base }) {
           // Air: none longer than 3 ticks (a 0.06 s lift off the feather's foot at 8 m/s, a centimetre or two).
           const ok = res.impacts.length === 0 && res.airTicks <= 3 && crease(res.seamJolt) < 10 && res.crossings >= (res.across ? 2 : 1);
           (ok ? c.pass : c.fail)(
-            `seed ${seed}: across the Loop at ${angle}°, 8 m/s (${res.metres} m from s ${res.s}): ${res.crossings} edges crossed${res.across ? '' : ' (onto it only)'} (at ${res.edgesAt.join(', ')} m; under it ${res.under}), ${res.impacts.length} impacts${res.impacts.length ? ` (${res.impacts.map((e) => e.detail).join('; ')})` : ''}, ${res.airTicks} ticks in the air at the edges${res.airAt ? ` (in the air anywhere: ${res.airAt} m along, + on the Loop)` : ''}, the board's height change per tick at the edges at most ${res.seamStep} m, its jolt ${res.seamJolt} m/tick² (at ${res.seamJoltAt}; a ${crease(res.seamJolt)}° crease in one tick; plain ground before it ${crease(res.plainJolt)}°)`,
+            `seed ${seed}: across the Loop at ${angle}°, 8 m/s (${res.metres} m from ${res.along} m along the poured Loop): ${res.crossings} edges crossed${res.across ? '' : ' (onto it only)'} (at ${res.edgesAt.join(', ')} m; under it ${res.under}), ${res.impacts.length} impacts${res.impacts.length ? ` (${res.impacts.map((e) => e.detail).join('; ')})` : ''}, ${res.airTicks} ticks in the air at the edges${res.airAt ? ` (in the air anywhere: ${res.airAt} m along, + on the Loop)` : ''}, the board's height change per tick at the edges at most ${res.seamStep} m, its jolt ${res.seamJolt} m/tick² (at ${res.seamJoltAt}; a ${crease(res.seamJolt)}° crease in one tick; plain ground before it ${crease(res.plainJolt)}°)`,
           );
         }
       }
@@ -1355,6 +1355,7 @@ async function seamRide(page, angle, shot) {
   }
   return {
     s: plan.s,
+    along: round(plan.along, 1),
     metres: round(plan.metres, 1),
     across: plan.across,
     crossings: edges.length,

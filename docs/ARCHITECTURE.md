@@ -191,7 +191,10 @@ and the room build the same one, because a rail has to be in the same place on e
   terrain, which is graded under and around the concrete. A ribbon runs out at a plain edge in a feather, 1.2 m of
   concrete sloping down to the ground; the terrain is graded 5 mm under that feather (`besideLevel`,
   `EdgeHit.feather`), so its coarse triangles never stand above it and a board crossing the edge at speed stays on
-  the ground (`landforms/seam.test.ts`). Tags on the surfaces give the board its transitions. Props on concrete are
+  the ground (`landforms/seam.test.ts`). A lane or link that starts on other concrete keeps that one's level, as the
+  grading carries it past its edge, until it is a feather's width clear of it, and its feather and the ground beside
+  it fall from that level where they lie; then it eases into its own (`Ribbon.joinLevel`): at a mouth the two feathers'
+  feet meet, so neither stands over the ground. Tags on the surfaces give the board its transitions. Props on concrete are
   cleared. Spawn points stand in the right-hand lane of the town's streets and on the wild Loop, where every free
   metre is a candidate (`loopSpawns`); each faces the way along with the longer clear run before a kerb, a lot or
   the sea (`clearRun`, `facingClearRuns`), and one with under `SPAWN.runLeast` (30 m) either way is dropped, though
