@@ -380,7 +380,10 @@ describe('the point query', () => {
 });
 
 describe('the time it takes', () => {
-  it('plans a city in under 100 ms', () => {
+  // The round-one plan (the game plans with sphere/index.ts, timed in sphere.test.ts and by `planet.mjs --time`). A
+  // bound for a gross slip only: alone it takes under 100 ms, and beside the other test files on a busy machine it
+  // has taken 117 to 535 ms, so a tight wall-clock limit here failed for no fault of the code.
+  it('plans a city in under a second', () => {
     const site = siteFor(1234);
     planCity(site, 1234);
     let best = Infinity;
@@ -389,7 +392,7 @@ describe('the time it takes', () => {
       planCity(site, 1234);
       best = Math.min(best, performance.now() - t0);
     }
-    expect(best).toBeLessThan(100);
+    expect(best).toBeLessThan(1000);
   }, 60000);
 });
 
