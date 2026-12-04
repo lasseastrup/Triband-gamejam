@@ -53,6 +53,8 @@ export interface GapWall {
   other: number;
   a: [number, number];
   b: [number, number];
+  /** The way the other building's front faces at `b`, in the owner's metres (unit x, z): the wall stays behind it. */
+  bFront: [number, number];
   /** Metres across the gap at the fronts and at the backs (as found). */
   front: number;
   back: number;
@@ -67,6 +69,7 @@ const OPEN = 3;
 const _p: Vec3 = [0, 0, 0];
 const _q: Vec3 = [0, 0, 0];
 const _l: Vec3 = [0, 0, 0];
+const _m: Vec3 = [0, 0, 0];
 
 /**
  * Pairs of neighbouring buildings on the same block, not built wall to wall, whose side gap is under WEDGE somewhere
@@ -101,10 +104,15 @@ export function findGaps(lots: readonly Lot[], axes: readonly LotAxes[], plan: B
           if (best && f >= best.front) continue;
           lotLocal(axes[i], _q, _l);
           const qa: [number, number] = [_l[0], _l[2]];
+          // A metre out of the other's front at that corner, seen from the owner: the way its front faces there.
+          lotPoint(axes[j], (sj * b.width) / 2, 0, b.depth / 2 + 1, _m);
+          lotLocal(axes[i], _m, _m);
+          const fl = Math.hypot(_m[0] - qa[0], _m[2] - qa[1]) || 1;
+          const bFront: [number, number] = [(_m[0] - qa[0]) / fl, (_m[2] - qa[1]) / fl];
           corner(i, si, false, _p);
           corner(j, sj, false, _q);
           const bk = Math.hypot(_p[0] - _q[0], _p[1] - _q[1], _p[2] - _q[2]);
-          best = { owner: i, other: j, a: [(si * a.width) / 2, a.depth / 2], b: qa, front: f, back: bk };
+          best = { owner: i, other: j, a: [(si * a.width) / 2, a.depth / 2], b: qa, bFront, front: f, back: bk };
         }
       }
       if (!best || best.front < TOUCH || best.front > OPEN) continue;

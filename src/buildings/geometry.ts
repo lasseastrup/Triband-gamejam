@@ -47,7 +47,7 @@ export interface BuildOptions {
   /** The neighbours' profiles on each side (Buildings finds them); a joined side with none gets a whole blank wall. */
   neighbours?: Partial<Record<Side, NeighbourProfile[]>>;
   /** Walls across the gaps beside it that a board could wedge in (city.ts findGaps): ends in its own metres (x, z). */
-  gaps?: readonly { a: readonly [number, number]; b: readonly [number, number] }[];
+  gaps?: readonly { a: readonly [number, number]; b: readonly [number, number]; bFront?: readonly [number, number] }[];
 }
 
 /** Parapet thickness; how high a lower tier's terrace parapet stands; where the plinth stops. */
@@ -234,7 +234,7 @@ export function buildInto(mesher: Mesher, d: BuildingDesign, axes: LotAxes, opts
   mesher.beginCollider();
   const b = new Builder(mesher, d, opts.quality ?? 'medium', opts.neighbours ?? {});
   b.build();
-  for (const g of opts.gaps ?? []) b.gapWall(g.a, g.b);
+  for (const g of opts.gaps ?? []) b.gapWall(g.a, g.b, g.bFront);
   return mesher.endCollider();
 }
 
@@ -914,7 +914,7 @@ class Builder {
    * A wall across a gap beside the building (a garden wall, 2.3 m, solid): from a to b in the lot's metres, set 15 cm
    * back from the line between the two fronts and run 15 cm into both buildings' walls.
    */
-  gapWall(a: readonly [number, number], b: readonly [number, number]): void {
+  gapWall(a: readonly [number, number], b: readonly [number, number], bFront: readonly [number, number] = [0, 1]): void {
     const d = this.d;
     const dx = b[0] - a[0];
     const dz = b[1] - a[1];
@@ -934,8 +934,14 @@ class Builder {
     const y0 = -FOUNDATION;
     const y1 = 2.3;
     const P = (s: number, o: number, y: number): P3 => [a[0] + ux * s - nx * (back + o), y, a[1] + uz * s - nz * (back + o)];
-    const s0 = -ext;
-    const s1 = L + ext;
+    // Each end runs on into its building by up to `ext`, but never out past the front it meets: where a row turns,
+    // the wall runs steeply back from the owner's corner, and a straight run-on would stand proud of the facade.
+    const into = (fx: number, fz: number, sign: number): number => {
+      const along = sign * (ux * fx + uz * fz);
+      return along > 1e-9 ? Math.max(0, Math.min(ext, (back * (nx * fx + nz * fz)) / along)) : ext;
+    };
+    const s0 = -into(0, 1, -1);
+    const s1 = L + into(bFront[0], bFront[1], 1);
     const wall = this.plain(d.wall);
     const cap = this.plain(d.trim);
     const ccw = ux * nz - uz * nx > 0;

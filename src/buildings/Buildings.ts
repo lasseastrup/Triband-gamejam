@@ -110,7 +110,7 @@ export class BuildingBake {
   private readonly placed: Placed[] = [];
   private neighbours: Partial<Record<Side, NeighbourProfile[]>>[] = [];
   private gaps: GapWall[] = [];
-  private gapsBy: { a: [number, number]; b: [number, number] }[][] = [];
+  private gapsBy: { a: [number, number]; b: [number, number]; bFront: [number, number] }[][] = [];
   private readonly colliders: ColliderArrays[] = [];
   private readonly mesher = new Mesher();
   private mesh: MeshArrays | null = null;
@@ -175,7 +175,7 @@ export class BuildingBake {
       case 2:
         this.gaps = findGaps(this.lots, this.placed.map((p) => p.axes), this.plan);
         this.gapsBy = this.lots.map(() => []);
-        for (const g of this.gaps) this.gapsBy[g.owner].push({ a: g.a, b: g.b });
+        for (const g of this.gaps) this.gapsBy[g.owner].push({ a: g.a, b: g.b, bFront: g.bFront });
         this.mesher.reset();
         this.next();
         break;
