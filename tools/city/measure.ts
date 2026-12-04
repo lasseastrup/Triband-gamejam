@@ -1,6 +1,6 @@
 /**
  * How the big streets of a city plan ride, measured from the plan alone (the contract), so the old ring-and-spoke plan
- * and the mesh are measured the same way. Used by `tools/city/planet.mjs --streets` and by the mesh's tests.
+ * and the mesh are measured the same way. Used by `tools/city/planet.mjs --streets`.
  *
  * A line is resampled every metre along the ground. At each point the turn is measured in the gnomonic chart of the
  * point (great circles are straight there), so a street that runs straight along the planet turns by nothing.

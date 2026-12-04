@@ -1,8 +1,8 @@
 /**
  * The planet's city (round three): three quarters of the planet, planned on the sphere. See types.ts for the contract.
  *
- * Stages: the site (where the centre goes, so the wild quarter is right), the skeleton (Ring, ring roads, radials, the
- * Edge Road, the main street), the cells (each cut into blocks in its own chart, in order, each handing the street
+ * Stages: the site (where the centre goes, so the wild quarter is right), the skeleton (the neighbourhood mesh, the
+ * Ring round its middle cell, the streets between cells, the Edge Road, the routes: main street, avenues), the cells (each cut into blocks in its own chart, in order, each handing the street
  * ends it makes on a shared road to the cells after it), then uses, lots, the network, gates and the numbers.
  */
 import { mixSeed } from '../../../../core/rng';
@@ -566,7 +566,7 @@ function outerLandmarks(
   };
   const rng = mixSeed(seed, 0x1a4e);
   const storeys = (k: number) => LANDMARKS.storeys[0] + (mixSeed(rng, k) % (LANDMARKS.storeys[1] - LANDMARKS.storeys[0] + 1));
-  const place = (block: number, poly: P[], side: number | null) => {
+  const place = (block: number, poly: P[], side: number | null): boolean => {
     const b = drafts[block];
     const chart = results[b.cell].chart;
     // At the middle of the widest circle the square holds: a corner square is often a wedge.
@@ -601,22 +601,23 @@ function outerLandmarks(
       lot.width = snap(lot.width - 0.25);
       lot.depth = lot.width;
     }
-    if (!on()) return;
+    if (!on()) return false;
     out.push({ lot, block });
     stand.push(lot.dir);
+    return true;
   };
-  // The quay: its longest strip, at the middle of its length.
+  // The quay: its longest strip, at the middle of its length; if that strip is too thin there, or a tower on it would
+  // keep more squares from a landmark than one on another strip, the strip that leaves the most landmarks standing.
   const quays = drafts.map((b, i) => ({ b, i })).filter((e) => e.b.use === 'quay').sort((x, y) => y.b.area - x.b.area || x.i - y.i);
-  if (quays.length) {
-    const { b, i } = quays[0];
+  const quayAt = (b: BlockDraft, i: number): boolean => {
     const n = b.poly.length;
     // A strip runs out along its inner edge and back along its outer one: a quad across its middle.
     const k = Math.max(0, Math.floor(n / 4) - 1);
     const quad: P[] = [b.poly[k], b.poly[k + 1], b.poly[n - 2 - k], b.poly[n - 1 - k]];
     const across = Math.hypot(b.poly[k][0] - b.poly[n - 1 - k][0], b.poly[k][1] - b.poly[n - 1 - k][1]);
     const sc = results[b.cell].chart.scaleAt(b.poly[k][0], b.poly[k][1]);
-    if (area(quad) > 0 && across * sc > 5) place(i, quad, snap(Math.min(9, across * sc - 1.5)));
-  }
+    return area(quad) > 0 && across * sc > 5 && place(i, quad, snap(Math.min(9, across * sc - 1.5)));
+  };
   // Squares of the outer bands (band 2 and out), the farthest first.
   const squares: { i: number; dir: Vec3 }[] = [];
   for (let c = 1; c < results.length; c++) {
@@ -632,21 +633,39 @@ function outerLandmarks(
       squares.push({ i, dir: [d[0], d[1], d[2]] });
     }
   }
-  while (out.length < LANDMARKS.most + 1) {
-    let pick = -1;
-    let pickD = LANDMARKS.apart;
-    for (let s = 0; s < squares.length; s++) {
-      const d = snap(far(squares[s].dir));
-      if (d > pickD) {
-        pickD = d;
-        pick = s;
+  const fill = (left: { i: number; dir: Vec3 }[]): void => {
+    while (out.length < LANDMARKS.most + 1) {
+      let pick = -1;
+      let pickD = LANDMARKS.apart;
+      for (let s = 0; s < left.length; s++) {
+        const d = snap(far(left[s].dir));
+        if (d > pickD) {
+          pickD = d;
+          pick = s;
+        }
       }
+      if (pick < 0) break;
+      const sq = left.splice(pick, 1)[0];
+      place(sq.i, drafts[sq.i].poly, null);
     }
-    if (pick < 0) break;
-    const sq = squares.splice(pick, 1)[0];
-    place(sq.i, drafts[sq.i].poly, null);
+  };
+  let best: { lot: Lot; block: number }[] = [];
+  let bestQuay = false;
+  for (const { b, i } of quays) {
+    out.length = 0;
+    stand.length = 1;
+    if (!quayAt(b, i)) continue;
+    fill(squares.slice());
+    if (!bestQuay || out.length > best.length) best = out.slice();
+    bestQuay = true;
   }
-  return out;
+  if (!bestQuay) {
+    out.length = 0;
+    stand.length = 1;
+    fill(squares.slice());
+    best = out.slice();
+  }
+  return best;
 }
 
 const unitV = (v: Vec3): Vec3 => {

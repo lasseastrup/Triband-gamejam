@@ -429,7 +429,13 @@ if (args[0] === '--compare') {
   // How the big streets ride: today's plan (4d0cdf8, tmp/today), the mesh as handed over (tmp/before, if there) and the
   // mesh now. Per seed and kind of street: least centre-line radius (m) / largest change of heading within 10 m /
   // largest change of heading across one junction (degrees). Boulevards and avenues: the worst of them.
-  const plans = [['today', await load('tmp/today/src/shared/world/city/sphere/index.ts'), null]];
+  // Today's plan only when its sources are here (tmp/today); --compare and --skel need it, this does not.
+  const plans = [];
+  try {
+    plans.push(['today', await load('tmp/today/src/shared/world/city/sphere/index.ts'), null]);
+  } catch {
+    // No copy of today's plan.
+  }
   try {
     plans.push(['before', await load('tmp/before/src/shared/world/city/sphere/index.ts'), await load('tmp/before/src/shared/world/city/sphere/skeleton.ts')]);
   } catch {

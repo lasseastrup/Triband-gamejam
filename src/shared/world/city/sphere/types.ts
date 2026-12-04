@@ -3,9 +3,9 @@
  * Plain data (it survives structured cloning to a worker and JSON to the room).
  *
  * - Where a thing is on the planet is a unit direction (`Vec3`), and a road is a line of directions.
- * - The skeleton (the Ring, the ring roads, the radials, the Edge Road) is laid out round the city's centre by
- *   distance along the ground (metres at the city's level) and bearing (radians about the centre, from `frame.east`
- *   toward `frame.south`).
+ * - The skeleton (the Ring, the streets between neighbourhoods, roles `band` and `radial`, the Edge Road) is laid out
+ *   round the city's centre by distance along the ground (metres at the city's level) and bearing (radians about the
+ *   centre, from `frame.east` toward `frame.south`).
  * - Every neighbourhood (a cell) is planned flat in a chart of its own, centred on it: its blocks' outlines are in
  *   that chart's metres (`cellChart(plan, cell)` gives the maps). A block is measured only in its own cell's chart,
  *   so the query and a mesh built from the outline agree.

@@ -126,7 +126,7 @@ export const MESH = {
   /** No two streets meet at a junction (or a street the Edge Road) at less than this (degrees). */
   minAngle: 55,
   /** A cell reaches no farther than this share of the planet's level from its middle, less `chartMargin` (a close
-   * decision), so its chart stays true: the blocks in it within 4 %. */
+   * decision). The chart fitted to each cell (cells.ts `fittedChart`) keeps its blocks true within 4 % at this reach. */
   chartReach: 0.64,
   chartMargin: 0.02,
   /** A site too near a decision is moved this far (metres, a seeded way) and the mesh built again, at most `rounds`. */
