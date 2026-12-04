@@ -84,7 +84,7 @@ export function planCityLoop(ctx: PlanContext, city: CityGround, plan: CityPlan,
   let town = resample(raw, false, L.spacing, R);
   for (let p = 0; p < CITY_LOOP.townPasses; p++) town = smoothPath(town, CITY_LOOP.townSigma, false);
   town = resample(town, false, L.spacing, R);
-  town = keepOnStreet(town, city, L.spacing, R);
+  town = keepOnStreet(town, city, L.spacing, R, ctx.notes);
   const gIn = town[0];
   const gOut = town[town.length - 1];
   const gateOf = (road: number) => plan.gates.find((g) => g.road === road) ?? null;
@@ -253,7 +253,7 @@ export function planCityLoop(ctx: PlanContext, city: CityGround, plan: CityPlan,
  * smoothed afterwards gave back half of each move and never converged by a sharp kerb corner) and is resampled;
  * until none asks (at most `keepRounds` rounds). The ends (the gates) are held.
  */
-function keepOnStreet(town: Vec3[], city: CityGround, spacing: number, R: number): Vec3[] {
+function keepOnStreet(town: Vec3[], city: CityGround, spacing: number, R: number, notes: string[]): Vec3[] {
   const aim = CITY_LOOP.keepOff + CITY_LOOP.keepAim;
   const sig = CITY_LOOP.keepSigma;
   const reach = Math.ceil(3 * sig);
@@ -287,7 +287,10 @@ function keepOnStreet(town: Vec3[], city: CityGround, spacing: number, R: number
         if (Math.abs(v) > Math.abs(off[j])) off[j] = v;
       }
     }
-    if (!asked) break;
+    if (!asked) {
+      notes.push(`loop: kept on the street in ${round} rounds`);
+      return town;
+    }
     const out = town.slice();
     for (let j = 1; j + 1 < n; j++) {
       if (off[j] === 0) continue;
@@ -296,6 +299,10 @@ function keepOnStreet(town: Vec3[], city: CityGround, spacing: number, R: number
     }
     town = resample(out, false, spacing, R);
   }
+  // Out of rounds: how many knots are still nearer a kerb than keepOff (the line is kept as it is).
+  let near = 0;
+  for (let i = 1; i + 1 < town.length; i++) if (city.field(town[i]) < CITY_LOOP.keepOff) near++;
+  notes.push(`loop: kept on the street in ${CITY_LOOP.keepRounds} rounds, ${near} knots still nearer a kerb than ${CITY_LOOP.keepOff} m`);
   return town;
 }
 
