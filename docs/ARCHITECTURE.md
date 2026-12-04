@@ -476,6 +476,10 @@ has the calls in the order a game makes them.
 - The city plan is tested headless too: `plan.test.ts` (the same plan with every Math call a last bit off) and
   `city/sphere/sphere.test.ts`; `tools/city/measure.ts` measures how the big streets ride (least centre-line
   radius, most turn in 10 m, most turn at a junction) for `planet.mjs --streets`.
+- `npx tsx tools/buildings/probe.ts [from] [to]` builds the buildings of seeds 1 to 40 without a browser and
+  measures on each what `dev/buildings.html` checks on one planet: rays at every building's collider (and how far
+  the collider's hit is from the drawn mesh's), shared walls with gaps or doubled faces, and how far a footprint
+  stands outside its lot or into another below 2 m. It exits 1 when a seed is over a budget.
 - `dev/yard.html?unlock=start` rides with the starting tricks only (`all` by default); its `__game.debug` has the
   combo tracker, `applyStats(partial)` and `rocket(dv, seconds)`.
 - The `__game` types and the scripted input live in `src/game/testing.ts`.
