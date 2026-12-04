@@ -68,6 +68,7 @@ server/                         Node entry: HTTP + WebSocket, the rooms registry
 tools/                          tools/smoke.mjs and tools/smoke/: open the pages in a real browser and check them
                                 tools/artifact/: builds the game as a Claude artifact (docs/ARTIFACT.md)
                                 tools/city/: draws and measures city plans (planet.mjs, measure.ts)
+                                tools/playtest/: a bot plays whole rounds and checks the rules (see Testing)
 public/                         models, sounds, icons
 art/                            Blender sources and scripts
 docs/
@@ -522,7 +523,31 @@ has the calls in the order a game makes them.
   error or failed request, and rides the board through `window.__game`. Each page's checks are a module in
   `tools/smoke/`, listed in `tools/smoke/pages.mjs`; whoever changes what a page does extends its module.
   `--only=yard,title` runs some of them, `--dist` checks the build served from a sub-folder; screenshots land in
-  `tmp/smoke/`. Bounds are loose or relative to the yard, never today's exact speeds.
+  `tmp/smoke/`. Bounds are loose or relative to the yard, never today's exact speeds. Whole rounds played by a bot
+  are not part of the smoke test (a round takes minutes): that is `npm run playtest`, below.
+- `npm run playtest -- --seeds 1234,7 [--minutes 5] [--out tmp/playtest] [--shots] [--wall 150|off]`
+  (`tools/playtest/round.mjs`): a bot plays whole solo rounds (`?solo&terraform=1`) and the rules are checked as it
+  plays. Seeds are page seeds (`?seed=S`); round 1 is played on the world `mixSeed(S, 1)`, named beside it. It writes
+  `<out>/<seed>.json` (everything recorded) and `<out>/summary.md`: a table row a seed (tricks, banks, waves that hit,
+  kills, orbs taken / dropped / timed out / on a lot, level, deaths, water bails, longest grind), every line and the
+  numbers. `--shots` adds pictures every 20 s, at each death, water bail and the wall test. It exits 1 when a line
+  fails.
+- A line is a rule of `docs/GAME-DESIGN.md` with its numbers from `src/shared/rules`; it passes, or fails with the
+  round time and the place (latitude, longitude) of each failure: no page or console error; the round ends at 0:00 and
+  the next planet starts clean; enemies alive never above the aim, and waves keep coming while under it; standing still
+  20 s on a pavement 0.3 m from a lot (`--wall`, 2:30 by default) the waves still come and the enemies still move;
+  spitters from 0:45, brutes from 1:30; enemies spawn over the horizon; mercy; a level's cost; three different cards
+  that each change something; a respawn on the ground, clear of enemies, shielded; no enemy on a lot or in the sea;
+  every orb on ground a board can ride, a lot's clearance from every lot; at most two water bails in 20 s at one shore,
+  a water return off every lot and 3 m from the water, no bail for a dead rider; a grind no longer than the cap; no
+  combo open without a trick for longer than a capped grind and its link window; the HUD shows the state. What cannot
+  pass or fail is numbers: frames per 2 s, the heap, the chase camera pulled in / lifted / swung, seconds stunned and
+  airborne, what the bot did.
+- A minute of round takes about 45 s on a loaded desktop, a whole round three to four minutes. Two runs of one seed
+  play the same for the first ten seconds or so, then part, so the numbers of one run are one sample, not a replay.
+  `node tools/playtest/agree.mjs a.json b.json` says where two runs of a seed part; `node tools/playtest/judge.mjs
+  [--out dir]` judges recorded runs again after a change to the checks; `node tools/playtest/pair.mjs [--seconds
+  120]` puts two bots in one room on the real server and compares both pages' views every 2 s.
 - `src/shared` is tested headless with vitest: frame maths, rules, and the room driven by scripted bot players.
 - The game exposes `window.__game` (development and production):
   - `state()`: a plain JSON snapshot (phase, fps, the local skater's PM position, speed, grounded / grinding /

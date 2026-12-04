@@ -13,7 +13,8 @@
     "bots": "tsx server/bots.ts",
     "typecheck": "tsc --noEmit && tsc --noEmit -p src/shared/tsconfig.json",
     "test": "vitest run",
-    "smoke": "node tools/smoke.mjs"
+    "smoke": "node tools/smoke.mjs",
+    "playtest": "node tools/playtest/round.mjs"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
