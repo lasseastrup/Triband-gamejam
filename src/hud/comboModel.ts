@@ -16,7 +16,15 @@ export interface ComboInput {
   linkLeft: number | null;
   /** The link window's full length (`stats.linkWindow`). */
   linkFull: number;
+  /**
+   * Seconds before the line lets go of a grinding board (`tracker.grindLeft`: GRIND_MAX_SECONDS from the grind's
+   * start), or null/absent. In its last GRIND_WARNING_SECONDS the link bar shows it draining, urgent.
+   */
+  grindLeft?: number | null;
 }
+
+/** The grind's end is shown this long before it comes (the link bar, urgent, draining to the pop). */
+export const GRIND_WARNING_SECONDS = 2;
 
 export type ComboPhase = 'idle' | 'live' | 'banked' | 'bailed';
 export type ComboSize = 'l' | 'm' | 's';
@@ -84,9 +92,9 @@ export interface ComboView {
   base: number;
   multiplier: number;
   total: number;
-  /** Link window left, 0..1, or null while a trick is under way. */
+  /** Link window left, 0..1, or null while a trick is under way; in a grind's last GRIND_WARNING_SECONDS, that time left. */
   link: number | null;
-  /** The last third of the link window. */
+  /** The last third of the link window, or a grind about to end. */
   urgent: boolean;
   grade: Grade | null;
   /** The banked total beat the round's best. */
@@ -105,6 +113,8 @@ export class ComboModel {
   private multiplier = 0;
   private total = 0;
   private link: number | null = null;
+  /** A grind in its last GRIND_WARNING_SECONDS: the line is about to let go of the board. */
+  private grindEnding = false;
   private grade: Grade | null = null;
   private best = false;
   private bestKnown = 0;
@@ -181,6 +191,9 @@ export class ComboModel {
     this.multiplier = s.multiplier;
     this.total = s.total;
     this.link = input.linkLeft === null ? null : clamp01(input.linkLeft / Math.max(1e-6, input.linkFull));
+    const grindLeft = input.grindLeft ?? null;
+    this.grindEnding = grinding && grindLeft !== null && grindLeft <= GRIND_WARNING_SECONDS;
+    if (this.grindEnding) this.link = clamp01(grindLeft! / GRIND_WARNING_SECONDS);
     if (tricks.length > before && before > 0) events.push('trick');
     if (this.multiplier > mult + 1e-9 && before > 0) events.push('mult');
     const newKey = this.all.map((p) => `${p.label}:${p.decayed ? Math.round(p.share * 100) : 1}:${p.live ? 1 : 0}`).join('|');
@@ -237,7 +250,7 @@ export class ComboModel {
       multiplier: this.multiplier,
       total: this.total,
       link: this.phase === 'live' ? this.link : null,
-      urgent: this.phase === 'live' && this.link !== null && this.link < 1 / 3,
+      urgent: this.phase === 'live' && this.link !== null && (this.grindEnding || this.link < 1 / 3),
       grade: this.grade,
       best: this.best,
       version: this.version,
@@ -251,6 +264,7 @@ export class ComboModel {
     this.endedKey = this.lastKey;
     this.endedCount = this.lastCount;
     this.link = null;
+    this.grindEnding = false;
   }
 
   /** Picks the type size by the whole string's length, then keeps the newest tricks that fit the width. */

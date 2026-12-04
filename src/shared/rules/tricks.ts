@@ -27,6 +27,13 @@ export const GRIND_POINTS_PER_SECOND = 120;
  * block) never ends, and standing on one is not a trick.
  */
 export const GRIND_PAID_SECONDS = 8;
+/**
+ * A grind lasts this long at most (its GRIND_PAID_SECONDS and 4 more): then the line lets go of the board, which pops
+ * off as from a jump (no trick for the pop) and the link window runs. A closed line (a bowl's coping, a kerb round a
+ * block) would otherwise never end. The tracker never reports more; the room takes this and a second
+ * (COMBO_LIMITS.maxGrindSeconds).
+ */
+export const GRIND_MAX_SECONDS = 12;
 export const AIR_POINTS_PER_METRE = 100;
 /** A grind shorter than this earns no duration bonus (Featherless's `_minGrindSeconds`). */
 export const MIN_GRIND_SECONDS = 0.15;

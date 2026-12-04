@@ -28,6 +28,7 @@ import {
   trickLabel,
   trickPoints,
   COMBO_LIMITS,
+  GRIND_MAX_SECONDS,
   GRIND_PAID_SECONDS,
   waveDamageAt,
   xpForLevel,
@@ -53,16 +54,19 @@ describe('tricks', () => {
     for (const t of TRICKS) if (!t.start) expect(unlockable.has(t.id)).toBe(true);
   });
 
-  it('pays a grind for its first 8 seconds, and a grind as long as the room takes still banks', () => {
+  it('pays a grind for its first 8 seconds; a grind lasts 12 s at most and the room takes no more than that and a second', () => {
     expect(GRIND_PAID_SECONDS).toBe(8);
     expect(trickPoints(tr('50-50', 0, 8))).toBe(150 + 960);
-    // A closed rail never ends: past 8 s the pay stops growing.
-    expect(trickPoints(tr('50-50', 0, 12))).toBe(150 + 960);
-    expect(trickPoints(tr('Smith', 0, COMBO_LIMITS.maxGrindSeconds))).toBe(225 + 960);
-    // The tracker reports at most maxGrindSeconds, which the room takes (a 40 s grind is reported as 30 s).
+    // Past 8 s the pay stops growing; at 12 s the line lets go of the board (its 8 paid seconds and 4 more).
+    expect(GRIND_MAX_SECONDS).toBe(12);
+    expect(trickPoints(tr('50-50', 0, GRIND_MAX_SECONDS))).toBe(150 + 960);
+    // The room's limit is the cap and a second of slack, in place of 30 s.
+    expect(COMBO_LIMITS.maxGrindSeconds).toBe(GRIND_MAX_SECONDS + 1);
     const start = new Set(['Ollie', '50-50']);
-    expect(comboProblem([tr('Ollie'), tr('50-50', 0, COMBO_LIMITS.maxGrindSeconds)], start, 41)).toBeNull();
-    expect(comboProblem([tr('Ollie'), tr('50-50', 0, 40)], start, 41)).toBe('seconds out of range');
+    expect(comboProblem([tr('Ollie'), tr('50-50', 0, GRIND_MAX_SECONDS)], start, 41)).toBeNull();
+    expect(comboProblem([tr('Ollie'), tr('50-50', 0, GRIND_MAX_SECONDS + 1)], start, 41)).toBeNull();
+    expect(comboProblem([tr('Ollie'), tr('50-50', 0, GRIND_MAX_SECONDS + 1.5)], start, 41)).toBe('seconds out of range');
+    expect(comboProblem([tr('Ollie'), tr('50-50', 0, 30)], start, 41)).toBe('seconds out of range');
   });
 
   it('prices and names tricks like the design', () => {
@@ -118,7 +122,7 @@ describe('combo', () => {
     expect(comboProblem([tr('kickflip', 0, 2)], start, 3)).not.toBeNull();
     expect(comboProblem([tr('Ollie', 0, 0, 3)], start, 3)).not.toBeNull();
     expect(comboProblem([tr('Spin', 90)], start, 3)).not.toBeNull();
-    expect(comboProblem([tr('50-50', 0, 20)], start, 1)).toBe('too fast');
+    expect(comboProblem([tr('50-50', 0, 10)], start, 1)).toBe('too fast');
     expect(comboProblem(Array.from({ length: 41 }, () => tr('Ollie')), start, 100)).not.toBeNull();
   });
 });

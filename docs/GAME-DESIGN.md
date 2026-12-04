@@ -63,10 +63,14 @@ heelflip, ↓↑ 360 shove-it, ←·← double kickflip, →·→ double heelfli
 
 Base points (before repeats decay within a combo): ollie 50, flip 200, varial 350, big flip 600, a 180 of spin 150,
 a grind 150 to 225 by style (50-50 and boardslide 150, 5-0 and nosegrind 175, noseslide and tailslide 200, smith and
-crooked 225) plus 120 per second for its first 8 seconds (a closed rail, a bowl's coping or a kerb round a
-block, never ends: what you stand on past that earns nothing more, and the combo still banks; a grind is never
-reported as longer than 30 s, the most the room takes), air off a transition 300 plus 100 per metre. A repeat within one combo is worth
-75 % of the last time. Link window 1.6 s.
+crooked 225) plus 120 per second for its first 8 seconds, air off a transition 300 plus 100 per metre. **A grind
+lasts 12 seconds at most** (its 8 paid seconds and 4 more): then the line lets go of the board, as a closed one (a
+bowl's coping, a kerb round a block) otherwise never would. The rider pops off it as if they had jumped (off a kerb
+round a block onto the street, off a bowl's coping into the bowl, off an open rail where the stick is held), with no
+trick scored for the pop; the sparks stop and the link window runs as after any grind, so the combo banks unless
+something else is landed in time. In the grind's last 2 seconds the combo's link bar shows the time left, draining
+and blinking. You may grind again at once, the same line too: a new grind, and a repeat in the combo. The room takes
+no grind reported longer than 13 s. A repeat within one combo is worth 75 % of the last time. Link window 1.6 s.
 
 **A kerb takes your board only when you put it there.** In town there is a kerb on both sides of every street, so
 rolling close to one, or off the pavement over its edge, never starts a grind. Pop onto it (an ollie, a jump off a

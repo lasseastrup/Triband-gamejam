@@ -11,9 +11,11 @@ import type { RoundPhase, Stats } from './rules';
 
 /**
  * A mismatch is refused at `hello`. 2: `RoundInfo` says whether the world is poured and its fingerprint, and names
- * the next round's world once the room has built it (`next`, and the `next` message during the results).
+ * the next round's world once the room has built it (`next`, and the `next` message during the results). 3: a grind
+ * lasts 12 s at most (GRIND_MAX_SECONDS) and the room refuses a combo holding a longer one, so a page with the older
+ * rule is turned away at `hello` instead of losing its combos.
  */
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 /** What a game server answers as `game` on `/health`, so a client can tell it from anything else on the origin. */
 export const GAME_ID = 'shred-planet';

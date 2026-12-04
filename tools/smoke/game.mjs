@@ -10,7 +10,7 @@
 //   with enemies never in the sea, a fight on the city's big plaza (world.openGround) with orbs on dry ground and one taken, night on the Loop.
 // city (?terraform=1, ?calm): the title's planet shows its city; the round's as many buildings as lots, a street between
 //   fronts ridden with no slam, a wall met at speed is a slam and never ridden into; a grind is paid its first 8 s and a
-//   40 s one banks.
+//   40 s one banks; a real grind round a closed kerb ends by itself at 12 s, lands rolling and banks.
 // respawn (?calm): the second after a respawn is the same ride whatever came before it; respawns leave nothing behind.
 // sea (?calm: no enemies): riding into the sea puts you back on the shore, alive.
 // phone (844 x 390, touch): Play by a tap, the touch controls show, the Action button ollies, a card picked by a tap,
@@ -1178,9 +1178,8 @@ async function city(browser, base) {
     }
     await tick(page, 1000);
 
-    // The grind rule, through this match's tracker and the room: a 50-50 that lasted 8, 12 and 40 s (a closed rail never
-    // ends), each run in one go on a board standing on a rail, then the link window: the room pays the same for all three.
-    // (The grind's ticks are run straight into the tracker: a real 40 s grind round a coping is the planet smoke's.)
+    // The grind rule, through this match's tracker and the room: a 50-50 that lasted 8, 12 and 40 s (the tracker reports
+    // 12 s at most: the board itself is made to leave the line then, below), each run in one go on a board standing on a rail, then the link window: the room pays the same for all three.
     const paid = [];
     for (const seconds of [8, 12, 40]) {
       // Standing still in the street's middle (not by a kerb, whose rail the board could be grinding for real). The room
@@ -1209,9 +1208,85 @@ async function city(browser, base) {
       paid.push({ seconds, ...live, banks: s.counts.banks - before.counts.banks, paid: s.counts.roomPaid - before.counts.roomPaid, ok: !!after });
     }
     const [p8, p12, p40] = paid;
-    if (paid.every((x) => x.already === 0) && p8.paid > 0 && p12.paid === p8.paid && p40.paid === p8.paid && p40.banks === 1 && p40.reported <= 30 && p40.atEnd <= 30) {
+    if (paid.every((x) => x.already === 0) && p8.paid > 0 && p12.paid === p8.paid && p40.paid === p8.paid && p40.banks === 1 && p40.reported <= 12 && p40.atEnd <= 12) {
       c.pass(`a grind is paid its first 8 s: the room paid ${p8.paid} for 8 s, ${p12.paid} for 12 s and ${p40.paid} for 40 s (it banked; the tracker reported ${p40.reported.toFixed(1)} s live and ${p40.atEnd} s at its end)`);
     } else c.fail(`the grind rule: ${JSON.stringify(paid)}`);
+    // A grind lasts 12 s at most (GRIND_MAX_SECONDS), for real: the board dropped 0.5 m onto a closed kerb (a straight
+    // stretch of the nearest kerb round a block) along it at 5 m/s and left alone. At 12 s the line lets go: the board
+    // pops off (grindEnd jumped, no ollie), lands rolling with no bail, and the combo banks a link window after the
+    // landing, paid by the room. Dropped on again, it grinds again.
+    const cap = await debug(page, () => {
+      const D = window.__game.debug;
+      const m = D.game.match, sk = D.skater(), park = sk.world.park, tr = m.tracker;
+      const here = sk.boardPM;
+      let best = null;
+      for (const r of park.railList) {
+        if (!r.closed || !r.kerb) continue;
+        const p = r.pm.points;
+        const j = Math.max(2, Math.ceil(2 / (r.length / p.length)));
+        for (let k = j; k + j < p.length; k++) {
+          const a = p[k].clone().sub(p[k - j]), b = p[k + j].clone().sub(p[k]);
+          if (a.angleTo(b) > 0.06) continue;
+          const d = (p[k].x - here[0]) ** 2 + (p[k].y - here[1]) ** 2 + (p[k].z - here[2]) ** 2;
+          if (!best || d < best.d) best = { d, r, k, j };
+        }
+      }
+      if (!best) return null;
+      const { r, k, j } = best;
+      const q = r.pm.points[k], dir = q.clone().normalize(), tan = r.pm.points[k + j].clone().sub(q);
+      tan.addScaledVector(dir, -tan.dot(dir)).normalize();
+      const C = (window.__grindCap = { log: [], banks: [], bails: [], drop: { pm: dir.clone().multiplyScalar(q.length() + 0.5).toArray(), heading: tan.toArray() } });
+      const tick = sk.tick;
+      const onBank = tr.onBank, onBail = tr.onBail;
+      C.restore = () => { delete sk.tick; tr.onBank = onBank; tr.onBail = onBail; };
+      sk.tick = () => {
+        const ev = tick.call(sk);
+        for (const e of ev) if (['grindStart', 'grindEnd', 'land', 'ollie'].includes(e.type)) C.log.push({ t: sk.time - C.t0, type: e.type, seconds: e.seconds, jumped: e.jumped, rail: e.type === 'grindStart' ? e.rail : undefined });
+        return ev;
+      };
+      tr.onBank = (t) => { C.banks.push({ t: sk.time - C.t0, tricks: t.map((x) => ({ id: x.id, seconds: x.seconds })) }); onBank?.(t); };
+      tr.onBail = (why, lost) => { C.bails.push({ t: sk.time - C.t0, why }); onBail?.(why, lost); };
+      sk.placeAt(C.drop.pm, C.drop.heading, 5);
+      m.session.bail(true);
+      C.t0 = sk.time;
+      return { rail: r.name, metres: Math.round(r.length) };
+    });
+    if (!cap) c.fail('the grind cap: no closed kerb near the street');
+    else {
+      before = await state(page);
+      await tick(page, 13000);
+      await shoot(page, 'game-grind-cap-13s.png');
+      await tick(page, 3500);
+      s = await state(page);
+      const run = await debug(page, () => {
+        const C = window.__grindCap;
+        const D = window.__game.debug, sk = D.skater();
+        // Dropped on again: grinds again.
+        C.again = C.log.length;
+        sk.placeAt(C.drop.pm, C.drop.heading, 3);
+        D.game.match.session.bail(true);
+        return { log: C.log.slice(), banks: C.banks.slice(), bails: C.bails.slice() };
+      });
+      await tick(page, 1500);
+      const again = await debug(page, () => {
+        const C = window.__grindCap;
+        const out = { grinding: window.__game.debug.skater().grinding, log: C.log.slice(C.again) };
+        C.restore();
+        return out;
+      });
+      const r2 = (x) => Math.round(x * 100) / 100;
+      const start = run.log.find((e) => e.type === 'grindStart');
+      const end = run.log.find((e) => e.type === 'grindEnd');
+      const landing = end && run.log.find((e) => e.type === 'land' && e.t > end.t);
+      const bank = run.banks[0];
+      const text = `${cap.rail} (${cap.metres} m round): grind from ${start ? r2(start.t) : '-'} s, ended ${end ? `${r2(end.seconds)} s in${end.jumped ? ', a pop' : ''} at ${r2(end.t)} s` : 'never'}, landed ${landing ? r2(landing.t) : 'never'} s, banked ${bank ? `${bank.tricks.map((x) => `${x.id} ${r2(x.seconds)} s`).join(', ')} at ${r2(bank.t)} s` : 'never'}, the room paid ${s.counts.roomPaid - before.counts.roomPaid}; after the pop ${end ? run.log.filter((e) => e.t > end.t).map((e) => `${e.type}${e.rail ? ' ' + e.rail : ''}@${r2(e.t)}`).join(' ') || 'nothing' : '-'}; ollies ${run.log.filter((e) => e.type === 'ollie').length}, bails ${run.bails.length ? JSON.stringify(run.bails) : 'none'}; dropped on again: ${again.grinding ? 'grinding' : 'not grinding'}`;
+      const ok =
+        start && end && end.jumped && end.seconds >= 11.9 && end.seconds <= 12.2 && end.t - start.t <= 12.2 && landing && landing.t - end.t < 2 &&
+        !run.log.some((e) => e.type === 'grindStart' && e.t > end.t) && bank && bank.tricks.length === 1 && Math.abs(bank.tricks[0].seconds - 12) < 0.05 && Math.abs(bank.t - landing.t - 1.6) < 0.15 &&
+        s.counts.roomPaid > before.counts.roomPaid && run.bails.length === 0 && !run.log.some((e) => e.type === 'ollie') &&
+        again.grinding && again.log.some((e) => e.type === 'grindStart');
+      (ok ? c.pass : c.fail)(`a grind lasts 12 s at most, for real: ${text}`);
+    }
     // Night in a street: the street nearest the point farthest from the sun, facing along it.
     const dark = await page.evaluate(() => {
       const P = window.__city;

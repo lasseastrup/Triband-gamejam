@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { scoreCombo, STARTING_TRICKS, type ComboTrick } from '../shared/rules';
 import { gestureText, GESTURES, trickRows, unlockedBy } from './catalog';
-import { CHAR_EM, ComboModel, fitNewest, gradeOf, GRADES, HOLD, type ComboInput } from './comboModel';
+import { CHAR_EM, ComboModel, fitNewest, gradeOf, GRADES, GRIND_WARNING_SECONDS, HOLD, type ComboInput } from './comboModel';
 import { countdownNumber, formatClock, formatCompact, formatMult, formatPoints, ordinal, shortName } from './format';
 import { OfferModel } from './offerModel';
 import { KeyedPool, RingPool } from './pool';
@@ -143,6 +143,22 @@ describe('combo model', () => {
     m.set(input([tr('Ollie')], 0.5));
     expect(m.view().link).toBeCloseTo(0.3125);
     expect(m.view().urgent).toBe(true);
+  });
+
+  it('warns of a grind about to end in its last GRIND_WARNING_SECONDS: the link bar drains to the pop, urgent', () => {
+    const m = new ComboModel();
+    const grind = (seconds: number, grindLeft: number | null) => m.set({ ...input([tr('Ollie'), tr('50-50', 0, seconds)], null), grindLeft });
+    grind(9, 3);
+    expect(m.view().link).toBeNull();
+    expect(m.view().urgent).toBe(false);
+    grind(10.5, 1.5);
+    expect(m.view().pieces.at(-1)!.live).toBe(true);
+    expect(m.view().link).toBeCloseTo(1.5 / GRIND_WARNING_SECONDS);
+    expect(m.view().urgent).toBe(true);
+    // Off the line, landed: the link window as after any grind.
+    m.set({ ...input([tr('Ollie'), tr('50-50', 0, 12)], 1.6), grindLeft: null });
+    expect(m.view().link).toBe(1);
+    expect(m.view().urgent).toBe(false);
   });
 
   it('keeps the newest tricks when the string gets long, and shrinks the type first', () => {

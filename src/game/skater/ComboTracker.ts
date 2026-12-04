@@ -9,6 +9,7 @@
  *   tracker.onBail = (reason) => hud.comboBailed();       // 'catch' | 'slam' | whatever bail(reason) was given
  *   // every fixed tick, after the board stepped and the world stepped, with that tick's board events:
  *   tracker.step(dt, board, events);
+ *   if (tracker.grindOver) skater.leaveGrind();           // the grind's time is up: the line lets go of the board
  *   hud.setCombo(tracker.tricks.length ? { tricks: tracker.tricks, score, linkLeft: tracker.linkLeft, linkFull: tracker.linkWindow } : null);
  *   tracker.bail('water');                                // from outside: water, death
  *   if (tracker.stunned) ...                              // COMBO.bailStun seconds after any bail (see GatedInput)
@@ -19,7 +20,9 @@
  *   `state.airborne`, which upstream does not do);
  * - a vert pop: `VertAir` with its spin and its metres over the lip (vertLanded);
  * - a grind: its style name, once it has lasted MIN_GRIND_SECONDS (Featherless's StepGrind), its seconds growing
- *   while it lasts and set to the board's own count when it ends.
+ *   while it lasts and set to the board's own count when it ends, never more than GRIND_MAX_SECONDS. At that cap
+ *   `grindOver` asks the game to make the board leave the line (LocalSkater.leaveGrind: a pop off it, whose air scores
+ *   nothing; the link window runs after it as after any grind); `grindLeft` counts down to it, for the HUD's warning.
  * The air's trick lands when the board comes down on its wheels or onto a rail. Landing on the ground (or rolling off
  * a rail's end) starts the link window: `linkWindow` seconds on the ground, not grinding, to pop the next trick.
  *
@@ -30,8 +33,8 @@
  *
  * No DOM, no three.js: the board is read through `TrackerBoard` and the events as plain objects.
  */
-import { COMBO, COMBO_LIMITS } from '../../shared/rules/combo';
-import { MIN_GRIND_SECONDS, type ComboTrick } from '../../shared/rules/tricks';
+import { COMBO } from '../../shared/rules/combo';
+import { GRIND_MAX_SECONDS, MIN_GRIND_SECONDS, type ComboTrick } from '../../shared/rules/tricks';
 
 /** What the tracker reads of the vendored board. */
 export interface TrackerBoard {
@@ -101,6 +104,23 @@ export class ComboTracker {
   get linkLeft(): number | null {
     if (!this.list.length || this.air || this.grinding || this.link === Infinity) return null;
     return Math.max(0, this.link);
+  }
+
+  /**
+   * Seconds left before the line lets go of the board (GRIND_MAX_SECONDS from the grind's start), or null when no
+   * grind is counting.
+   */
+  get grindLeft(): number | null {
+    if (!this.grinding) return null;
+    const seconds = this.pendingGrind?.seconds ?? this.liveGrind?.seconds;
+    if (seconds == null) return null;
+    const left = GRIND_MAX_SECONDS - seconds;
+    return left > 1e-6 ? left : 0;
+  }
+
+  /** The grind has lasted GRIND_MAX_SECONDS: the game makes the board leave the line (LocalSkater.leaveGrind). */
+  get grindOver(): boolean {
+    return this.grindLeft === 0;
   }
 
   get stunned(): boolean {
@@ -258,9 +278,9 @@ export class ComboTracker {
 }
 
 /**
- * A grind's seconds as reported: never more than the room takes (`COMBO_LIMITS.maxGrindSeconds`), so a grind round a
- * closed rail still banks (it is paid for its first GRIND_PAID_SECONDS anyway) instead of the whole combo being refused.
+ * A grind's seconds as reported: never more than GRIND_MAX_SECONDS (the board leaves the line then; its own count at
+ * the end is a tick or two over), which the room takes with a second to spare (`COMBO_LIMITS.maxGrindSeconds`).
  */
 function grindSeconds(seconds: number): number {
-  return Math.min(seconds, COMBO_LIMITS.maxGrindSeconds);
+  return Math.min(seconds, GRIND_MAX_SECONDS);
 }

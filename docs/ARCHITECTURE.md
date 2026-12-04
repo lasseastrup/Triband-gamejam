@@ -379,7 +379,13 @@ What the roguelike adds to the local board, kept out of the vendored files where
   picked, the nearest unlocked one is.
 - **`ComboTracker`** reads the running combo off the board's events with upstream `TrickScorer`'s rules and hands it
   out as data (`ComboTrick[]`): `step(dt, board, events)` every fixed tick, `tricks`, `linkLeft`, `onBank`,
-  `onBail`. The score is always `scoreCombo(tracker.tricks, stats.multGrowth)`, the function the room runs.
+  `onBail`. The score is always `scoreCombo(tracker.tricks, stats.multGrowth)`, the function the room runs. A grind
+  is never reported longer than `GRIND_MAX_SECONDS` (12): `grindLeft` counts down to it (the HUD's warning in the
+  last 2 s), and at the cap `grindOver` holds and the match calls `LocalSkater.leaveGrind()`, which asks the vendored
+  grind for its own jump-off (grind.js's exit fields, performed on the board's next tick; off a closed line toward
+  the lower side, the street or the bowl): `grindEnd` with `jumped` and no `ollie`, so the pop scores nothing and the
+  link window runs after the landing. The room takes grinds up to `COMBO_LIMITS.maxGrindSeconds`, the cap and a
+  second.
 - **Bails** lose the combo and stun the board for `COMBO.bailStun`: a flip caught too early, a slam (an `impact`
   whose `closing` speed along the wall's normal is `COMBO.slamSpeed` or more: a wall head-on at full speed is one, a
   glance is not), and `bail(reason)` from outside (water, death). `GatedInput` makes the input neutral while a

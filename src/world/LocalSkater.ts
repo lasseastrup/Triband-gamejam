@@ -1,6 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import * as THREE from 'three';
 import { packBoard } from '../skate/mirror.js';
+import { GRIND } from '../skate/tuning.js';
 import type { App } from '../app/App';
 import type { InputSource } from '../game/input/Input';
 import { SkaterRig, type BoardEvent } from '../rider/SkaterRig';
@@ -14,6 +15,10 @@ import { PHYSICS_DT, type PlanetWorld } from './PlanetWorld';
 /** The board's fixed tick is the physics step (PHYSICS_DT); at most this many run per frame (TUNING.maxSteps). */
 const TICK = PHYSICS_DT;
 const MAX_TICKS = 5;
+/** leaveGrind looks at the ground this far either side of the line (metres) for the lower, open side. */
+const SIDE_PROBE = 1.5;
+/** leaveGrind pops the board this far off a kerb (radians): clear of it, not across the street onto the far kerb. */
+const KERB_POP_ANGLE = (20 * Math.PI) / 180;
 
 /** The sun in the skater's flat frame: high, behind and a little left of where the skater first faces (+Z). */
 const SUN_F = new THREE.Vector3(-0.35, 0.82, -0.46).normalize();
@@ -324,6 +329,47 @@ export class LocalSkater {
 
   get grinding(): boolean {
     return !!this.rig.board.state.isGrinding;
+  }
+
+  /**
+   * The line lets go of the board (the grind's time is up: GRIND_MAX_SECONDS, ComboTracker.grindOver). The board's
+   * next tick pops it off as the jump off a rail does: the vendored grind's own exit (grind.js `update` asks for it
+   * the same way when the action button is let go; `fixedStep` performs it), at the uncharged jump's up speed. That
+   * pushes `grindEnd` with `jumped` and no `ollie`, so the pop scores no trick, and the board is off the line for the
+   * arc (grind.js's re-grab cooldown). Off a closed line (a bowl's coping, a kerb round a block) it pops square to the
+   * line to the side whose ground is lower SIDE_PROBE away: off a kerb onto the carriageway, KERB_POP_ANGLE off the
+   * line; off a coping into the bowl, square to it (the jump makes that its widest, 60°). Off an open rail, or where
+   * both sides are level, it goes where the stick was held, as a jump does. What was tried: away from the loop's middle
+   * (off seed 7's coping the board rolled over the deck into the sea; a city kerb loop may hold the street, not the
+   * block); 60° off a kerb (seed 1234: across a narrow street in the air onto the far kerb, a new grind); 20° off a
+   * coping (back onto the coping, a new grind).
+   */
+  leaveGrind(): void {
+    const g = this.rig.board.grind;
+    if (!g.grinding || g.exitRequested) return;
+    const out = g.heldJumpStick();
+    const rail = g.rail as { closed: boolean; kerb: boolean } | null;
+    if (rail?.closed) {
+      const travel = this.rig.board.state.grindTravel as THREE.Vector3;
+      const along = new THREE.Vector3(travel.x, 0, travel.z);
+      const side = new THREE.Vector3(-travel.z, 0, travel.x);
+      if (side.lengthSq() > 1e-8) {
+        along.normalize();
+        side.normalize();
+        const p = this.rig.board.chassis.position;
+        const ground = (sign: number): number => {
+          const at = toPlanet(this.frame, [p.x + side.x * sign * SIDE_PROBE, p.y, p.z + side.z * sign * SIDE_PROBE]);
+          return this.world.world.groundRadius(normalize(at));
+        };
+        const lift = ground(1) - ground(-1);
+        const angle = rail.kerb ? KERB_POP_ANGLE : Math.PI / 2;
+        if (Math.abs(lift) > 0.02) out.copy(along).multiplyScalar(Math.cos(angle)).addScaledVector(side, (lift < 0 ? 1 : -1) * Math.sin(angle));
+      }
+    }
+    g.exitRequested = true;
+    g.exitIsJump = true;
+    g.exitJumpUpSpeed = (GRIND as unknown as { minJumpUpSpeed: number }).minJumpUpSpeed;
+    g.exitHeldDir.copy(out);
   }
 
   /** The protocol's state report (`s.d`): PM position, speed, frame, flags. */

@@ -213,7 +213,7 @@ export class Match {
   private statsKey = '';
   private comboKey = '';
   private comboScore: ComboScore | null = null;
-  private readonly comboInput: { tricks: readonly ComboTrick[]; score: ComboScore; linkLeft: number | null; linkFull: number } = { tricks: [], score: scoreCombo([], 1), linkLeft: null, linkFull: 0 };
+  private readonly comboInput: { tricks: readonly ComboTrick[]; score: ComboScore; linkLeft: number | null; linkFull: number; grindLeft: number | null } = { tricks: [], score: scoreCombo([], 1), linkLeft: null, linkFull: 0, grindLeft: null };
   /** Lets the board's SkateAudio go from the Sfx mute. */
   private releaseAudio: (() => void) | null = null;
   /** The bear whose Head bone `head` is (your rider changes with the round view). */
@@ -739,6 +739,8 @@ export class Match {
     const events = view.skater.tick();
     const before = this.tracker.tricks.length;
     this.tracker.step(TICK, board as unknown as TrackerBoard, events as readonly TrackerEvent[]);
+    // A grind lasts GRIND_MAX_SECONDS at most: then the line lets go of the board (it pops off on the next tick).
+    if (this.tracker.grindOver) view.skater.leaveGrind();
     const n = this.tracker.tricks.length;
     // A trick landed in the running combo: a tick that climbs with the multiplier (1, then + multGrowth each).
     if (n > before) this.host.sfx.trick(1 + (n - 1) * this.stats.multGrowth);
@@ -802,6 +804,7 @@ export class Match {
     c.score = this.comboScore;
     c.linkLeft = this.tracker.linkLeft;
     c.linkFull = this.tracker.linkWindow;
+    c.grindLeft = this.tracker.grindLeft;
     hud.setCombo(c);
   }
 

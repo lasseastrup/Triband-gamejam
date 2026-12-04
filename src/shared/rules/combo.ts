@@ -3,7 +3,7 @@
  * when the link window runs out the combo is banked as points × multiplier. `scoreCombo` is THE scoring function:
  * the client's HUD and the room both call it on the same list of tricks, so they always agree.
  */
-import { spinsOf, trickDef, trickLabel, trickPoints, type ComboTrick } from './tricks';
+import { GRIND_MAX_SECONDS, spinsOf, trickDef, trickLabel, trickPoints, type ComboTrick } from './tricks';
 
 export const COMBO = {
   /** Seconds after landing to start the next trick, before upgrades. */
@@ -25,8 +25,8 @@ export const COMBO = {
 export const COMBO_LIMITS = {
   maxTricks: 40,
   maxSpin: 1800,
-  /** The tracker never reports a grind longer than this (it is paid for GRIND_PAID_SECONDS anyway). */
-  maxGrindSeconds: 30,
+  /** The longest grind taken: GRIND_MAX_SECONDS (the tracker never reports more) and a second of slack. */
+  maxGrindSeconds: GRIND_MAX_SECONDS + 1,
   maxAirMetres: 30,
   /** No air trick takes less than this from pop to landing. */
   minAirSeconds: 0.3,

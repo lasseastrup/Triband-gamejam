@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { COMBO, COMBO_LIMITS } from '../../shared/rules/combo';
-import { MIN_GRIND_SECONDS, type ComboTrick } from '../../shared/rules/tricks';
+import { GRIND_MAX_SECONDS, MIN_GRIND_SECONDS, type ComboTrick } from '../../shared/rules/tricks';
 import { ComboTracker, type TrackerEvent } from './ComboTracker';
 
 const DT = 0.02;
@@ -130,15 +130,77 @@ describe('ComboTracker', () => {
     expect(r.tracker.linkLeft).not.toBeNull();
   });
 
-  it('never reports a grind longer than the room takes: a 40 s grind round a closed rail is 30 s, live and at its end', () => {
+  it('a grind lasts GRIND_MAX_SECONDS at most: grindLeft counts down, then grindOver asks the board to leave the line', () => {
+    const r = rig();
+    expect(r.tracker.grindLeft).toBeNull();
+    expect(r.tracker.grindOver).toBe(false);
+    r.board.state.isGrinding = true;
+    r.tick([{ type: 'grindStart', style: '50-50' }]);
+    // Not yet a trick (MIN_GRIND_SECONDS), but already counting down.
+    expect(r.tracker.grindLeft).toBeCloseTo(GRIND_MAX_SECONDS - DT, 5);
+    r.tick([], Math.round(10 / DT) - 1);
+    expect(r.tracker.grindLeft).toBeCloseTo(GRIND_MAX_SECONDS - 10, 5);
+    expect(r.tracker.grindOver).toBe(false);
+    r.tick([], Math.round(2 / DT));
+    expect(r.tracker.grindOver).toBe(true);
+    expect(r.tracker.grindLeft).toBe(0);
+    // A board that has not left yet earns nothing more: the seconds stop at the cap, which the room takes.
+    r.tick([], 50);
+    expect(r.tracker.tricks[0].seconds).toBe(GRIND_MAX_SECONDS);
+    expect(GRIND_MAX_SECONDS).toBeLessThanOrEqual(COMBO_LIMITS.maxGrindSeconds);
+    // The board's own count at its end is a tick or more over: capped too.
+    r.board.state.isGrinding = false;
+    r.board.state.anyProbeGrounded = false;
+    r.tick([{ type: 'grindEnd', style: '50-50', seconds: GRIND_MAX_SECONDS + 1, jumped: true }]);
+    expect(r.tracker.tricks[0].seconds).toBe(GRIND_MAX_SECONDS);
+    expect(r.tracker.grindLeft).toBeNull();
+    expect(r.tracker.grindOver).toBe(false);
+  });
+
+  it('the line letting go: the pop scores nothing, the link window runs from the landing and the combo banks', () => {
+    const r = rig();
+    r.tick([{ type: 'ollie', trick: null }]);
+    r.air(20);
+    r.board.state.isGrinding = true;
+    r.tick([{ type: 'grindStart', style: 'Boardslide' }]);
+    r.tick([], Math.ceil(GRIND_MAX_SECONDS / DT));
+    expect(r.tracker.grindOver).toBe(true);
+    // The board pops off (grind.js's jump-off: grindEnd jumped, no ollie event), flies a second, lands rolling.
+    r.board.state.isGrinding = false;
+    r.board.state.anyProbeGrounded = false;
+    r.tick([{ type: 'grindEnd', style: 'Boardslide', seconds: GRIND_MAX_SECONDS + DT, jumped: true }]);
+    expect(r.tracker.linkLeft).toBeNull();
+    r.air(50);
+    r.land();
+    expect(r.tracker.tricks).toEqual([
+      { id: 'Ollie', spin: 0, seconds: 0, metres: 0 },
+      { id: 'Boardslide', spin: 0, seconds: GRIND_MAX_SECONDS, metres: 0 },
+    ]);
+    expect(r.tracker.linkLeft).toBeCloseTo(COMBO.linkWindow - DT, 5);
+    r.tick([], ticks(COMBO.linkWindow));
+    expect(r.banked).toHaveLength(1);
+    expect(r.banked[0].map((t) => t.id)).toEqual(['Ollie', 'Boardslide']);
+    expect(r.bails).toEqual([]);
+  });
+
+  it('a rider may grind again at once, the same line too: a new grind with its own 12 s, a repeat in the combo', () => {
     const r = rig();
     r.board.state.isGrinding = true;
-    r.tick([{ type: 'grindStart', style: '50-50' }], Math.round(40 / DT));
-    expect(r.tracker.tricks.map((t) => t.id)).toEqual(['50-50']);
-    expect(r.tracker.tricks[0].seconds).toBe(COMBO_LIMITS.maxGrindSeconds);
+    r.tick([{ type: 'grindStart', style: '50-50' }], ticks(GRIND_MAX_SECONDS));
+    expect(r.tracker.grindOver).toBe(true);
     r.board.state.isGrinding = false;
-    r.tick([{ type: 'grindEnd', style: '50-50', seconds: 40, jumped: false }]);
-    expect(r.tracker.tricks[0].seconds).toBe(COMBO_LIMITS.maxGrindSeconds);
+    r.board.state.anyProbeGrounded = false;
+    r.tick([{ type: 'grindEnd', style: '50-50', seconds: GRIND_MAX_SECONDS, jumped: true }]);
+    r.air(30);
+    // Back on the rail before the landing: the air ends on it, the new grind counts afresh.
+    r.board.state.isGrinding = true;
+    r.tick([{ type: 'grindStart', style: '50-50' }]);
+    expect(r.tracker.grindOver).toBe(false);
+    expect(r.tracker.grindLeft).toBeCloseTo(GRIND_MAX_SECONDS - DT, 5);
+    r.tick([], ticks(3));
+    expect(r.tracker.tricks.map((t) => t.id)).toEqual(['50-50', '50-50']);
+    expect(r.tracker.tricks[1].seconds).toBeCloseTo(3 + 2 * DT, 5);
+    expect(r.banked).toEqual([]);
   });
 
   it('a grind shorter than MIN_GRIND_SECONDS is nothing', () => {
