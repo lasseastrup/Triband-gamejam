@@ -108,6 +108,57 @@ export interface Skeleton {
 }
 
 export function planSkeleton(pick: SitePick, seed: number, strength: number = ORGANIC.strength): Skeleton {
+  // The avenue across town must ride like the other avenues (acrossRide): if it does not, the plan is made again
+  // without that pair of ends, a few times, and then without the avenue across town.
+  const banned: string[] = [];
+  for (;;) {
+    const sk = skeletonOf(pick, seed, strength, banned);
+    if (sk.across < 0 || banned.includes('*')) return sk;
+    const r = sk.roads[sk.across];
+    if (acrossRides(r, sk.level)) return sk;
+    banned.push(banned.length < MESH.acrossTries ? sk.acrossEnds : '*');
+  }
+}
+
+/**
+ * Whether the avenue across town rides like the other avenues: its least radius (over 6 m) MESH.acrossRadius or
+ * more, and no corner at a junction (the 3 m about it turning more than MESH.acrossCorner degrees).
+ */
+function acrossRides(r: SkelRoad, level: number): boolean {
+  const P = r.pts;
+  const n = P.length;
+  const s = [0];
+  for (let i = 1; i < n; i++) s.push(s[i - 1] + groundDist(P[i - 1].dir, P[i].dir, level));
+  const turn = P.map(() => 0);
+  for (let i = 1; i + 1 < n; i++) {
+    const a = P[i - 1].dir;
+    const b = P[i].dir;
+    const c = P[i + 1].dir;
+    const u: Vec3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const v: Vec3 = [c[0] - b[0], c[1] - b[1], c[2] - b[2]];
+    const nu = Math.hypot(u[0], u[1], u[2]) || 1;
+    const nv = Math.hypot(v[0], v[1], v[2]) || 1;
+    const t = Math.acos(Math.max(-1, Math.min(1, (u[0] * v[0] + u[1] * v[1] + u[2] * v[2]) / (nu * nv))));
+    const cx = (u[1] * v[2] - u[2] * v[1]) * b[0] + (u[2] * v[0] - u[0] * v[2]) * b[1] + (u[0] * v[1] - u[1] * v[0]) * b[2];
+    turn[i] = cx < 0 ? -t : t;
+  }
+  const over = (lo: number, hi: number): number => {
+    let t = 0;
+    for (let i = 1; i + 1 < n; i++) if (s[i] >= lo && s[i] <= hi) t += turn[i];
+    return Math.abs(t);
+  };
+  for (let i = 1; i + 1 < n; i++) {
+    const t = over(s[i] - 3, s[i] + 3);
+    if (t > 0 && 6 / t < MESH.acrossRadius) return false;
+  }
+  for (const j of r.junctions) {
+    if (j.at <= 0 || j.at >= n - 1) continue;
+    if ((over(s[j.at] - 1.5, s[j.at] + 1.5) * 180) / Math.PI > MESH.acrossCorner) return false;
+  }
+  return true;
+}
+
+function skeletonOf(pick: SitePick, seed: number, strength: number, banned: string[]): Skeleton & { acrossEnds: string } {
   const { frame, level, reach } = pick;
   const n = SITE.bearings;
   // The Edge Road: in from the outline by a verge or a quay, eased along the shore.
@@ -298,9 +349,14 @@ export function planSkeleton(pick: SitePick, seed: number, strength: number = OR
     primaryTo(best, 'avenue');
   }
   // The avenue across town: between two free ends a sixth to a third of the way round (as near 115° as they come),
-  // off the Ring and the other big streets (it neither touches nor crosses them). When the avenues cut off every such way, the last avenue is given up for it, and so on.
+  // off the Ring and the other big streets (it neither touches nor crosses them) and off the Edge Road but at its ends. When the avenues cut off every such way, the last avenue is given up for it, and so on.
   let across = -1;
+  let acrossEnds = '';
   let given = 0;
+  const nearEdge: number[] = [];
+  nodes.forEach((nd, v) => {
+    if (nd.crossing || edgeRho(nd.theta) - nd.rho < MESH.acrossOff) nearEdge.push(v);
+  });
   const kept = routes.slice();
   const rebuild = () => {
     usedE.clear();
@@ -319,16 +375,20 @@ export function planSkeleton(pick: SitePick, seed: number, strength: number = OR
       for (const b of crossings) {
         if (b <= a || usedN.has(a) || usedN.has(b)) continue;
         const s = sep(a, b);
-        if (s < MESH.acrossMin || s > 150) continue;
+        if (s < MESH.acrossMin || s > 150 || banned.includes('*') || banned.includes(`${a}-${b}`)) continue;
         const near = Math.min(...ends.map((e) => Math.min(sep(a, e), sep(b, e))));
         pairs.push({ a, b, sc: Math.round((Math.abs(s - 115) + (near < 20 ? 100 : 0)) * 1000) });
       }
     }
     pairs.sort((x, y) => x.sc - y.sc || x.a - y.a || x.b - y.b);
     for (const p of pairs.slice(0, 48)) {
-      const r = route([p.a], p.b, usedE, new Set([...ringSet, ...usedN]));
+      // Off the Edge Road but at its two ends: no junction within MESH.acrossOff of it, no other street's end on it.
+      const no = new Set([...ringSet, ...usedN]);
+      for (const v of nearEdge) if (v !== p.a && v !== p.b) no.add(v);
+      const r = route([p.a], p.b, usedE, no);
       if (!r) continue;
       across = routes.length;
+      acrossEnds = `${p.a}-${p.b}`;
       routes.push({ ...r, cls: 'avenue', primary: false });
       for (const e of r.edges) usedE.add(e);
       break;
@@ -845,6 +905,7 @@ export function planSkeleton(pick: SitePick, seed: number, strength: number = OR
     touch,
     ring,
     across: across >= 0 ? routeRoad[across] : -1,
+    acrossEnds,
     edgeRho,
     ease,
     primaries,

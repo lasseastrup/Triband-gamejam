@@ -151,6 +151,16 @@ export const MESH = {
   turnCost: 150,
   /** The avenue across town joins two ends of streets on the Edge Road at least this far apart (degrees round). */
   acrossMin: 60,
+  /**
+   * The avenue across town keeps its junctions this far (true metres) in from the Edge Road but at its two ends, so it
+   * runs across town, not beside the Edge Road with a thin strip of lots between; where no such way is, it is given up.
+   */
+  acrossOff: 30,
+  /** It rides like the other avenues: least radius (metres) and most turn at a junction (degrees, over 3 m). */
+  acrossRadius: 10,
+  acrossCorner: 12,
+  /** Pairs of ends tried again for it when it does not ride; then it is given up. */
+  acrossTries: 3,
   /** How many avenues (from the last) may be given up so the avenue across town can be laid. */
   acrossGive: 1,
   /** A junction on the Ring or a route is slid along its side street onto the road's curve, at most this far (metres)
