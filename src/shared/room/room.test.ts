@@ -14,6 +14,7 @@ import {
 import { ENEMIES, ENEMY_KINDS, ORBS, ROUND, SPAWNING, SPITTER, computeStats } from '../rules';
 import { buildGameWorld, type GameWorld } from '../world';
 import { Room } from './Room';
+import { WalkField, WalkGrid } from './walkField';
 
 const worlds = new Map<number, GameWorld>();
 const cachedWorld = (seed: number) => {
@@ -935,5 +936,127 @@ describe('Room in the city', () => {
     h.step(shot.duration + 0.5, () => h.report('a', player, 0));
     expect(r.shots.length).toBe(0);
     expect(h.me('a').hp).toBe(hp);
+  });
+});
+
+describe('Room with a skater where no enemy can stand', () => {
+  /**
+   * Seed 1234 poured, the first round's world: two places a bot riding whole rounds found where the skater's own walk
+   * cell and the eight round it are all unwalkable for a brute (and at the first for a grub too), so the field held
+   * nothing. The rule: waves come at the rule's rate wherever a living skater is, and the enemies walk to them, as near
+   * as they can stand.
+   */
+  const PLACES: Array<[string, Vec3]> = [
+    ['a pavement 0.25 m from a lot', [0.6539, -0.2419, -0.7168]],
+    ["the landmark's forecourt (on its lot)", [0.72, -0.6624, 0.2071]],
+  ];
+
+  for (const [name, place] of PLACES) {
+    it(`waves keep coming and enemies keep walking with the skater on ${name}`, () => {
+      const h = new Harness(1234, false, true);
+      h.join('a');
+      const w = h.world;
+      const R = w.radius;
+      const r = h.room as unknown as Internals;
+      const at = normalize(place);
+      h.rideTo('a', at);
+      const p = r.players.get('a')! as unknown as { hp: number; stats: { maxHp: number } };
+      const first = new Map<number, number>();
+      const counts: number[] = [];
+      // Kept alive (touches would kill a skater standing still), standing where it is.
+      h.step(22, () => {
+        h.report('a', at, 0);
+        p.hp = p.stats.maxHp;
+        for (const e of r.enemies) if (!first.has(e.id)) first.set(e.id, arcMetres(e.dir, at, R));
+        counts.push(r.enemies.length);
+      });
+      // Waves at 6, 11, 16 and 21 s of the round, 8 a wave at most, up to the aim (8 + 6 a minute).
+      expect(first.size, 'enemies spawned').toBeGreaterThanOrEqual(8);
+      expect(r.enemies.length, 'enemies alive').toBeGreaterThanOrEqual(8);
+      let closer = 0;
+      const lost: string[] = [];
+      for (const e of r.enemies) {
+        const now = arcMetres(e.dir, at, R);
+        if (now < first.get(e.id)! - 5) closer++;
+        const path = h.room.pathMetres(e.dir, e.def.radius);
+        if (path === null || path === Infinity) lost.push(`${e.kind} at ${now.toFixed(1)} m: path ${path}`);
+      }
+      expect(lost, 'every enemy has a way to the skater').toEqual([]);
+      expect(closer, 'enemies walking toward the skater').toBeGreaterThan(r.enemies.length / 2);
+    });
+  }
+
+  it('enemies already out keep walking when the skater rides into such a place', () => {
+    const h = new Harness(1234, false, true);
+    h.join('a');
+    const R = h.world.radius;
+    const r = h.room as unknown as Internals;
+    const p = r.players.get('a')! as unknown as { hp: number; stats: { maxHp: number } };
+    // Two waves out while the skater stands at its spawn, then it rides to the pavement by the lot.
+    h.step(12, () => {
+      h.hold('a');
+      p.hp = p.stats.maxHp;
+    });
+    expect(r.enemies.length).toBeGreaterThanOrEqual(8);
+    const at = normalize(PLACES[0][1]);
+    h.rideTo('a', at);
+    h.step(1, () => h.report('a', at, 0));
+    const before = new Map(r.enemies.map((e) => [e.id, e.dir] as const));
+    h.step(4, () => {
+      h.report('a', at, 0);
+      p.hp = p.stats.maxHp;
+    });
+    let walking = 0;
+    let there = 0;
+    const lost: string[] = [];
+    for (const e of r.enemies) {
+      const was = before.get(e.id);
+      if (!was) continue;
+      if (arcMetres(e.dir, at, R) < 8) there++;
+      else if (arcMetres(was, e.dir, R) > 4) walking++;
+      const path = h.room.pathMetres(e.dir, e.def.radius);
+      if (path === null || path === Infinity) lost.push(`${e.kind}: path ${path}`);
+    }
+    expect(lost).toEqual([]);
+    expect(walking + there).toBeGreaterThan(before.size / 2);
+  });
+
+  it('a skater out over the sea, 20 m and more from where any walker stands, still gets waves and is walked to', () => {
+    const h = new Harness(1234, false, true);
+    h.join('a');
+    const R = h.world.radius;
+    const r = h.room as unknown as Internals;
+    const at = normalize([0.5146, -0.8252, -0.2327]);
+    expect(h.world.isLand(at)).toBe(false);
+    h.rideTo('a', at);
+    const p = r.players.get('a')! as unknown as { hp: number; stats: { maxHp: number } };
+    h.step(12, () => {
+      h.report('a', at, 0);
+      p.hp = p.stats.maxHp;
+    });
+    expect(r.enemies.length).toBeGreaterThanOrEqual(8);
+    for (const e of r.enemies) expect(h.room.pathMetres(e.dir, e.def.radius)).toBeLessThan(Infinity);
+    expect(Math.min(...r.enemies.map((e) => arcMetres(e.dir, at, R)))).toBeGreaterThan(15);
+  });
+
+  it('the field starts from the walkable cells nearest a player who stands off them, within its search only', () => {
+    // A planet of radius 20 whose walkers keep to a cap round +x (about 21 m across): no lots.
+    const world = { radius: 20, standable: (d: Vec3) => d[0] > 0.85, lotAt: () => null };
+    const grid = new WalkGrid(world);
+    grid.build();
+    const field = new WalkField(grid);
+    const edge = normalize([0.85, 0.53, 0]);
+    expect(grid.reaches(normalize([1, 0.1, 0]))).toBe(true);
+    // 8 m off the cap's edge: the field starts there, the nearest cells about 8 m from the player.
+    const off = moveAlong(edge, tangentToward(edge, [0, 1, 0])!, 8 / 20);
+    field.build([{ id: 'a', dir: off }], 0);
+    expect(field.seeded).toBeGreaterThan(0);
+    expect(field.metres(edge)).toBeGreaterThan(6);
+    expect(field.metres(edge)).toBeLessThan(11);
+    expect(field.metres([1, 0, 0])).toBeLessThan(Infinity);
+    // On the far side of the planet, past the search: nothing to start from, the field is empty.
+    field.build([{ id: 'b', dir: [-1, 0, 0] }], 1);
+    expect(field.seeded).toBe(0);
+    expect(field.metres([1, 0, 0])).toBe(Infinity);
   });
 });

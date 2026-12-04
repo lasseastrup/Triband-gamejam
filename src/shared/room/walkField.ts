@@ -6,13 +6,20 @@
  * is walkable when its middle is: dry ground of the main landmass or poured concrete (the room's rule), and no lot
  * within the grid's margin. The room keeps two per world, one per walker size (a grub's margin and a brute's): a
  * brute is never led down an alley it does not fit. Built once per world, as the room makes it or during the results.
+ * Its last stage labels the parts walkers can walk between: the largest is the town's streets and the land round them,
+ * and enemies spawn on it (or wherever the field reaches someone), not in a closed yard, wherever the skaters are.
  *
  * `WalkField`: the path distance from every walkable cell to the nearest player, over walkable cells (8-connected,
  * costs 2 and 3: a cell straight, a cell diagonally), by Dial's bucket queue from all players at once. One field
  * serves every enemy: each steps toward its lowest neighbour, so it walks round a row of buildings to whoever is
  * nearest by the streets. Rebuilt when a player has moved `WALK.rebuildMetres` from where the field last saw them (or
- * one came or went), at most every `WALK.rebuildSeconds`. Cells no player can reach keep `UNREACHED`: enemies spawn
- * only where the field reaches (not in a closed yard).
+ * one came or went), at most every `WALK.rebuildSeconds`. Cells no player can reach keep `UNREACHED`.
+ *
+ * A player on a cell no walker stands on (a pavement by a wall, a lot's forecourt, the shallows, the air over a roof)
+ * seeds the field from the walkable cells nearest them instead: a search out through unwalkable cells, at most
+ * `WALK.seekMetres`, takes every walkable cell within `WALK.seekSlack` of the nearest one (and of the nearest on the
+ * largest part, when the nearest is a closed yard), each at its distance from the player. So every enemy walks to the
+ * edge of where it can stand, as near as it can get. A player with no walkable cell that near seeds nothing.
  *
  * No allocation per tick: the queue and the distances are typed arrays kept between builds.
  */
@@ -29,6 +36,10 @@ export const WALK = {
   rebuildSeconds: 0.25,
   /** Path metres: past this the field stops (enemies farther off walk straight at the nearest player). */
   reach: 300,
+  /** Metres: how far from a player on an unwalkable cell the field looks for walkable ones to start from. */
+  seekMetres: 30,
+  /** Metres: walkable cells this much farther than the nearest also start the field (round a small building). */
+  seekSlack: 3,
 };
 
 /** A cell's distance before any player reaches it. */
@@ -78,13 +89,22 @@ export class WalkGrid {
   readonly open: Uint8Array;
   /** Metres per distance unit (half a cell). */
   readonly unit: number;
+  /** Per walkable cell: which part it is in (cells a walker can walk between), -1 for none; `main` is the largest. */
+  readonly part: Int32Array;
+  main = -1;
   /** Milliseconds the build has taken so far, summed over its slices, and the slices it took. */
   ms = 0;
   slices = 0;
   private readonly dirs: Float32Array;
-  /** The build's place: its stage (0 the cells, 1 the neighbours, 2 the open steps, 3 done) and the next cell. */
+  /** The build's place: its stage (0 the cells, 1 the neighbours, 2 the open steps, 3 the parts, 4 done) and the next cell. */
   private stage = 0;
   private next = 0;
+  /** The parts' flood (stage 3): its queue, the part it fills and the largest so far. */
+  private readonly queue: Int32Array;
+  private head = 0;
+  private tail = 0;
+  private parts = 0;
+  private mainSize = 0;
   private readonly tmp: Vec3 = [0, 0, 0];
 
   /**
@@ -106,10 +126,29 @@ export class WalkGrid {
     this.dirs = base ? base.dirs : new Float32Array(this.count * 3);
     this.land = base ? base.land : new Uint8Array(this.count);
     this.open = new Uint8Array(this.count);
+    this.part = new Int32Array(this.count).fill(-1);
+    this.queue = new Int32Array(this.count);
   }
 
   get ready(): boolean {
-    return this.stage === 3;
+    return this.stage === 4;
+  }
+
+  /** Whether a cell is walkable and on the largest part (the town's streets and the land round them). */
+  joined(c: number): boolean {
+    return this.walk[c] === 1 && this.part[c] === this.main;
+  }
+
+  /** Whether a walker at `dir` is on the largest part: its cell is, or (a cell by a wall) a neighbour is. Once `ready`. */
+  reaches(dir: Vec3): boolean {
+    const c = this.cellOf(dir);
+    if (this.joined(c)) return true;
+    if (this.walk[c]) return false;
+    for (let k = 0; k < 8; k++) {
+      const m = this.nb[c * 8 + k];
+      if (m >= 0 && this.joined(m)) return true;
+    }
+    return false;
   }
 
   /**
@@ -118,14 +157,18 @@ export class WalkGrid {
    * cells, not milliseconds, so a room plays the same on a busy machine as on an idle one.
    */
   build(budget = Infinity): boolean {
-    if (this.stage === 3) return true;
+    if (this.stage === 4) return true;
     if (this.base && !this.base.build(budget)) return false;
     const t0 = performance.now();
     let left = budget;
     const n = this.n;
     const d = this.tmp;
     const CHUNK = 512;
-    while (this.stage < 3 && left > 0) {
+    while (this.stage < 4 && left > 0) {
+      if (this.stage === 3) {
+        left = this.flood(left);
+        continue;
+      }
       // A cell of the first stage asks the world where a walker may stand: about five times the work of the others.
       const weight = this.stage === 0 && !this.base ? 5 : 1;
       const stop = Math.min(this.count, this.next + Math.min(CHUNK, Math.ceil(left / weight)));
@@ -193,7 +236,49 @@ export class WalkGrid {
     }
     this.ms += performance.now() - t0;
     this.slices++;
-    return this.stage === 3;
+    return this.stage === 4;
+  }
+
+  /**
+   * Stage 3: labels the parts, a flood over the open steps from each walkable cell not yet labelled, for `left` cells of
+   * work (a cell looked at or a cell filled); returns the work left. Resumes where it stopped.
+   */
+  private flood(left: number): number {
+    const { walk, part, open, nb, queue } = this;
+    while (left > 0) {
+      if (this.head < this.tail) {
+        const c = queue[this.head++];
+        left--;
+        const mask = open[c];
+        for (let k = 0; k < 8; k++) {
+          if (!(mask & (1 << k))) continue;
+          const m = nb[c * 8 + k];
+          if (part[m] !== -1) continue;
+          part[m] = part[c];
+          queue[this.tail++] = m;
+        }
+        continue;
+      }
+      // A part is filled: the largest so far?
+      if (this.tail > this.mainSize) {
+        this.mainSize = this.tail;
+        this.main = part[queue[0]];
+      }
+      this.head = this.tail = 0;
+      while (this.next < this.count && left > 0 && (!walk[this.next] || part[this.next] !== -1)) {
+        this.next++;
+        left--;
+      }
+      if (this.next === this.count) {
+        this.stage = 4;
+        this.next = 0;
+        return left;
+      }
+      if (left <= 0) return left;
+      part[this.next] = this.parts++;
+      queue[this.tail++] = this.next;
+    }
+    return left;
   }
 
   /** The cell under a direction (any length). */
@@ -242,9 +327,10 @@ export class WalkGrid {
 export class WalkField {
   /** Per cell: path distance to the nearest player in units (`grid.unit` metres), or UNREACHED. */
   readonly dist: Uint16Array;
-  /** Builds so far, and the last one's milliseconds. */
+  /** Builds so far, and the last one's milliseconds and cells it started from. */
   builds = 0;
   lastMs = 0;
+  seeded = 0;
   /** Room seconds of the last build (-Infinity: never). */
   builtAt = -Infinity;
   /** Dial's buckets as a ring of four (the largest step is 3): cells by distance mod 4, and how many each holds. */
@@ -253,11 +339,23 @@ export class WalkField {
   private readonly sources: Vec3[] = [];
   private readonly sourceKeys: string[] = [];
   private readonly tmp: Vec3 = [0, 0, 0];
+  /** The cells the build starts from (each once), sorted by their distance before the queue runs. */
+  private readonly seeds: Int32Array;
+  private seedCount = 0;
+  /** The search from a player on an unwalkable cell: cells seen (stamped with the search's number), its queue, their metres. */
+  private readonly seen: Uint32Array;
+  private seenMark = 0;
+  private readonly seekQueue: Int32Array;
+  private readonly seekArc: Float32Array;
 
   /** On a grid that is `ready`. */
   constructor(readonly grid: WalkGrid) {
     this.dist = new Uint16Array(grid.count).fill(UNREACHED);
     this.buckets = [0, 1, 2, 3].map(() => new Int32Array(grid.count * 2));
+    this.seeds = new Int32Array(grid.count);
+    this.seen = new Uint32Array(grid.count);
+    this.seekQueue = new Int32Array(grid.count);
+    this.seekArc = new Float32Array(grid.count);
   }
 
   /** Whether the players (id, unit direction) have moved enough since the last build to want a new one. */
@@ -290,35 +388,45 @@ export class WalkField {
     const sizes = this.sizes;
     sizes.fill(0);
     let pending = 0;
-    // A cell may be queued again with a better distance: the stale entry is skipped when its bucket comes up.
-    const push = (c: number, d: number) => {
-      dist[c] = d;
-      const b = d & 3;
-      if (sizes[b] < buckets[b].length) {
-        buckets[b][sizes[b]++] = c;
-        pending++;
-      }
-    };
+    this.seedCount = 0;
     for (const p of players) {
       this.sources.push([p.dir[0], p.dir[1], p.dir[2]]);
       this.sourceKeys.push(p.id);
-      let c = g.cellOf(p.dir);
-      // A player on a cell no walker stands on (a roof, a kerb by a wall, the shallows): the nearest walkable cells round it.
-      if (!g.walk[c]) {
-        for (let k = 0; k < 8; k++) {
-          const m = g.nb[c * 8 + k];
-          if (m >= 0 && g.walk[m] && dist[m] !== 0) push(m, 0);
-        }
-        continue;
-      }
-      if (dist[c] !== 0) push(c, 0);
+      const c = g.cellOf(p.dir);
+      // A player on a cell no walker stands on (a kerb by a wall, a forecourt, the shallows, a roof): the walkable cells
+      // nearest them.
+      if (g.walk[c]) this.seed(c, 0);
+      else this.seek(p.dir, c);
     }
+    // The seeds by distance (insertion: a handful, a few hundred at most), let into the queue as it comes to them.
+    const seeds = this.seeds;
+    const seedCount = this.seedCount;
+    for (let i = 1; i < seedCount; i++) {
+      const c = seeds[i];
+      const v = dist[c];
+      let j = i - 1;
+      while (j >= 0 && dist[seeds[j]] > v) {
+        seeds[j + 1] = seeds[j];
+        j--;
+      }
+      seeds[j + 1] = c;
+    }
+    this.seeded = seedCount;
+    let next = 0;
     const max = Math.min(UNREACHED - 4, Math.ceil(WALK.reach / g.unit));
     const nb = g.nb;
     const open = g.open;
     let d = 0;
-    while (pending > 0 && d <= max) {
+    while ((pending > 0 || next < seedCount) && d <= max) {
       const b = d & 3;
+      // Seeds at this distance (one already reached for less was queued then).
+      while (next < seedCount && dist[seeds[next]] <= d) {
+        const c = seeds[next++];
+        if (dist[c] === d && sizes[b] < buckets[b].length) {
+          buckets[b][sizes[b]++] = c;
+          pending++;
+        }
+      }
       const list = buckets[b];
       // Steps of 2 and 3 land in the other buckets, so this one is not added to while it is read.
       const n = sizes[b];
@@ -349,6 +457,72 @@ export class WalkField {
     this.builds++;
     this.builtAt = time;
     this.lastMs = performance.now() - t0;
+  }
+
+  /** A cell the build starts from, `v` units from a player (the nearer of two players' seeds holds). */
+  private seed(c: number, v: number): void {
+    const dist = this.dist;
+    if (v >= dist[c]) return;
+    if (dist[c] === UNREACHED) this.seeds[this.seedCount++] = c;
+    dist[c] = v;
+  }
+
+  /**
+   * Seeds from a player at `dir` on the unwalkable cell `c0`: a search out through unwalkable cells (8-connected), at
+   * most `WALK.seekMetres` from the player, finds the walkable cells round them; those within `WALK.seekSlack` of the
+   * nearest (and, when that is a closed yard, of the nearest on the grid's largest part) start the field, each at its
+   * distance from the player. Bounded: the cells within the search's reach of one player (about 1,300 at 30 m).
+   */
+  private seek(dir: Vec3, c0: number): void {
+    const g = this.grid;
+    const R = g.world.radius;
+    const seen = this.seen;
+    const queue = this.seekQueue;
+    const arc = this.seekArc;
+    const p = this.tmp;
+    if (++this.seenMark === 0xffffffff) {
+      seen.fill(0);
+      this.seenMark = 1;
+    }
+    const mark = this.seenMark;
+    const reach = WALK.seekMetres;
+    const slack = WALK.seekSlack;
+    const l = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+    const x = dir[0] / l;
+    const y = dir[1] / l;
+    const z = dir[2] / l;
+    seen[c0] = mark;
+    arc[c0] = 0;
+    queue[0] = c0;
+    let head = 0;
+    let tail = 1;
+    let nearest = Infinity;
+    let nearestMain = Infinity;
+    while (head < tail) {
+      const c = queue[head++];
+      // Found cells are not crossed (the field goes on from them), nor unwalkable ones past where the search has to look.
+      if (g.walk[c] || arc[c] > Math.min(reach, nearestMain + slack)) continue;
+      for (let k = 0; k < 8; k++) {
+        const m = g.nb[c * 8 + k];
+        if (m < 0 || seen[m] === mark) continue;
+        seen[m] = mark;
+        g.centre(m, p);
+        const chord = Math.hypot(p[0] - x, p[1] - y, p[2] - z);
+        const a = 2 * R * Math.asin(Math.min(1, chord / 2));
+        if (a > reach) continue;
+        arc[m] = a;
+        queue[tail++] = m;
+        if (!g.walk[m]) continue;
+        if (a < nearest) nearest = a;
+        if (a < nearestMain && g.joined(m)) nearestMain = a;
+      }
+    }
+    for (let i = 1; i < tail; i++) {
+      const m = queue[i];
+      if (!g.walk[m]) continue;
+      const a = arc[m];
+      if (a <= nearest + slack || (a <= nearestMain + slack && g.joined(m))) this.seed(m, Math.round(a / g.unit));
+    }
   }
 
   /** Path metres to the nearest player from a direction (Infinity where the field does not reach). */

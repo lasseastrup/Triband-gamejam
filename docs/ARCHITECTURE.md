@@ -404,8 +404,11 @@ Our own, small, and the same code online and offline.
   world and walker size (cells of about 1.5 m on a cube-sphere), in slices counted in cells so no tick pays for a
   whole grid and every machine builds the same one, and a `WalkField`: the path distance from every cell to the
   nearest player, rebuilt when a player has moved 3 m and at most four times a second. Enemies step down the
-  field, so they come round a row of buildings by the streets. Knock-backs land only where an enemy may stand,
-  spawns only where the field reaches a player, and a spitter's shot ends at the first building in its way.
+  field, so they come round a row of buildings by the streets; a player off the walkable cells (by a wall, on a
+  forecourt, in the shallows) starts the field from the walkable cells nearest them, up to 30 m off, so enemies come as
+  near as they can stand. Knock-backs land only where an enemy may stand, spawns only on the grid's largest walkable
+  part or where the field reaches a player (never on where a skater stands), and a spitter's shot ends at the first
+  building in its way.
 - **Messages are JSON** with compact arrays for the hot ones, all typed in `shared/protocol.ts`. The protocol has a
   version number; a mismatch is refused at `hello`.
 - Late joiners get the whole state in `welcome`. Anything they must see is state, not a one-off event.

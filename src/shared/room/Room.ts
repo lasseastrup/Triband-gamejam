@@ -1073,7 +1073,8 @@ export class Room {
     if (this.calm || this.time < this.nextWave) return;
     // The first wave waits for the walk grids (a few seconds of slices at a round's start): every enemy comes in where
     // it can reach someone.
-    if (!this.walkGridsOf(this._world)[1].ready) return;
+    const grid = this.walkGridsOf(this._world)[1];
+    if (!grid.ready) return;
     this.nextWave = this.time + SPAWNING.interval;
     const skaters = this.admitted().filter((p) => p.alive && p.pos);
     if (skaters.length === 0) return;
@@ -1086,11 +1087,12 @@ export class Room {
     const R = this._world.radius;
     const dirs = skaters.map((p) => p.dir);
     const field = this.field(skaters, 1);
-    // Where any walker can stand (off the lots by the largest one's radius) and reach someone by the streets: not in a
-    // closed yard.
+    // Where any walker can stand (off the lots by the largest one's radius) and walk the town: on the walk grid's largest
+    // part, or wherever the field reaches someone. Not in a closed yard, and never hanging on where a skater stands (a
+    // skater no walker can get near still gets their waves).
     const ok = (d: Vec3) =>
       this.standable(d, LARGEST_WALKER) &&
-      (!field || field.metres(d) < Infinity) &&
+      (grid.reaches(d) || (field !== null && field.metres(d) < Infinity)) &&
       this.minDist(d, dirs) >= SPAWNING.outOfSight;
     for (let i = 0; i < want; i++) {
       const anchor = skaters[this.spawnAnchor++ % skaters.length];
