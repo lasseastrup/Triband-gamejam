@@ -435,6 +435,10 @@ export class Game implements CameraRig, MatchHost {
             lifted: Math.round(view.street.lifted * 100) / 100,
             furniturePulled: Math.round(view.street.furniturePulled * 100) / 100,
             furnitureFrames: view.street.furnitureFrames,
+            // Degrees swung up over the rider for a wall on the last frame, frames swung, the least distance (m).
+            swung: Math.round((view.street.swung * 180) / Math.PI),
+            swungFrames: view.street.swungFrames,
+            least: Math.round(view.street.least * 100) / 100,
           }
         : null,
       city: world ? cityState(world, view?.buildings ?? (this.titleCityShown ? this.titleCity?.buildings : null) ?? null, view ? 'round' : 'title') : null,

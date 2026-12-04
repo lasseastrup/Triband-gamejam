@@ -8,8 +8,31 @@ import type { GameWorld } from '../shared/world';
 const TARGET_HEIGHT = 1.3;
 /** Metres the camera stays off a wall it is pulled in front of. */
 const WALL_GAP = 0.4;
-/** Metres: the closest the camera comes to its target. */
+/** Metres: the closest the camera came to its target before it knew the rider's box (`swing` false: tests only). */
 const CLOSEST = 0.9;
+/**
+ * The rider and the board as a box over the board, in metres: its bottom and top over the board, and how far it reaches
+ * out round the board's middle (half the board's length, the bear's arms). Measured on the bear as it rides, stands and
+ * pushes, the fur and the helmet included.
+ */
+const BOX_LOW = -0.2;
+const BOX_TOP = 1.85;
+const BOX_REACH = 0.95;
+/** The box's middle over the board, and its half height. */
+const BOX_MID = (BOX_LOW + BOX_TOP) / 2;
+/** The box's reach at three heights over the board (metres): the board, the shoulders (the arms), the helmet. */
+const BOX_LEVELS = [BOX_LOW, 0.5, 1.3, BOX_REACH, BOX_TOP, 0.5];
+/** How far to the screen's edges the rider's box may come (0.94: 6 % of the half-screen kept clear). */
+const EDGE = 0.94;
+/** The narrowest screen (width over height) the box's width is asked of: see `leastDistance`. */
+const WIDE_LEAST = 4 / 3;
+/** Swung all the way (radians up from where the skate camera put it), the box's middle this much of the half-height under the screen's middle: the way ahead above the rider. */
+const SWING_FULL = 1.2;
+const LOW_AT_FULL = 0.4;
+/** Radians of swing over which the swung framing takes over from the skate camera's. */
+const SWING_EASE = 0.25;
+/** The steepest the camera swings up over the rider, in radians over the planet's horizon (past straight up it looks back). */
+const SWING_MOST = Math.PI * 0.6;
 /** Metres a second the camera eases back out once the wall is no longer in the way (it pulls in at once). */
 const EASE_OUT = 6;
 /** Metres between the samples along the camera's line of sight. */
@@ -49,6 +72,14 @@ const _up = new THREE.Vector3();
 const _from = new THREE.Vector3();
 const _to = new THREE.Vector3();
 const _turn = new THREE.Quaternion();
+const _aim = new THREE.Quaternion();
+const _flat = new THREE.Vector3();
+const _was = new THREE.Vector3();
+const _mid = new THREE.Vector3();
+const _f = new THREE.Vector3();
+const _r = new THREE.Vector3();
+const _v = new THREE.Vector3();
+const _m = new THREE.Matrix4();
 const _dir: [number, number, number] = [0, 0, 0];
 const _near = new Int32Array(NEAR_MOST);
 const _hit: SightHit = sightHit();
@@ -61,14 +92,53 @@ function toward(now: number, goal: number, inRate: number, outRate: number, dt: 
 }
 
 /**
+ * Metres from the rider's chest that keep the rider and the board whole on screen, EDGE of the way to the screen's
+ * edges, at `fov` (vertical, degrees) and `aspect`, for a camera `phi` radians over the horizon round the rider
+ * looking at the middle of the rider's box, that middle `low` of the half-height under the screen's middle. The box's
+ * corners are projected as the view sees them (at the board, the shoulders and the helmet, its reach taken as a square round the board, any heading). Per corner
+ * `o` (from the box's middle; f the view's direction, v its up, r its right): |o.v| over (s - o.f) and |o.r| over
+ * (s - o.f) stay inside the screen, which gives the least distance s from the middle; then from the chest.
+ *
+ * A screen narrower than WIDE_LEAST is taken as that wide. Held upright, a phone would ask 6 m for the box's width
+ * (the arms out while pushing), more than the skate camera's own distance: no wall could bring the camera in at all
+ * and every one would swing it up. So a tall screen gets the distance a wide one gets (2.8 m standing), the rider
+ * whole from the board to the helmet, and the arms may leave its sides.
+ */
+export function leastDistance(fov: number, aspect: number, phi = 0.38, low = 0): number {
+  const tanV = Math.tan(THREE.MathUtils.degToRad(fov / 2));
+  const top = (EDGE + low) * tanV;
+  const bottom = (EDGE - low) * tanV;
+  const side = EDGE * tanV * Math.max(aspect, WIDE_LEAST);
+  const c = Math.cos(phi), s = Math.sin(phi);
+  let most = 0;
+  for (let k = 0; k < 6; k++) {
+    const level = k >> 1;
+    const up = BOX_LEVELS[level * 2] - BOX_MID;
+    const reach = BOX_LEVELS[level * 2 + 1];
+    const flat = k & 1 ? reach : -reach;
+    // Toward the camera (o.f negated: nearer the camera), and up the screen.
+    const near = c * flat + s * up;
+    const v = c * up - s * flat;
+    most = Math.max(most, near + (v > 0 ? v / top : -v / bottom), near + reach / side);
+  }
+  // From the box's middle to the chest: the camera on the line from the chest at `phi`.
+  const a = (TARGET_HEIGHT - BOX_MID) * s;
+  return -a + Math.sqrt(a * a - (TARGET_HEIGHT - BOX_MID) ** 2 + most * most);
+}
+
+/**
  * The chase camera among the buildings and the street furniture.
  *
  * Buildings: it pulls in. After the skater has placed the scene camera, the line from the rider to the camera is
  * walked in planet metres; where it first passes inside a building (a lot's footprint, grown by WALL_GAP, below its
  * roof), the camera comes forward to just short of it, on the same line, so it still looks at the rider and never
  * stands in a wall. It snaps in (a wall must never be seen from inside) and eases back out at EASE_OUT. Chosen over
- * lifting (a lift over a 9-storey tower would leave the rider a dot) and over fading walls (the buildings are one
- * merged mesh: no wall can fade alone).
+ * lifting over the building (a lift over a 9-storey tower would leave the rider a dot) and over fading walls (the
+ * buildings are one merged mesh: no wall can fade alone). It comes no nearer than `leastDistance`, which keeps the
+ * rider and the board whole on screen; where the wall leaves less room, it swings up over the rider instead, on the
+ * rider's side of the wall (its reach over the ground short of the wall's), so its line is higher everywhere than the
+ * one that cleared the roofs: it cannot enter a building or pass through an eave. Brought in or swung, it turns toward
+ * the middle of the rider's box (the skate camera's framing puts the helmet near the top of the screen).
  *
  * Street furniture (the dressing, as `FurnitureSight` boxes round what is seen of each item; thin things, a lamp's
  * pole or a trunk under 0.4 m, are left to cross the view): it moves the camera smoothly, never in one jump. An item
@@ -97,12 +167,29 @@ export class StreetCamera {
   furnitureSnaps = 0;
   /** Tests only: false leaves the furniture out (the camera as it was before it knew of it). */
   furniture = true;
+  /** Tests only: false pulls in to 0.9 m and never swings up (the camera as it was before it knew the rider's box). */
+  swing = true;
+  /** Metres from the chest that keep the rider whole on screen, on the last frame (`leastDistance`). */
+  least = 0;
+  /** Radians the camera was swung up over the rider on the last frame, and frames swung since the round began. */
+  swung = 0;
+  swungFrames = 0;
+  /** How far under the screen's middle the swing puts the rider's box (a share of the half-height), on the last frame. */
+  low = 0;
+  /** Frames something hanging over the rider (a crown) stood in the swing and the camera came in under it (rare). */
+  swingSnaps = 0;
   /** The point kept in sight on the last frame, in planet metres (for tests: the line it cleared runs from here). */
   readonly target = new THREE.Vector3();
   private allowed = Infinity;
   /** The furniture's move now: metres up (down when negative) and metres pulled in along the line of sight. */
   private rise = 0;
   private pullBy = 0;
+  /** Radians the camera is swung up over the rider now (eased back down). */
+  private swingBy = 0;
+  /** The closest the camera comes along its line this frame (`least`, or 0.9 m without the swing). */
+  private floor = CLOSEST;
+  /** Metres to just short of furniture still on the line that the floor kept the camera behind (Infinity: none). */
+  private itemRoom = Infinity;
   private readonly heights = new Map<number, number>();
 
   constructor(
@@ -125,6 +212,9 @@ export class StreetCamera {
     const w = this.world;
     this.lifted = 0;
     this.furniturePulled = 0;
+    this.swung = 0;
+    this.low = 0;
+    this.itemRoom = Infinity;
     _inv.copy(toScene).invert();
     _cam.copy(camera.position).applyMatrix4(_inv);
     _up.copy(boardPM).normalize();
@@ -133,6 +223,10 @@ export class StreetCamera {
     _seg.subVectors(_cam, _target);
     let len = _seg.length();
     if (len < 1e-3) return;
+    const placed = len;
+    this.least = leastDistance(camera.fov, camera.aspect, Math.asin(Math.max(-1, Math.min(1, _seg.dot(_up) / len))));
+    // Along its line the camera comes no nearer than keeps the rider whole (nor nearer than the skate camera put it).
+    this.floor = this.swing ? Math.min(this.least, len) : CLOSEST;
     let moved = false;
     if (this.sight && this.furniture) moved = this.clearFurniture(len, dt);
     if (moved) {
@@ -140,9 +234,20 @@ export class StreetCamera {
       _seg.subVectors(_cam, _target);
       len = _seg.length();
     }
+    // Metres along the line clear of buildings and of furniture the floor kept the camera behind.
     let room = len;
     if (w.lots.length) {
       let hit = Infinity;
+      let gap = WALL_GAP;
+      // A rider within a wall's margin: that lot counts only where the line enters its footprint (else any line, even
+      // one away from the wall, would stop at once), and the camera keeps the margin off that entry as well.
+      _dir[0] = _up.x;
+      _dir[1] = _up.y;
+      _dir[2] = _up.z;
+      const own = this.swing ? w.lotAt(_dir, WALL_GAP) : null;
+      // The board inside a lot's own footprint (against its wall, the collider a little inside the plan): that lot says
+      // nothing of which way its wall is, and is left out of the walk; the camera goes straight up over the rider.
+      const inOwn = own !== null && w.lotAt(_dir, 0) === own;
       for (let t = STEP; t <= len + WALL_GAP; t += STEP) {
         _p.copy(_seg).multiplyScalar(Math.min(t, len) / len).add(_target);
         const r = _p.length();
@@ -150,36 +255,124 @@ export class StreetCamera {
         _dir[1] = _p.y / r;
         _dir[2] = _p.z / r;
         const lot = w.lotAt(_dir, WALL_GAP);
-        if (!lot) continue;
+        if (!lot || (lot === own && (inOwn || w.lotAt(_dir, 0) !== own))) continue;
         const roof = this.heights.get(lot.id) ?? lot.storeys * 3;
         if (r - lot.level < roof + WALL_GAP) {
           hit = t;
+          if (lot === own) gap = 2 * WALL_GAP;
           break;
         }
       }
-      room = hit === Infinity ? len : Math.max(CLOSEST, hit - WALL_GAP);
+      if (hit !== Infinity) room = this.swing ? hit - gap : Math.max(CLOSEST, hit - WALL_GAP);
+      if (inOwn) room = Math.min(room, 0);
     }
-    // In at once, out gently.
-    this.allowed = room < this.allowed ? room : Math.min(room, this.allowed + EASE_OUT * dt);
+    room = Math.min(room, this.itemRoom);
+    // In at once, out gently; along the line no nearer than the floor (the swing takes the rest).
+    const along = Math.max(Math.min(this.floor, len), room);
+    this.allowed = along < this.allowed ? along : Math.min(along, this.allowed + EASE_OUT * dt);
     const keep = Math.min(len, this.allowed);
     this.pulled = len - keep;
-    if (this.pulled >= 1e-3) {
-      this.pulledFrames++;
+    if (this.pulled >= 1e-3) this.pulledFrames++;
+    // Up over the rider, in the plane of the line and the rider's up, until the camera's reach over the ground is
+    // short of the wall's: on the rider's side of it, so neither the camera nor its line enters the building. Up at
+    // once, back down at EASE_OUT metres a second along the arc.
+    const e = Math.asin(Math.max(-1, Math.min(1, _seg.dot(_up) / len)));
+    // The least distance grows with the swing (the rider sits lower on the screen): a few rounds find where they meet.
+    const reach = room * Math.cos(e);
+    let goal = 0;
+    if (this.swing && room < keep) {
+      let d = keep;
+      for (let i = 0; i < 3; i++) {
+        const phi = Math.min(SWING_MOST, Math.acos(Math.max(-1, Math.min(1, reach / d))));
+        d = Math.max(keep, leastDistance(camera.fov, camera.aspect, phi, LOW_AT_FULL * Math.min(1, (phi - e) / SWING_FULL)));
+      }
+      goal = Math.max(0, Math.min(SWING_MOST, Math.acos(Math.max(-1, Math.min(1, reach / d)))) - e);
+    }
+    this.swingBy = goal >= this.swingBy ? goal : Math.max(goal, this.swingBy - (EASE_OUT * dt) / keep);
+    _flat.copy(_seg).addScaledVector(_up, -_seg.dot(_up));
+    const flat = _flat.length();
+    if (this.swingBy > 1e-4 && flat > 1e-4) {
+      _flat.divideScalar(flat);
+      let phi = Math.min(SWING_MOST, e + this.swingBy);
+      this.low = LOW_AT_FULL * Math.min(1, this.swingBy / SWING_FULL);
+      const d = Math.max(keep, leastDistance(camera.fov, camera.aspect, phi, this.low));
+      // Never farther out over the ground than the wall leaves (nor than the skate camera's clear line).
+      if (d * Math.cos(phi) > reach) {
+        phi = Math.min(SWING_MOST, Math.acos(Math.max(-1, Math.min(1, reach / d))));
+        this.swingBy = phi - e;
+      }
+      _cam.copy(_target).addScaledVector(_flat, d * Math.cos(phi)).addScaledVector(_up, d * Math.sin(phi));
+      this.swung = this.swingBy;
+      this.swungFrames++;
+      if (this.sight && this.furniture) this.underHanging();
+      moved = true;
+    } else if (this.pulled >= 1e-3) {
       _cam.copy(_seg).multiplyScalar(keep / len).add(_target);
       moved = true;
     }
     if (!moved) return;
     _p.copy(_cam).applyMatrix4(toScene);
-    if (this.lifted !== 0) {
-      // Turn as much as the lift moved the camera round the rider, so the rider stays where it was on screen.
-      _from.copy(_target).applyMatrix4(toScene);
+    _from.copy(_target).applyMatrix4(toScene);
+    if (this.lifted !== 0 || this.swung !== 0) {
+      // Turn as much as the lift or the swing moved the camera round the rider, so the chest keeps its spot on screen.
       _to.copy(_from).sub(_p).normalize();
-      _from.sub(camera.position).normalize();
-      _turn.setFromUnitVectors(_from, _to);
+      _was.copy(_from).sub(camera.position).normalize();
+      _turn.setFromUnitVectors(_was, _to);
       camera.quaternion.premultiply(_turn);
+    }
+    if (this.swing) {
+      // Brought in, the skate camera's framing (the board a little over the middle, the helmet near the top) would cut
+      // the rider: turn toward the middle of the rider's box, fully once 1 m in.
+      const k = (placed - _cam.distanceTo(_target)) / Math.max(0.5, Math.min(1, placed - this.least));
+      if (k > 0) {
+        _to.copy(_up).multiplyScalar(BOX_MID - TARGET_HEIGHT).add(_target).applyMatrix4(toScene).sub(_p).normalize();
+        _was.set(0, 0, -1).applyQuaternion(camera.quaternion);
+        _turn.setFromUnitVectors(_was, _to);
+        _aim.identity().slerp(_turn, Math.min(1, k));
+        camera.quaternion.premultiply(_aim);
+      }
+    }
+    if (this.swung !== 0) {
+      // Swung: framed like a top-down racer, the rider under the middle of the screen (`low`), the way ahead above
+      // (the way the skate camera looked: its follow heading), eased in over the first SWING_EASE of the swing.
+      _mid.copy(_up).multiplyScalar(BOX_MID - TARGET_HEIGHT).add(_target);
+      _f.subVectors(_mid, _cam).normalize();
+      _r.crossVectors(_up, _flat).normalize();
+      _v.crossVectors(_r, _f);
+      const pitch = Math.atan(this.low * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)));
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      _was.copy(_f).multiplyScalar(cp).addScaledVector(_v, sp);
+      _v.multiplyScalar(cp).addScaledVector(_f, -sp);
+      _was.negate();
+      _m.makeBasis(_r, _v, _was);
+      _aim.setFromRotationMatrix(_m);
+      _m.extractRotation(toScene);
+      _turn.setFromRotationMatrix(_m).multiply(_aim);
+      camera.quaternion.slerp(_turn, Math.min(1, this.swung / SWING_EASE));
     }
     camera.position.copy(_p);
     camera.updateMatrixWorld();
+  }
+
+  /** Something hanging over the rider (a crown, a lamp's head) in the swung line, or the camera in it: under it at once. */
+  private underHanging(): void {
+    const sight = this.sight!;
+    const tx = _target.x, ty = _target.y, tz = _target.z;
+    const l = _p.subVectors(_cam, _target).length();
+    let first = Infinity;
+    const n = sight.near(tx, ty, tz, _cam.x, _cam.y, _cam.z, 0.1, _near);
+    for (let k = 0; k < n; k++) {
+      const i = _near[k];
+      if (sight.thin[i]) continue;
+      const h = sight.test(i, tx, ty, tz, _cam.x, _cam.y, _cam.z, 0, _hit);
+      if (h.startInside || h.enter < 0) continue;
+      first = Math.min(first, h.enter * l);
+    }
+    if (first === Infinity) return;
+    const keep = Math.max(CLOSEST, first - FURNITURE_GAP);
+    if (keep >= l) return;
+    _cam.copy(_p).multiplyScalar(keep / l).add(_target);
+    this.swingSnaps++;
   }
 
   /**
@@ -215,14 +408,14 @@ export class StreetCamera {
         if (rise * at < need) lift = Math.max(lift, Math.min(LIFT_MOST, need / at - rise));
       } else {
         // In front of it.
-        pull = Math.max(pull, len - Math.max(CLOSEST, h.at * len - FURNITURE_GAP));
+        pull = Math.max(pull, len - Math.max(this.floor, h.at * len - FURNITURE_GAP));
       }
     }
     this.rise = toward(this.rise, lift - duck, FURNITURE_IN, FURNITURE_OUT, dt);
     this.pullBy = toward(this.pullBy, pull, FURNITURE_IN, FURNITURE_OUT, dt);
     _cam.addScaledVector(_up, this.rise).sub(_target);
     let l = _cam.length();
-    _cam.multiplyScalar(Math.max(CLOSEST, l - this.pullBy) / l).add(_target);
+    _cam.multiplyScalar(Math.max(Math.min(this.floor, l), l - this.pullBy) / l).add(_target);
     // Anything still between the camera and the rider, or the camera in it: in front of it at once.
     cx = _cam.x;
     cy = _cam.y;
@@ -238,7 +431,9 @@ export class StreetCamera {
       first = Math.min(first, h.enter * l);
     }
     if (first < Infinity) {
-      const keep = Math.max(CLOSEST, first - FURNITURE_GAP);
+      const keep = Math.max(Math.min(this.floor, l), first - FURNITURE_GAP);
+      // Kept behind it by the floor: the swing goes up over it.
+      if (this.swing && first - FURNITURE_GAP < keep) this.itemRoom = first - FURNITURE_GAP;
       if (keep < l) {
         _cam.copy(_p).multiplyScalar(keep / l).add(_target);
         this.pullBy += l - keep;
@@ -258,5 +453,7 @@ export class StreetCamera {
     this.pulled = 0;
     this.rise = 0;
     this.pullBy = 0;
+    this.swingBy = 0;
+    this.swung = 0;
   }
 }

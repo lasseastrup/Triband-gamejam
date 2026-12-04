@@ -250,7 +250,26 @@ and the room build the same one, because a rail has to be in the same place on e
   shows its planet's city without physics: its ground is `buildTitleGround` (the city coarse, drawn only), built
   whole in one go before the title shows, so the title's first frame has the whole city and the title builds
   nothing after. In a street the camera is pulled in short of the first building between it and the rider
-  (`world.lotAt` and the buildings' heights), at once, and eased back out. The street furniture is known to it as
+  (`world.lotAt` and the buildings' heights), at once, and eased back out, but never nearer to the chest than the
+  least distance that keeps the rider and the board whole on screen (`leastDistance`: the corners of the rider's box,
+  measured on the bear riding, 0.2 m under the board to 1.85 m over it, reaching 0.5 m round it at the board and the
+  helmet and 0.95 m at the shoulders, projected as the view sees them with 6 % of the half-screen kept clear: 2.8 m at
+  the standing 45° from the skate camera's height, 2.3 m at full speed's 52°; a screen narrower than 4:3 is taken as
+  4:3, since the box's width would ask 6 m of a phone held upright, more than the skate camera's own distance, and
+  every wall would swing the camera: there the rider is whole from the board to the helmet and the arms may leave
+  the sides). Where a wall leaves less room than that, the camera swings up over the rider instead, in the plane of its line and the rider's up, until its reach over
+  the ground is short of the wall's (past straight up when the rider stands within the wall's margin, where that wall
+  counts only where the line enters its footprint; straight up when the board stands inside a lot's plan): so it
+  stays on the rider's side of the wall, and its line, higher everywhere than the line it had, clears every roof and
+  eave that one cleared. Up at once, back down at 6 m/s along the arc. Brought in, it turns to keep the chest's spot
+  and then toward the middle of the rider's box, fully once 1 m in (the skate camera's framing puts the helmet near
+  the top of the screen). Swung, it is framed like a top-down racer: the rider's box sits lower on the screen the more
+  it is swung (0.4 of the half-height under the middle at 1.2 rad), the way ahead above it (ahead is the way the skate
+  camera looked: its follow heading, the travel direction smoothed, so riding switch it is still the way of travel and
+  in a turn it lags a little), the least distance growing with it (the box lower on the screen needs more room) and the
+  framing easing in over the first 0.25 rad. Should something hanging over the rider (a crown) stand in the swung line,
+  the camera comes in under it at once (`swingSnaps`, rare). A lane narrower than the least distance is no trap:
+  straight up is free. The street furniture is known to it as
   boxes round what is seen of each drawn item (`dressing/sight.ts`, `FurnitureSight`: a planter with its planting, a
   tree's crown in bands and its trunk, a mast's pole and head; a read-only query on the layout, in a 4 m grid), and
   the camera moves for it without a jump: an item counts once the line of sight comes within 0.9 m of it and crosses
@@ -262,7 +281,10 @@ and the room build the same one, because a rail has to be in the same place on e
   may cross the view. If the eased camera still finds an item in the way, or stands in one, it is pulled in front of
   it at once (`furnitureSnaps`, rare). Each client's own camera: nothing of it touches the shared world. The page
   check `game-city-furniture` rides the seed-18 approach to the middle plaza that put a crown in front of the camera
-  and holds it; `StreetCamera.test.ts` does the same headless.
+  and holds it; `StreetCamera.test.ts` does the same headless. The page check `game-city-wall` stands the seed-18
+  board 0.3 m in front of a lane's wall, facing away, once with the camera as it was (`street.swing = false`: in to
+  0.9 m, the bear's back on the whole screen) and once as it is, and holds the rider whole on every frame with the
+  camera out of the building; `StreetCamera.test.ts` holds it headless with a fake wall behind the rider.
 - **Lots** (`shared/world/lots.ts`) are the plots buildings stand on: each a level rectangle designed flat and bent
   onto the planet by `lotPoint`, so floors are shells of one radius and walls stand along radii. A poured world's
   lots are the plan's (`world.lots`; `world.lotAt(dir, margin)` finds the one under a direction). They follow bent

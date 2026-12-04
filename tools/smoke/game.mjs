@@ -1355,12 +1355,138 @@ async function cityFurniture(browser, base) {
       c.pass(`the chase camera past the street furniture (seed 18, into the middle plaza): as it was, ${text(old)}; now ${text(now)}, lifted up to ${now.lifted.toFixed(2)} m and in up to ${now.pulled.toFixed(2)} m, its move changing by at most ${now.step.toFixed(2)} m a frame, ${now.snaps} snaps`);
     } else c.fail(`the chase camera past the street furniture: ${text(now)}, its move changing by up to ${now.step.toFixed(2)} m a frame (at most 0.3), ${now.snaps} snaps; as it was, ${text(old)}`);
     await shoot(page, 'game-city-furniture.png');
+    await cityWall(page);
     const s = await state(page);
     if (s.errors?.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
   } finally {
     c.report(problems);
     await context.close();
   }
+}
+
+/**
+ * On the seed-18 page of `cityFurniture`: the board standing 0.3 m in front of a wall on a lane, facing away from it,
+ * the skate camera's place inside the building. Once with the camera as it was (pulled in to 0.9 m: the bear's back
+ * fills the screen), once as it is: the rider whole on screen on every frame (the bear's bones, the helmet's top and
+ * the board's corners inside the view), the camera never in the building nor a wall between it and the chest.
+ */
+async function cityWall(page) {
+  const c = checks('game-city-wall');
+  await debug(page, () => {
+    const G = window.__game;
+    const D = G.debug;
+    const view = D.game.match.view;
+    const st = view.street;
+    const w = view.world;
+    const R = w.radius;
+    const rig = view.skater.rig;
+    const camera = D.app.camera;
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]); return [a[0] / l, a[1] / l, a[2] / l]; };
+    const tangent = (d, v) => { const k = dot(d, v); return norm([v[0] - d[0] * k, v[1] - d[1] * k, v[2] - d[2] * k]); };
+    const move = (d, t, m) => { const b = m / R; return norm([0, 1, 2].map((k) => d[k] * Math.cos(b) + t[k] * Math.sin(b))); };
+    const toLot = (d, t, most) => { for (let m = 0.05; m <= most; m += 0.05) if (w.lotAt(move(d, t, m), 0)) return m; return Infinity; };
+    const nearest = (d, most) => {
+      const t0 = tangent(d, [0.3, 0.8, 0.5]);
+      const s0 = norm([d[1] * t0[2] - d[2] * t0[1], d[2] * t0[0] - d[0] * t0[2], d[0] * t0[1] - d[1] * t0[0]]);
+      let b = null, m = Infinity;
+      for (let k = 0; k < 72; k++) {
+        const a = (k / 72) * Math.PI * 2;
+        const t = norm(t0.map((x, i) => x * Math.cos(a) + s0[i] * Math.sin(a)));
+        const x = toLot(d, t, Math.min(most, m));
+        if (x < m) { m = x; b = t; }
+      }
+      return { b, m };
+    };
+    // The middle of lane `k`, then 0.3 m off its nearest wall, facing away from it (null: no wall near).
+    const lanes = w.streets.filter((s) => s.cls === 'lane').concat(w.streets.filter((s) => s.cls === 'street'));
+    const spot = (k) => {
+      const lane = lanes[k];
+      if (!lane) return null;
+      const i = Math.floor(lane.line.length / 6) * 3;
+      const d0 = norm([lane.line[i], lane.line[i + 1], lane.line[i + 2]]);
+      const first = nearest(d0, 8);
+      if (!first.b) return null;
+      const p = move(d0, first.b, first.m - 0.3);
+      const again = nearest(p, 2);
+      const q = move(p, again.b ?? first.b, again.m - 0.3);
+      if (w.lotAt(q, 0)) return null;
+      return { q, heading: tangent(q, move(q, again.b ?? first.b, -2)), name: lane.name };
+    };
+    const bones = [];
+    rig.bear?.model.traverse((o) => { if (o.isBone) bones.push(o); });
+    const head = rig.bear?.model.getObjectByName('Head') ?? null;
+    const parts = [];
+    rig.model.traverse((o) => { if (o.isMesh && o.geometry) { o.geometry.computeBoundingBox(); parts.push(o); } });
+    const V3 = st.target.constructor;
+    const v = new V3(), u = new V3(), b = new V3(), o = new V3(), at = new V3(), prev = new V3();
+    const inLot = (x) => { const r = x.length(); const lot = w.lotAt([x.x / r, x.y / r, x.z / r], 0); return !!lot && r - lot.level < (st.heights.get(lot.id) ?? lot.storeys * 3); };
+    window.__wall = (swing, k) => {
+      const at0 = spot(k);
+      if (!at0) return null;
+      const { q, heading } = at0;
+      st.swing = swing;
+      D.follow(null);
+      D.place(q, heading, 0);
+      G.advance(1);
+      st.reset();
+      const out = { name: at0.name, frames: 0, notWhole: 0, inBuilding: 0, wallBetween: 0, nearest: Infinity, move: 0, least: 0, swung: 0 };
+      const orig = st.apply;
+      st.apply = function (cam, toScene, boardPM, dt) {
+        orig.call(this, cam, toScene, boardPM, dt);
+        cam.updateMatrixWorld();
+        const inv = toScene.clone().invert();
+        at.copy(cam.position).applyMatrix4(inv);
+        b.copy(boardPM).applyMatrix4(toScene);
+        o.set(0, 0, 0).applyMatrix4(toScene);
+        u.copy(b).sub(o).normalize();
+        const sc = v.set(1, 0, 0).applyMatrix4(toScene).sub(o).length();
+        const tanV = Math.tan((cam.fov * Math.PI) / 360), tanH = tanV * cam.aspect;
+        let whole = true;
+        const fits = (x, rr) => {
+          v.copy(x).applyMatrix4(cam.matrixWorldInverse);
+          const z = -v.z;
+          if (z <= 1e-6 || Math.abs(v.x) + rr * sc > z * tanH || Math.abs(v.y) + rr * sc > z * tanV) whole = false;
+        };
+        for (const bone of bones) fits(bone.getWorldPosition(v.clone()), 0.12);
+        if (head) fits(head.getWorldPosition(v.clone()).addScaledVector(u, 0.3 * sc), 0.12);
+        for (const m of parts) {
+          const bb = m.geometry.boundingBox;
+          for (let k = 0; k < 8; k++) fits(new V3(k & 1 ? bb.max.x : bb.min.x, k & 2 ? bb.max.y : bb.min.y, k & 4 ? bb.max.z : bb.min.z).applyMatrix4(m.matrixWorld), 0);
+        }
+        if (!whole) out.notWhole++;
+        if (inLot(at)) out.inBuilding++;
+        const T = st.target;
+        const len = at.distanceTo(T);
+        for (let t = 0.2; t < len - 0.05; t += 0.2) if (inLot(v.copy(at).sub(T).multiplyScalar(t / len).add(T))) { out.wallBetween++; break; }
+        out.nearest = Math.min(out.nearest, len);
+        if (out.frames > 0) out.move = Math.max(out.move, at.distanceTo(prev));
+        prev.copy(at);
+        out.least = st.least ?? 0;
+        out.swung = Math.max(out.swung, st.swung ?? 0);
+        out.frames++;
+      };
+      for (let k = 0; k < 60; k++) G.advance(0.02);
+      st.apply = orig;
+      st.swing = true;
+      return out;
+    };
+  });
+  // The first lane where the camera as it was cuts the rider (the first one does, on seed 18 today).
+  let old = null;
+  let k = 0;
+  for (; k < 8; k++) {
+    old = await debug(page, (k) => window.__wall(false, k), k);
+    if (old && old.notWhole > 0) break;
+  }
+  if (!old || k === 8) return c.fail('no lane of seed 18 with a wall that cuts the rider with the camera as it was (the check tests nothing)');
+  const now = await debug(page, (k) => window.__wall(true, k), k);
+  const text = (r) => `rider not whole on screen on ${r.notWhole}, camera in the building on ${r.inBuilding}, a wall between it and the chest on ${r.wallBetween} of ${r.frames} frames, ${r.nearest.toFixed(2)} m from the chest at the nearest`;
+  if (old.notWhole === 0) c.fail(`the board against the seed-18 lane's wall no longer cuts the rider with the camera as it was: ${text(old)} (the check tests nothing: pick another place)`);
+  else if (now.notWhole === 0 && now.inBuilding === 0 && now.wallBetween === 0 && now.nearest >= now.least - 0.05) {
+    c.pass(`the chase camera with a wall at the rider's back (seed 18, 0.3 m off ${now.name}'s wall): as it was, ${text(old)}; now ${text(now)} (least ${now.least.toFixed(2)} m), swung up ${((now.swung * 180) / Math.PI).toFixed(0)}°, moving at most ${now.move.toFixed(2)} m a frame`);
+  } else c.fail(`the chase camera with a wall at the rider's back: ${text(now)} (least ${now.least.toFixed(2)} m); as it was, ${text(old)}`);
+  await shoot(page, 'game-city-wall.png');
 }
 
 /**
