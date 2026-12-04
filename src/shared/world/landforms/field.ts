@@ -188,7 +188,8 @@ export class LandformField {
         }
         const knots = seeds[k].knots;
         if (!knots.includes(knot)) knots.push(knot);
-      });
+        // Wanted: a point in a cell with none yet (a landform may skip the rest only where it gives -1, see footprint).
+      }, (d) => !at.has(cubeCell(d[0], d[1], d[2])));
       for (const sd of seeds) sd.knots.sort((x, y) => x - y);
       return seeds;
     });

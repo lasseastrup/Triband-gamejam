@@ -181,9 +181,11 @@ export interface Landform {
   edge(dir: Vec3, out: EdgeHit, lo?: number, hi?: number): boolean;
   /**
    * Calls `visit` with points (unit directions) no more than `step` metres apart covering the poured footprint and
-   * its feather, with the knot index nearest each (or -1): the spatial index is built from these.
+   * its feather, with the knot index nearest each (or -1): the spatial index is built from these. `wants`, when given,
+   * says beforehand whether a point would be of any use to `visit`: a landform may skip the test of whether a point it
+   * would give -1 for lies on its footprint (the index wants one point per cell of those).
    */
-  footprint(step: number, visit: (dir: Vec3, knot: number) => void): void;
+  footprint(step: number, visit: (dir: Vec3, knot: number) => void, wants?: (dir: Vec3) => boolean): void;
   /** The drawable and collidable surface (built on demand; the room never asks). */
   mesh(): LandformMesh;
   readonly rails: readonly RailSpec[];

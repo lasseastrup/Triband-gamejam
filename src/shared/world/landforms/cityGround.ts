@@ -668,7 +668,7 @@ export class CityGround implements Landform {
     return true;
   }
 
-  footprint(step: number, visit: (dir: Vec3, knot: number) => void): void {
+  footprint(step: number, visit: (dir: Vec3, knot: number) => void, wants?: (dir: Vec3) => boolean): void {
     const T = CITY_GROUND.tile;
     // Grid points at most `step` apart (a cube grid's cells are widest at a face's middle).
     const per = Math.ceil((T * (2 * this.Rm)) / this.NF / step);
@@ -680,6 +680,8 @@ export class CityGround implements Landform {
       for (let i = 0; i <= per; i++) {
         for (let j = 0; j <= per; j++) {
           gridDir(f, ti * T + (i * T) / per, tj * T + (j * T) / per, this.NF, d);
+          // (The outline test is most of the cost: the index has a point in this cell already, it is not made.)
+          if (wants && !wants(d)) continue;
           const b = this.map.boundary(d, this.bd);
           if (b.d > (b.side > SLACK ? 0.6 : EDGE.featherWidth + 0.6)) continue;
           visit([d[0], d[1], d[2]], -1);
