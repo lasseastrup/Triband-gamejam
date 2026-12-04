@@ -259,7 +259,8 @@ describe('Room', () => {
     h.join('a');
     const seen = new Map<number, number>();
     const firstDist: number[] = [];
-    h.step(4, () => {
+    // Two seconds past the first wave.
+    h.step(SPAWNING.firstWave + 2, () => {
       h.hold('a');
       const s = h.last('a', 'snap');
       for (const e of s?.e ?? []) {

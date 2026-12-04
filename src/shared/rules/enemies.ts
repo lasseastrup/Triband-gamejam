@@ -49,8 +49,11 @@ export const SPAWNING = {
   cap: 120,
   /** Seconds between waves. */
   interval: 5,
-  /** The first wave comes this long into the round. */
-  firstWave: 2,
+  /**
+   * The first wave comes this long into the round: time to get rolling. At 2 s a rider was first hit within 10 s of the
+   * start in half the rounds (median 8.3 s over 20 scripted rounds); at 6 s in none (median 11.6 s).
+   */
+  firstWave: 6,
   /** Enemies spawn in a ring this far from a chosen skater (metres along the ground)... */
   ringMin: 45,
   ringMax: 65,
