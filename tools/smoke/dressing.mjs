@@ -225,15 +225,18 @@ async function planet(browser, base, c, seed, quality, shots, cold = false, pour
 const MOON = {
   /**
    * The moonlit ground at midnight against the same ground at noon, as seen on screen (a quarter to a third, roughly).
-   * Measured on the lamp place's concrete pad with every lamp dark: the same material on every planet. Open ground
-   * beside it is reported too but not judged: snow at noon is nearly white on screen, which makes its share look
-   * larger than it is (47 % beside snow where grass gives 28 %).
+   * Measured with every lamp dark on the top of the skate piece nearest the lamp place's pool (`probeTop` on the
+   * page): concrete lit from above, the same on every planet wherever the layout puts the pieces. Until 2026-12-04 it
+   * was measured at the pool's centre, which on world 1234 was such a top until the spots there were laid out anew;
+   * it is now on the pad's dark slate, which the night's tone curve takes almost to black (3 % of noon). The pool's
+   * centre and open ground beside it are reported but not judged: dark ground reads far less on screen for the same
+   * light, and snow at noon is nearly white on screen, which makes its share look larger than it is (47 % beside
+   * snow where grass gives 28 %).
    */
   groundRatio: [0.2, 0.45],
   /**
-   * The lamps stay the brightest thing at night: a lamp's pool at midnight with its lamp lit against the same place
-   * with every lamp dark (only the moon on it). The same ground both times, so it holds whatever the lamp stands on
-   * (moonlit snow is nearly as bright as a lit pad).
+   * The lamps stay the brightest thing at night: the lamp's light on that piece's top at midnight against the same top
+   * with every lamp dark (only the moon on it).
    */
   poolRatio: 1.4,
   /** The check is a real one: with the moon this many times as strong the lamps drown, and it must say so. */
@@ -264,6 +267,8 @@ async function moonNight(browser, base, c) {
       await page.waitForTimeout(1500);
       shots[`${label} midnight`] = { png: await shoot(page, `dressing/moon-${label}-midnight.png`) };
     }
+    // Where the moon is judged, found in this view (the noon and midnight shots share its camera).
+    const top = await page.evaluate(() => window.__dressing.probeTop());
     await page.evaluate((m) => window.__dressing.moon(m), moon);
     await page.evaluate(() => window.__dressing.lamps(true));
     const ground = [0.05, 0.5, 0.95, 0.97];
@@ -272,16 +277,21 @@ async function moonNight(browser, base, c) {
     const besideNoon = around(shots['after noon'].png, probe.beside);
     const besideNight = around(shots['after midnight'].png, probe.beside);
     const besideBefore = around(shots['before midnight'].png, probe.beside);
-    const pool = around(shots['after midnight'].png, probe.pool);
-    const poolDark = around(shots['dark midnight'].png, probe.pool);
-    const drowned = around(shots['drowned midnight'].png, probe.pool) / Math.max(1, around(shots['drowned-dark midnight'].png, probe.pool));
-    const padNoon = around(shots['after noon'].png, probe.pool);
-    const ratio = poolDark / padNoon;
+    if (!top || top.x == null) return c.fail(`full moon: no skate piece's top within 5 m of the lamp's pool to measure on (probeTop; heights met over the pad: ${top?.seen?.join(", ") ?? "no lamp place"})`);
+    const at = (k, p) => around(shots[k].png, p);
+    const topNoon = at('after noon', top);
+    const topDark = at('dark midnight', top);
+    const topLit = at('after midnight', top);
+    const drowned = at('drowned midnight', top) / Math.max(1, at('drowned-dark midnight', top));
+    const ratio = topDark / topNoon;
+    const centreNoon = at('after noon', probe.pool);
+    const centreDark = at('dark midnight', probe.pool);
+    const pct = (a, b) => ((a / b) * 100).toFixed(0);
     log(`  ground on screen (lower half): noon ${mean('after noon').toFixed(1)}, midnight ${mean('before midnight').toFixed(1)} before -> ${mean('after midnight').toFixed(1)} with the moon, terminator ${mean('before terminator').toFixed(1)} -> ${mean('after terminator').toFixed(1)}`);
     log(`  orbit, night side (whole frame): ${pixelStats(shots['before orbit-night'].png, [0, 0, 1, 1]).mean.toFixed(1)} -> ${pixelStats(shots['after orbit-night'].png, [0, 0, 1, 1]).mean.toFixed(1)}`);
-    const line = `full moon (strength ${moon}): the pad at midnight with every lamp dark ${poolDark.toFixed(1)} against ${padNoon.toFixed(1)} at noon (${(ratio * 100).toFixed(0)} %); open ground beside it ${besideNight.toFixed(1)} against ${besideNoon.toFixed(1)} at noon (${((besideNight / besideNoon) * 100).toFixed(0)} %, ${besideBefore.toFixed(1)} before the moon); a lamp's pool ${pool.toFixed(1)} lit, ${poolDark.toFixed(1)} with every lamp dark (${(pool / Math.max(1, poolDark)).toFixed(2)}x; the ground beside it ${besideNight.toFixed(1)}); under a moon ${MOON.drown}x as strong ${drowned.toFixed(2)}x`;
+    const line = `full moon (strength ${moon}): the top of a piece by the lamp (${top.height} m high, ${top.fromPool} m from the pool's centre) at midnight with every lamp dark ${topDark.toFixed(1)} against ${topNoon.toFixed(1)} at noon (${pct(topDark, topNoon)} %); the pool's centre ${centreDark.toFixed(1)} against ${centreNoon.toFixed(1)} (${pct(centreDark, centreNoon)} %, not judged); open ground beside it ${besideNight.toFixed(1)} against ${besideNoon.toFixed(1)} at noon (${pct(besideNight, besideNoon)} %, ${besideBefore.toFixed(1)} before the moon); the lamp on that top ${topLit.toFixed(1)} lit, ${topDark.toFixed(1)} with every lamp dark (${(topLit / Math.max(1, topDark)).toFixed(2)}x); under a moon ${MOON.drown}x as strong ${drowned.toFixed(2)}x`;
     if (ratio < MOON.groundRatio[0] || ratio > MOON.groundRatio[1]) c.fail(`${line}: wanted ${MOON.groundRatio.map((r) => r * 100).join(' to ')} % of noon`);
-    else if (pool < Math.max(1, poolDark) * MOON.poolRatio) c.fail(`${line}: the lamps should stay the brightest: the pool lit at least ${MOON.poolRatio}x itself dark`);
+    else if (topLit < Math.max(1, topDark) * MOON.poolRatio) c.fail(`${line}: the lamps should stay the brightest: the top lit at least ${MOON.poolRatio}x itself dark`);
     else if (drowned >= MOON.poolRatio) c.fail(`${line}: under a moon ${MOON.drown}x as strong the lamps should drown (the check would not see it)`);
     else c.pass(line);
     c.pass('before and after: tmp/smoke/dressing/moon-{before,after}-{noon,midnight,terminator,spot,village-night,orbit-night,orbit-terminator}.png, moon-{dark,drowned,drowned-dark}-midnight.png');

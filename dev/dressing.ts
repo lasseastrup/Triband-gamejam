@@ -220,6 +220,29 @@ async function planetPage(): Promise<void> {
   const _t = new THREE.Vector3();
   const _up = new THREE.Vector3();
   const toWorld = (p: Vec3, out: THREE.Vector3) => out.set(p[0], p[1], p[2]).applyMatrix4(pw.visuals.matrixWorld);
+  // What a ray straight down onto a spot's pad at planet point `q` meets first among the things drawn: the point
+  // (scene space) and its height over the pad's top (metres; the pieces stand on that plane, so a piece's top is level
+  // in it however the pad leans with the land). For `probeTop`.
+  const _ray = new THREE.Raycaster();
+  const _from = new THREE.Vector3();
+  const _dir = new THREE.Vector3();
+  const _inv = new THREE.Matrix4();
+  const shown = (o: THREE.Object3D | null): boolean => {
+    for (let p = o; p; p = p.parent) if (!p.visible) return false;
+    return true;
+  };
+  const downAt = (q: Vec3, pad: { origin: Vec3; up: Vec3 }): { point: THREE.Vector3; h: number } | null => {
+    const over = (p: Vec3, by: number): Vec3 => add(p, scale(pad.up, by));
+    toWorld(over(q, 4), _from);
+    toWorld(over(q, -1), _dir).sub(_from).normalize();
+    _ray.set(_from, _dir);
+    _ray.camera = app.camera;
+    const hit = _ray.intersectObject(app.scene, true).find((x) => shown(x.object));
+    if (!hit) return null;
+    const p = hit.point.clone().applyMatrix4(_inv.copy(pw.visuals.matrixWorld).invert());
+    const h = (p.x - pad.origin[0]) * pad.up[0] + (p.y - pad.origin[1]) * pad.up[1] + (p.z - pad.origin[2]) * pad.up[2];
+    return { point: hit.point.clone(), h };
+  };
   const dirToWorld = (d: Vec3, out: THREE.Vector3) => out.set(d[0], d[1], d[2]).applyQuaternion(app.planet.spin.getWorldQuaternion(_q));
 
   /** The sun in planet space: high over `at` by day, well under its horizon by night. */
@@ -556,6 +579,39 @@ async function planetPage(): Promise<void> {
         return { x: (v.x + 1) / 2, y: (1 - v.y) / 2 };
       };
       return { pool: onScreen(add(mast.pos, scale(mast.forward, 5))), beside: onScreen(add(mast.pos, scale(mast.forward, -8))) };
+    },
+    /**
+     * Where on screen the top of the skate piece nearest the lamp place's pool is (a point of it with that top 0.25 m all
+     * round, within 6 cm), its height over the ground and its metres from the pool's centre; null when none is within 5 m. Concrete
+     * lit from above by the sun and the moon alike, on every planet, wherever the layout puts the pieces.
+     */
+    probeTop: () => {
+      const mast = items().find((it) => it.kind === 'floodlight' && it.at.startsWith('spot'));
+      const pad = mast && world.spots.find((s) => `spot ${s.id}` === mast.at);
+      if (!mast || !pad) return null;
+      const side = normalize(cross(pad.up, pad.heading));
+      const at = (q: Vec3, f: number, s: number): Vec3 => add(q, add(scale(pad.heading, f), scale(side, s)));
+      const pool = add(mast.pos, scale(mast.forward, 5));
+      const seen: number[] = [];
+      for (let m = 0; m <= 5; m += 0.5) {
+        const n = m === 0 ? 1 : 16;
+        for (let k = 0; k < n; k++) {
+          const a = (k / n) * Math.PI * 2;
+          const q = at(pool, m * Math.cos(a), m * Math.sin(a));
+          const c = downAt(q, pad);
+          if (seen.length < 12) seen.push(c ? round(c.h, 100) : NaN);
+          if (!c || c.h < 0.3 || c.h > 2.5) continue;
+          const flat = [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([f, s]) => {
+            const e = downAt(at(q, 0.25 * f, 0.25 * s), pad);
+            return !!e && Math.abs(e.h - c.h) < 0.06;
+          });
+          if (!flat) continue;
+          const v = c.point.project(app.camera);
+          return { x: (v.x + 1) / 2, y: (1 - v.y) / 2, height: round(c.h, 100), fromPool: m };
+        }
+      }
+      // None: the heights the first rays met over the pad, for the check's message.
+      return { seen };
     },
     state,
     check,
