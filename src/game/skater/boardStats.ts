@@ -56,11 +56,15 @@ function capture(): NonNullable<typeof pristine> {
   return { drive: pick(drive, DRIVE_KEYS), pump: pick(pump, PUMP_KEYS), ollie: pick(ollie, OLLIE_KEYS), tricks: pick(tricks, TRICK_KEYS) };
 }
 
+/** The factors last applied. */
+let factors: BoardStats = { ...NEUTRAL_BOARD_STATS };
+
 /** Scales the board's tuning to these factors (1 = upstream's). Idempotent; all ones restores the pristine values. */
 export function applyBoardStats(stats: BoardStats): void {
   pristine ??= capture();
   const p = pristine;
   const { pushSpeed, topSpeed, turn, ollieHeight, flipSpeed } = stats;
+  factors = { pushSpeed, topSpeed, turn, ollieHeight, flipSpeed };
   drive.topSpeed = p.drive.topSpeed * topSpeed;
   drive.turnRate = p.drive.turnRate * turn;
   drive.standingTurnRate = p.drive.standingTurnRate * turn;
@@ -86,6 +90,50 @@ export function boardTuningNow(): Record<string, number> {
   for (const k of OLLIE_KEYS) out[`OLLIE.${k}`] = ollie[k];
   for (const k of TRICK_KEYS) out[`TRICKS.${k}`] = tricks[k];
   return out;
+}
+
+/** The pristine numbers of the tuning object `values` (DRIVE, PUMP, OLLIE or TRICKS), or null. */
+function pristineOf(values: object): Knobs | null {
+  if (!pristine) return null;
+  if (values === DRIVE) return pristine.drive;
+  if (values === PUMP) return pristine.pump;
+  if (values === OLLIE) return pristine.ollie;
+  if (values === TRICKS) return pristine.tricks;
+  return null;
+}
+
+/**
+ * A board number as the debug menu shows and sets it: as tuned, without the cards' factor. Undefined for a number the
+ * cards do not scale (read the tuning object itself).
+ */
+export function unscaledBoardValue(values: object, key: string): number | undefined {
+  return pristineOf(values)?.[key];
+}
+
+/** The cards' factor on a board number now (1: none, or a number the cards do not scale). */
+export function boardCardFactor(values: object, key: string): number {
+  const base = pristineOf(values)?.[key];
+  return base === undefined || base === 0 ? 1 : (values as Knobs)[key] / base;
+}
+
+/**
+ * Runs `fn` on the board's numbers as tuned, without the cards' factors, then puts the factors back on what it left.
+ * The debug menu sets, resets and copies the tuning inside it: the registry must neither keep nor hand back a card's
+ * scaling as a change, and a change must not be lost to the next card (each number is its pristine times a factor).
+ */
+export function withUnscaledBoard<T>(fn: () => T): T {
+  const p = pristine;
+  if (!p) return fn();
+  for (const k of DRIVE_KEYS) drive[k] = p.drive[k];
+  for (const k of PUMP_KEYS) pump[k] = p.pump[k];
+  for (const k of OLLIE_KEYS) ollie[k] = p.ollie[k];
+  for (const k of TRICK_KEYS) tricks[k] = p.tricks[k];
+  try {
+    return fn();
+  } finally {
+    pristine = capture();
+    applyBoardStats(factors);
+  }
 }
 
 /** What RocketTail needs of the vendored board. */

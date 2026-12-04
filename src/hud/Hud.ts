@@ -11,7 +11,8 @@ import type { BankedMsg, DeathMsg, HitRow, OfferMsg, PickedMsg, PlayerInfo, Priv
 import { cardById, HEALTH } from '../shared/rules';
 import { gradeOf, type ComboInput } from './comboModel';
 import { GESTURES, unlockedBy } from './catalog';
-import { animate, ClassSlot, EASE_OUT, el, setReducedMotion, show } from './dom';
+import type { DebugSource } from './debugModel';
+import { animate, ClassSlot, EASE_OUT, el, setReducedMotion, show, TextSlot } from './dom';
 import { formatPoints, shortName } from './format';
 import './hud.css';
 import { Board } from './widgets/Board';
@@ -21,6 +22,7 @@ import { Health } from './widgets/Health';
 import { Labels, type DamageKind, type TagOptions } from './widgets/Labels';
 import { gestureNode, Pause, Title, type ConnectionKind, type PlayRequest, type TitleFrame } from './widgets/Menus';
 import { Feed, Notices, type FeedKind, type FeedPart, type LinkState, type NoticeKind } from './widgets/Messages';
+import { DebugMenu } from './widgets/Debug';
 import { Countdown, Death, Results } from './widgets/Round';
 import { XpBar } from './widgets/XpBar';
 
@@ -82,6 +84,9 @@ export class Hud {
   private readonly pauseW: Pause;
   private readonly pauseBtn: HTMLButtonElement;
   private readonly fly: HTMLDivElement;
+  /** The debug menu, once the game gives it its knobs (`setDebug`). */
+  private debugMenu: DebugMenu | null = null;
+  private frameText: TextSlot | null = null;
   private readonly resizeObserver: ResizeObserver | null = null;
   private you = '';
   private readonly names = new Map<string, string>();
@@ -155,6 +160,7 @@ export class Hud {
       this.setPaused(false);
       this.callbacks.leave?.();
     };
+    this.pauseW.onDebug = () => this.toggleDebug(true);
 
     if (typeof ResizeObserver === 'function') {
       this.resizeObserver = new ResizeObserver(() => this.layout());
@@ -170,6 +176,7 @@ export class Hud {
     this.disposed = true;
     this.resizeObserver?.disconnect();
     removeEventListener('resize', this.layout);
+    this.debugMenu?.dispose();
     this.root.remove();
     this.menus.remove();
   }
@@ -222,6 +229,7 @@ export class Hud {
     this.countdown.render(this.now);
     this.results.render(this.now);
     this.labels.sweep(this.real);
+    this.debugMenu?.update(dt);
     this.rootCls.set('sp-offer', !this.cards.root.hidden);
   }
 
@@ -296,9 +304,58 @@ export class Hud {
 
   setPaused(open: boolean): void {
     if (open === this.pauseW.shown) return;
-    if (open) this.pauseW.open();
-    else this.pauseW.close();
+    if (open) {
+      // The debug menu is a drawer over a running game: the pause screen offers it again, with its count.
+      this.debugMenu?.close();
+      this.pauseW.setDebug(!!this.debugMenu, this.debugMenu?.changed() ?? 0);
+      this.pauseW.open();
+    } else {
+      this.pauseW.close();
+    }
     this.updateHudVisibility();
+  }
+
+  // --- The debug menu ------------------------------------------------------------------------------------------------
+
+  /** The game's knobs and shortcuts for the debug menu (null: none, and no Debug button on the pause screen). */
+  setDebug(source: DebugSource | null): void {
+    this.debugMenu?.dispose();
+    this.debugMenu = source ? new DebugMenu(this.menus, source) : null;
+    if (this.debugMenu) this.debugMenu.onClose = () => this.toggleDebug(false);
+    this.pauseW.setDebug(!!source);
+  }
+
+  /**
+   * Opens or closes the debug menu (no argument: the other way); false when the game gave it none. Opened from the
+   * pause screen, it lets the game run on with the menu at its side.
+   */
+  toggleDebug(open = !this.debugOpen): boolean {
+    const menu = this.debugMenu;
+    if (!menu) return false;
+    if (open && this.pauseW.shown) {
+      this.setPaused(false);
+      this.callbacks.pause?.(false);
+    }
+    if (open) menu.open();
+    else menu.close();
+    return true;
+  }
+
+  get debugOpen(): boolean {
+    return this.debugMenu?.shown ?? false;
+  }
+
+  /** The debug menu's Hide the HUD (screenshots): the game HUD and world labels go; menus and touch controls stay. */
+  setHudHidden(hidden: boolean): void {
+    this.rootCls.set('sp-hud-hidden', hidden);
+  }
+
+  /** A line at the top, over everything: the debug menu's frame time (null: none). */
+  setFrameText(text: string | null): void {
+    if (text === null && !this.frameText) return;
+    this.frameText ??= new TextSlot(el('div', 'sp-frametime', this.menus));
+    this.frameText.set(text ?? '');
+    show(this.frameText.node, text !== null);
   }
 
   // --- State ---------------------------------------------------------------------------------------------------------
@@ -517,6 +574,7 @@ export class Hud {
       countdown: this.countdown.snapshot(),
       results: this.results.snapshot(),
       labels: this.labels.snapshot(),
+      debug: this.debugMenu?.snapshot() ?? null,
       wantsMenu: this.wantsMenu(),
       wantsKeyboard: this.wantsKeyboard(),
     };

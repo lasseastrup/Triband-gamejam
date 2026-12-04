@@ -18,6 +18,15 @@
 // load: two test players riding with you (?ghosts=2) and the room run ahead to 60-odd enemies: fps at medium quality.
 // rounds: four short rounds (?roundSeconds=20): the next world is built each time, and what the renderer and the scene
 //   hold does not pile up.
+// debug: the debug menu over a solo round: the backquote opens and closes it, Debug on the pause screen opens it and
+//   the round runs on; a board knob (the lens's field of view) and one of the game's (exposure) act on the next
+//   frame; a slider let go of hands the focus back; keys aimed at the menu (an arrow on a slider, W on a slider and
+//   on a button) reach no board, and W pushes again once the focus leaves; Wave now comes three times as big with
+//   Enemies alive ×3, Clear enemies clears, Level up offers the cards; Escape in it closes it and pauses nothing;
+//   Reset all puts the field of view and the exposure back; End round ends it. Then a phone held upright (375 x
+//   812): opened from the pause screen it is a sheet over the lower half that fits (no sideways scroll, controls of
+//   at least 34 px), the rider and the pause button in sight above it; a drag on it leaves the touch stick alone,
+//   and a stick thumb let go over it lets go.
 //
 // GAME_TERRAFORM=1 runs every part on a poured planet (as with TERRAFORM on).
 // Every context fails on console errors. Screenshots: tmp/smoke/game-*.png.
@@ -237,8 +246,11 @@ async function bankUntilOffer(page, seconds) {
 export default {
   name: 'game',
   async run({ browser, base }) {
-    // GAME_PARTS=desktop,poured,city,cityfight,respawn,sea,shore,phone,load,rounds runs only those (while working on one).
-    const parts = process.env.GAME_PARTS?.split(',') ?? ['desktop', 'poured', 'city', 'cityfight', 'respawn', 'sea', 'shore', 'phone', 'load', 'rounds'];
+    // GAME_PARTS=desktop,poured,city,cityfight,respawn,sea,shore,phone,debug,load,rounds runs only those (while
+    // working on one).
+    const parts = process.env.GAME_PARTS?.split(',') ?? [
+      'desktop', 'poured', 'city', 'cityfight', 'respawn', 'sea', 'shore', 'phone', 'debug', 'load', 'rounds',
+    ];
     if (parts.includes('desktop')) await desktop(browser, base);
     // GAME_POURED_SEEDS=1234,52,22: the poured round on each of these page seeds (default 1234).
     if (parts.includes('poured')) for (const seed of (process.env.GAME_POURED_SEEDS ?? '1234').split(',').map(Number)) await poured(browser, base, seed);
@@ -255,6 +267,7 @@ export default {
     if (parts.includes('sea')) await sea(browser, base);
     if (parts.includes('shore')) await shore(browser, base);
     if (parts.includes('phone')) await phone(browser, base);
+    if (parts.includes('debug')) await debugMenu(browser, base);
     if (parts.includes('load')) await load(browser, base);
     if (parts.includes('rounds')) await rounds(browser, base);
   },
@@ -428,7 +441,7 @@ async function desktop(browser, base) {
 
     // Leave to the title.
     await page.keyboard.press('Escape');
-    await page.click('.sp-pause .sp-btn:not(.sp-btn-go):not(.sp-pause-sound)');
+    await page.click('.sp-pause .sp-btn:not(.sp-btn-go):not(.sp-pause-sound):not(.sp-pause-debug)');
     s = await until(page, (x) => x.phase === 'title', 5000);
     if (s && (await debug(page, () => window.__game.debug.hudState().title.shown))) c.pass('Leave: back on the title');
     else c.fail('Leave did not go back to the title');
@@ -2172,6 +2185,319 @@ async function phone(browser, base) {
     await page.waitForTimeout(2000);
     s = await state(page);
     c.pass(`phone fps ${s.fps} at ${s.quality} quality`);
+    if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
+  } finally {
+    c.report(problems);
+    await context.close();
+  }
+}
+
+/**
+ * Clicks a slider of the debug menu `share` of the way along (0: its left end, 1: its right end) with the mouse, as a
+ * player would: scrolled into sight, and only where nothing lies over it (else a failure, and no click).
+ */
+async function clickSlider(page, c, selector, share) {
+  const slider = page.locator(selector);
+  await slider.scrollIntoViewIfNeeded();
+  const box = await slider.boundingBox();
+  const x = box.x + 1 + share * (box.width - 2);
+  const y = box.y + box.height / 2;
+  const top = await slider.evaluate((e, [px, py]) => {
+    const hit = document.elementFromPoint(px, py);
+    return hit === e ? null : `${hit?.tagName}.${hit?.className}`;
+  }, [x, y]);
+  if (top) return c.fail(`${selector} lies under ${top} at ${share} of its length`);
+  await page.mouse.click(x, y);
+}
+
+/** Lets the debug menu's 180 ms way in finish (wall time: the page's animations run on it) before a picture. */
+const settled = (page) => page.waitForTimeout(300);
+
+/** The number in a debug menu row's value ('81°', '×2.30', '0.40 m'). */
+const rowNumber = async (page, id) => {
+  const text = await page.textContent(`[data-id="${id}"] .sp-debug-value`);
+  return Number(text.replace(/[^\d.-]/g, ''));
+};
+
+/**
+ * The debug menu over a solo round (desktop), then on a phone held upright. See the header for what it checks.
+ */
+async function debugMenu(browser, base) {
+  const label = 'game-debug';
+  const c = checks(label);
+  const url = `${base}?seed=1234&solo&quality=medium&name=Debug&autoplay`;
+  const { context, page, problems } = await open(browser, url, label, DESKTOP);
+  try {
+    let s = await waitPlaying(page, 60000);
+    if (!s) return c.fail(`never reached a round (state: ${JSON.stringify(await state(page)).slice(0, 400)})`);
+    await fixedClock(page);
+    const menu = () => debug(page, () => window.__game.debug.hudState().debug);
+
+    // The backquote opens it over the round, which runs on; the backquote again closes it.
+    await page.keyboard.press('Backquote');
+    await tick(page, 100);
+    let m = await menu();
+    s = await state(page);
+    if (m?.shown && m.mode === 'solo' && m.page === null && !s.paused && s.phase === 'playing') {
+      c.pass(`the backquote opens the debug menu over the round (mode ${m.mode}, ${m.rows} shortcuts); it runs on`);
+    } else c.fail(`the backquote: menu ${JSON.stringify(m)}, paused ${s.paused}, phase ${s.phase}`);
+    await settled(page);
+    await shoot(page, 'game-debug.png');
+    await page.keyboard.press('Backquote');
+    await tick(page, 100);
+    if (!(await menu()).shown) c.pass('the backquote closes it again');
+    else c.fail('the backquote did not close the menu');
+
+    // Debug on the pause screen: the menu opens and the round runs on with it at its side.
+    await page.keyboard.press('Escape');
+    await tick(page, 100);
+    const onPause = (await state(page)).paused && (await page.locator('.sp-pause-debug').isVisible());
+    await page.click('.sp-pause-debug');
+    await tick(page, 100);
+    m = await menu();
+    s = await state(page);
+    const pauseGone = !(await page.locator('.sp-pause').isVisible());
+    if (onPause && m.shown && !s.paused && pauseGone) {
+      c.pass('Debug on the pause screen opens the menu, and the round runs on');
+    } else {
+      c.fail(`Debug on the pause screen: offered ${onPause}, menu ${JSON.stringify(m)}, paused ${s.paused}`);
+    }
+
+    // A board knob (the lens's field of view, read by the skate camera every frame): on the next frame.
+    await page.click('.sp-debug-feature[data-feature="Camera"]');
+    const fovId = 'skate-camera.fov';
+    const fovKnob0 = await rowNumber(page, fovId);
+    const fov0 = await debug(page, () => window.__game.debug.app.camera.fov);
+    await clickSlider(page, c, `[data-id="${fovId}"] .sp-debug-slider`, 0.85);
+    await tick(page, 20);
+    const fovKnob1 = await rowNumber(page, fovId);
+    const fov1 = await debug(page, () => window.__game.debug.app.camera.fov);
+    const handedBack = await debug(page, () => new Promise((done) => {
+      setTimeout(() => done(document.activeElement === document.body), 20);
+    }));
+    if (Math.abs(fov1 - fov0 - (fovKnob1 - fovKnob0)) < 2 && fovKnob1 > fovKnob0 + 10) {
+      const fov = `${fov0.toFixed(1)}° → ${fov1.toFixed(1)}°`;
+      c.pass(`a board knob: Lens field of view ${fovKnob0}° → ${fovKnob1}°, the camera's fov ${fov} one frame later`);
+    } else c.fail(`field of view: knob ${fovKnob0} → ${fovKnob1}, camera ${fov0} → ${fov1}`);
+    if (handedBack) c.pass('let go of, the slider hands the focus back to the page');
+    else c.fail(`the slider kept the focus (${await debug(page, () => document.activeElement?.className)})`);
+
+    // One of the game's (exposure, on the renderer): on the next frame.
+    await page.click('.sp-debug-back');
+    await page.click('.sp-debug-feature[data-feature="Look"]');
+    const exId = 'shred-look.exposure';
+    const ex0 = await debug(page, () => window.__game.debug.app.renderer.toneMappingExposure);
+    await clickSlider(page, c, `[data-id="${exId}"] .sp-debug-slider`, 0.15);
+    await tick(page, 20);
+    const exKnob = await rowNumber(page, exId);
+    const ex1 = await debug(page, () => window.__game.debug.app.renderer.toneMappingExposure);
+    if (exKnob !== 1 && Math.abs(ex1 / ex0 - exKnob) < 1e-6) {
+      const ex = `${ex0.toFixed(3)} → ${ex1.toFixed(3)}`;
+      c.pass(`a knob of the game's: Exposure ×${exKnob}, the renderer's exposure ${ex} one frame later`);
+    } else c.fail(`exposure: knob ×${exKnob}, renderer ${ex0} → ${ex1}`);
+    await shoot(page, 'game-debug-look.png');
+
+    // Keys aimed at the menu never reach the board: a slider takes the arrows, a button W; the board stands.
+    await faceInland(page);
+    await tick(page, 300);
+    const slider = page.locator(`[data-id="${exId}"] .sp-debug-slider`);
+    await slider.focus();
+    await page.keyboard.press('ArrowLeft');
+    const exKnob2 = await rowNumber(page, exId);
+    await page.keyboard.down('KeyW');
+    await tick(page, 800);
+    const held1 = await debug(page, () => [...window.__game.debug.game.input.down]);
+    await page.keyboard.up('KeyW');
+    await page.locator('.sp-debug-back').focus();
+    await page.keyboard.down('KeyW');
+    await tick(page, 800);
+    const held2 = await debug(page, () => [...window.__game.debug.game.input.down]);
+    await page.keyboard.up('KeyW');
+    s = await state(page);
+    const held = `${JSON.stringify(held1)} / ${JSON.stringify(held2)}`;
+    if (exKnob2 < exKnob && held1.length === 0 && held2.length === 0 && s.speed < 0.5) {
+      c.pass(`keys aimed at the menu stay there: the arrow moved the slider (×${exKnob} → ×${exKnob2}), W on a slider`
+        + ` and on a button reached no board (speed ${s.speed} m/s)`);
+    } else c.fail(`keys in the menu: slider ×${exKnob} → ×${exKnob2}, held ${held}, speed ${s.speed}`);
+    // The focus leaves the menu (a click on the game beside it): the board's keys work at once.
+    await page.mouse.click(320, 420);
+    await page.keyboard.down('KeyW');
+    await tick(page, 1500);
+    await page.keyboard.up('KeyW');
+    s = await state(page);
+    const stillOpen = (await menu()).shown;
+    if (s.speed > 1.5 && stillOpen) c.pass(`the focus out of the menu (it stays open): W pushes again, ${s.speed} m/s`);
+    else c.fail(`after the focus left the menu W gave ${s.speed} m/s (menu shown ${stillOpen})`);
+    await stop(page);
+
+    // The round: a wave called at ×1, then with Enemies alive ×3, comes three times as big; Clear enemies clears.
+    await page.click('.sp-debug-back');
+    const shortcut = (key) => page.click(`.sp-debug-shortcut[data-id="shred-solo.${key}"]`);
+    const wave = async () => {
+      await shortcut('clear');
+      await until(page, (x) => x.enemies === 0, 1000);
+      await shortcut('wave');
+      await until(page, (x) => x.enemies > 0, 2000);
+      await tick(page, 200);
+      return (await state(page)).enemies;
+    };
+    const n1 = await wave();
+    await page.click('.sp-debug-feature[data-feature="Round"]');
+    await clickSlider(page, c, '[data-id="shred-solo.enemies"] .sp-debug-slider', 1);
+    const times = await rowNumber(page, 'shred-solo.enemies');
+    await page.click('.sp-debug-back');
+    const n3 = await wave();
+    await shortcut('clear');
+    const cleared = await until(page, (x) => x.enemies === 0, 1000);
+    if (n1 > 0 && times === 3 && n3 >= 2.5 * n1 && cleared) {
+      c.pass(`the round: Wave now brought ${n1} enemies, with Enemies alive ×${times} ${n3};`
+        + ' Clear enemies cleared them');
+    } else c.fail(`the round: wave ${n1}, ×${times} wave ${n3}, cleared ${!!cleared}`);
+    // Level up: the cards come.
+    const level0 = (await state(page)).level;
+    await shortcut('levelUp');
+    s = await until(page, (x) => !!x.offer, 2000);
+    if (s) c.pass(`Level up: level ${level0} → ${s.level}, the cards offered`);
+    else c.fail('Level up offered no cards');
+    if (s?.offer) await page.keyboard.press('Digit2');
+    await tick(page, 300);
+
+    // Escape in the menu closes it and pauses nothing.
+    await page.locator('.sp-debug-close').focus();
+    await page.keyboard.press('Escape');
+    await tick(page, 100);
+    s = await state(page);
+    if (!(await menu()).shown && !s.paused) c.pass('Escape in the menu closes it, and pauses nothing');
+    else c.fail(`Escape in the menu: shown ${(await menu()).shown}, paused ${s.paused}`);
+
+    // Reset all (asked twice): the field of view, the exposure and the enemies back to the game's.
+    await page.keyboard.press('Backquote');
+    await tick(page, 100);
+    const changed = (await menu()).changed;
+    await page.click('.sp-debug-reset');
+    await page.click('.sp-debug-reset');
+    await tick(page, 20);
+    m = await menu();
+    const fov2 = await debug(page, () => window.__game.debug.app.camera.fov);
+    const ex2 = await debug(page, () => window.__game.debug.app.renderer.toneMappingExposure);
+    if (changed === 3 && m.changed === 0 && Math.abs(fov2 - fov0) < 2 && ex2 === ex0) {
+      c.pass(`Reset all: ${changed} changes → 0, the fov back to ${fov2.toFixed(1)}°,`
+        + ` the exposure to ${ex2.toFixed(3)}`);
+    } else {
+      c.fail(`Reset all: ${changed} → ${m.changed} changed, fov ${fov2} (was ${fov0}), exposure ${ex2} (was ${ex0})`);
+    }
+
+    // End round: the results.
+    await shortcut('endRound');
+    s = await until(page, (x) => x.round?.phase === 'results', 3000);
+    if (s) c.pass('End round: the results');
+    else c.fail(`End round: the round is ${(await state(page)).round?.phase}`);
+    s = await state(page);
+    if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
+  } finally {
+    c.report(problems);
+    await context.close();
+  }
+  await debugMenuPhone(browser, base);
+}
+
+/** The debug menu on a phone held upright (375 × 812): a sheet over the lower half, and never the touch stick's. */
+async function debugMenuPhone(browser, base) {
+  const label = 'game-debug-phone';
+  const c = checks(label);
+  const PORTRAIT = { viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
+  const url = `${base}?seed=1234&solo&quality=low&name=Phone&autoplay`;
+  const { context, page, problems } = await open(browser, url, label, PORTRAIT);
+  try {
+    let s = await waitPlaying(page, 60000);
+    if (!s) return c.fail('never reached a round');
+    await fixedClock(page);
+    await tick(page, 300);
+    // The pause button, then Debug: the menu, and the round runs on.
+    await page.tap('.sp-pausebtn');
+    await tick(page, 100);
+    await page.tap('.sp-pause-debug');
+    await tick(page, 100);
+    await settled(page);
+    const menu = await debug(page, () => window.__game.debug.hudState().debug);
+    s = await state(page);
+    const layout = await debug(page, () => {
+      const r = (sel) => document.querySelector(sel)?.getBoundingClientRect() ?? null;
+      const sheet = r('.sp-debug');
+      const pause = r('.sp-pausebtn');
+      const body = document.querySelector('.sp-debug-body');
+      // Where the board is on the screen (the rider stands on it): its flat-frame place through the skater's group.
+      const D = window.__game.debug;
+      const sk = D.skater();
+      const p = sk.rig.board.chassis.position;
+      const cam = D.app.camera;
+      const mul = (m, a) => [0, 1, 2, 3].map((i) => m[i] * a[0] + m[4 + i] * a[1] + m[8 + i] * a[2] + m[12 + i] * a[3]);
+      const scene = mul(sk.group.matrixWorld.elements, [p.x, p.y, p.z, 1]);
+      const q = mul(cam.projectionMatrix.elements, mul(cam.matrixWorldInverse.elements, scene));
+      const rider = { x: ((q[0] / q[3] + 1) / 2) * innerWidth, y: ((1 - q[1] / q[3]) / 2) * innerHeight };
+      const small = [...document.querySelectorAll('.sp-debug button, .sp-debug input, .sp-debug select')]
+        .filter((e) => e.checkVisibility() && e.type !== 'checkbox')
+        .filter((e) => e.getBoundingClientRect().height < 34 || e.getBoundingClientRect().width < 34)
+        .map((e) => e.className || e.tagName);
+      const off = (e) => e.getBoundingClientRect().left < -1 || e.getBoundingClientRect().right > innerWidth + 1;
+      const outside = [...document.querySelectorAll('.sp-debug *')]
+        .filter((e) => e.checkVisibility() && off(e))
+        .map((e) => e.className || e.tagName);
+      const apart = (a, b) =>
+        !a || !b || a.bottom <= b.top || b.bottom <= a.top || a.right <= b.left || b.right <= a.left;
+      const sideways = body.scrollWidth > body.clientWidth + 1;
+      const scrolls = body.scrollHeight > body.clientHeight;
+      return { sheet, rider, sideways, scrolls, small, outside, clear: apart(sheet, pause) };
+    });
+    const { sheet, rider } = layout;
+    const sheetOk = sheet && sheet.bottom <= 812 && sheet.top > 812 * 0.45 && sheet.width > 300;
+    const inSight = rider.y > 0 && rider.y < sheet.top - 10;
+    if (menu?.shown && !s.paused && sheetOk && inSight && layout.clear) {
+      const size = `${Math.round(sheet.width)} × ${Math.round(sheet.height)} px from ${Math.round(sheet.top)} px down`;
+      c.pass(`the menu on a phone: a sheet over the lower half (${size}), the rider (${Math.round(rider.y)} px down)`
+        + ' and the pause button in sight above it, the round running');
+    } else c.fail(`the menu on a phone: ${JSON.stringify({ menu, paused: s.paused, layout })}`);
+    if (!layout.sideways && layout.small.length === 0 && layout.outside.length === 0) {
+      c.pass('it fits: no sideways scroll, nothing off the screen, every control at least 34 px'
+        + ` (the list scrolls: ${layout.scrolls})`);
+    } else {
+      const [small, outside] = [layout.small.join(', '), layout.outside.join(', ')];
+      c.fail(`fit: sideways ${layout.sideways}, small ${small}, outside ${outside}`);
+    }
+    await shoot(page, 'game-debug-phone.png');
+
+    // A drag over the menu never moves the stick; a stick thumb let go over the menu lets go.
+    const stick = () => debug(page, () => {
+      const t = window.__game.debug.game.input.touch;
+      return { id: t.pointerId, value: t.read() };
+    });
+    const body = page.locator('.sp-debug-body');
+    const b = await body.boundingBox();
+    const at = (x, y, id) => ({
+      pointerType: 'touch', pointerId: id, isPrimary: true, clientX: x, clientY: y, bubbles: true,
+    });
+    await body.dispatchEvent('pointerdown', at(60, b.y + 40, 11));
+    await body.dispatchEvent('pointermove', at(120, b.y + 10, 11));
+    const onMenu = await stick();
+    await body.dispatchEvent('pointerup', at(120, b.y + 10, 11));
+    const canvas = page.locator('#viewport canvas').first();
+    await canvas.dispatchEvent('pointerdown', at(80, layout.sheet.top - 60, 12));
+    await canvas.dispatchEvent('pointermove', at(80, layout.sheet.top - 120, 12));
+    const riding = await stick();
+    await body.dispatchEvent('pointerup', at(90, b.y + 40, 12));
+    const after = await stick();
+    const still = onMenu.id === null && onMenu.value.x === 0 && onMenu.value.y === 0;
+    if (still) c.pass('a drag on the menu leaves the touch stick alone');
+    else c.fail(`a drag on the menu moved the stick: ${JSON.stringify(onMenu)}`);
+    if (riding.id === 12 && riding.value.y > 0 && after.id === null && after.value.y === 0) {
+      c.pass(`a stick thumb (pushed ${riding.value.y.toFixed(2)}) let go over the menu lets go`);
+    } else c.fail(`stick over the menu: ${JSON.stringify(riding)} then ${JSON.stringify(after)}`);
+
+    await page.tap('.sp-debug-close');
+    await tick(page, 100);
+    if (!(await debug(page, () => window.__game.debug.hudState().debug.shown))) c.pass('a tap on × closes it');
+    else c.fail('× did not close the menu');
+    s = await state(page);
     if (s.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
   } finally {
     c.report(problems);

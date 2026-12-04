@@ -3,11 +3,14 @@ import type { Buildings } from '../buildings/Buildings';
 import type { FurnitureSight, SightHit } from '../dressing/sight';
 import { sightHit } from '../dressing/sight';
 import type { GameWorld } from '../shared/world';
+import { STREET } from './tuning';
 
 /** Metres over the board the camera keeps in sight (about the rider's chest). */
 const TARGET_HEIGHT = 1.3;
-/** Metres the camera stays off a wall it is pulled in front of. */
-const WALL_GAP = 0.4;
+// The metres the camera stays off a wall it is pulled in front of (`wallGap`), the steepest it swings up over the rider
+// (`swingMost`, in degrees over the planet's horizon: past straight up it looks back), the metres a second it eases
+// back out once the wall is no longer in the way (`easeOut`; it pulls in at once) and the most it is lifted over
+// furniture (`liftMost`) are knobs of the debug menu: STREET in tuning.ts, read every frame.
 /** Metres: the closest the camera came to its target before it knew the rider's box (`swing` false: tests only). */
 const CLOSEST = 0.9;
 /**
@@ -31,10 +34,6 @@ const SWING_FULL = 1.2;
 const LOW_AT_FULL = 0.4;
 /** Radians of swing over which the swung framing takes over from the skate camera's. */
 const SWING_EASE = 0.25;
-/** The steepest the camera swings up over the rider, in radians over the planet's horizon (past straight up it looks back). */
-const SWING_MOST = Math.PI * 0.6;
-/** Metres a second the camera eases back out once the wall is no longer in the way (it pulls in at once). */
-const EASE_OUT = 6;
 /** Metres between the samples along the camera's line of sight. */
 const STEP = 0.25;
 
@@ -52,8 +51,6 @@ const FURNITURE_GAP = 0.3;
 const LOW_TOP = 2.0;
 /** Metres the line of sight passes over a low item's top when lifted over it. */
 const LIFT_CLEAR = 0.25;
-/** The most the camera is lifted (metres). */
-const LIFT_MOST = 2.2;
 /** Items whose bottom is at least this many metres over their foot (a tree's crown, a lamp's head) are ducked under. */
 const HOVER = 1.8;
 /** Metres the line of sight passes under such an item. */
@@ -130,9 +127,9 @@ export function leastDistance(fov: number, aspect: number, phi = 0.38, low = 0):
  * The chase camera among the buildings and the street furniture.
  *
  * Buildings: it pulls in. After the skater has placed the scene camera, the line from the rider to the camera is
- * walked in planet metres; where it first passes inside a building (a lot's footprint, grown by WALL_GAP, below its
+ * walked in planet metres; where it first passes inside a building (a lot's footprint, grown by the wall gap, below its
  * roof), the camera comes forward to just short of it, on the same line, so it still looks at the rider and never
- * stands in a wall. It snaps in (a wall must never be seen from inside) and eases back out at EASE_OUT. Chosen over
+ * stands in a wall. It snaps in (a wall must never be seen from inside) and eases back out. Chosen over
  * lifting over the building (a lift over a 9-storey tower would leave the rider a dot) and over fading walls (the
  * buildings are one merged mesh: no wall can fade alone). It comes no nearer than `leastDistance`, which keeps the
  * rider and the board whole on screen; where the wall leaves less room, it swings up over the rider instead, on the
@@ -145,7 +142,7 @@ export function leastDistance(fov: number, aspect: number, phi = 0.38, low = 0):
  * counts once the line of sight comes within FURNITURE_MARGIN of it and its track on the ground crosses its footprint
  * grown by as much, so before it is in the way; the camera then moves toward where it clears the item at FURNITURE_IN
  * metres a second, and back at FURNITURE_OUT once clear. What is low (a planter, a bench, a shrub: top at most
- * LOW_TOP) is lifted over, the line passing LIFT_CLEAR over its top (up to LIFT_MOST); what hangs over head (a tree's
+ * LOW_TOP) is lifted over, the line passing LIFT_CLEAR over its top (up to `liftMost`); what hangs over head (a tree's
  * crown, a lamp's head) is ducked under, the line passing DUCK_CLEAR under it: both small moves, where pulling in
  * before a crown or a planter would come metres forward; the camera turns with the lift to keep the rider where it
  * was on screen. What stands tall from the ground (a kiosk, a stall, a vending machine, a floodlight's mast) is pulled
@@ -215,6 +212,12 @@ export class StreetCamera {
     this.swung = 0;
     this.low = 0;
     this.itemRoom = Infinity;
+    const wallGap = STREET.wallGap;
+    const swingMost = THREE.MathUtils.degToRad(STREET.swingMost);
+    const easeOut = STREET.easeOut;
+    const furniture = this.sight !== null && this.furniture && STREET.furniture;
+    // Turned off in the debug menu: turned back on, the furniture's move eases in from nothing, not from where it was.
+    if (!furniture) this.rise = this.pullBy = 0;
     _inv.copy(toScene).invert();
     _cam.copy(camera.position).applyMatrix4(_inv);
     _up.copy(boardPM).normalize();
@@ -228,7 +231,7 @@ export class StreetCamera {
     // Along its line the camera comes no nearer than keeps the rider whole (nor nearer than the skate camera put it).
     this.floor = this.swing ? Math.min(this.least, len) : CLOSEST;
     let moved = false;
-    if (this.sight && this.furniture) moved = this.clearFurniture(len, dt);
+    if (furniture) moved = this.clearFurniture(len, dt);
     if (moved) {
       // The line of sight now ends where the furniture left the camera.
       _seg.subVectors(_cam, _target);
@@ -238,44 +241,44 @@ export class StreetCamera {
     let room = len;
     if (w.lots.length) {
       let hit = Infinity;
-      let gap = WALL_GAP;
+      let gap = wallGap;
       // A rider within a wall's margin: that lot counts only where the line enters its footprint (else any line, even
       // one away from the wall, would stop at once), and the camera keeps the margin off that entry as well.
       _dir[0] = _up.x;
       _dir[1] = _up.y;
       _dir[2] = _up.z;
-      const own = this.swing ? w.lotAt(_dir, WALL_GAP) : null;
+      const own = this.swing ? w.lotAt(_dir, wallGap) : null;
       // The board inside a lot's own footprint (against its wall, the collider a little inside the plan): that lot says
       // nothing of which way its wall is, and is left out of the walk; the camera goes straight up over the rider.
       const inOwn = own !== null && w.lotAt(_dir, 0) === own;
-      for (let t = STEP; t <= len + WALL_GAP; t += STEP) {
+      for (let t = STEP; t <= len + wallGap; t += STEP) {
         _p.copy(_seg).multiplyScalar(Math.min(t, len) / len).add(_target);
         const r = _p.length();
         _dir[0] = _p.x / r;
         _dir[1] = _p.y / r;
         _dir[2] = _p.z / r;
-        const lot = w.lotAt(_dir, WALL_GAP);
+        const lot = w.lotAt(_dir, wallGap);
         if (!lot || (lot === own && (inOwn || w.lotAt(_dir, 0) !== own))) continue;
         const roof = this.heights.get(lot.id) ?? lot.storeys * 3;
-        if (r - lot.level < roof + WALL_GAP) {
+        if (r - lot.level < roof + wallGap) {
           hit = t;
-          if (lot === own) gap = 2 * WALL_GAP;
+          if (lot === own) gap = 2 * wallGap;
           break;
         }
       }
-      if (hit !== Infinity) room = this.swing ? hit - gap : Math.max(CLOSEST, hit - WALL_GAP);
+      if (hit !== Infinity) room = this.swing ? hit - gap : Math.max(CLOSEST, hit - wallGap);
       if (inOwn) room = Math.min(room, 0);
     }
     room = Math.min(room, this.itemRoom);
     // In at once, out gently; along the line no nearer than the floor (the swing takes the rest).
     const along = Math.max(Math.min(this.floor, len), room);
-    this.allowed = along < this.allowed ? along : Math.min(along, this.allowed + EASE_OUT * dt);
+    this.allowed = along < this.allowed ? along : Math.min(along, this.allowed + easeOut * dt);
     const keep = Math.min(len, this.allowed);
     this.pulled = len - keep;
     if (this.pulled >= 1e-3) this.pulledFrames++;
     // Up over the rider, in the plane of the line and the rider's up, until the camera's reach over the ground is
     // short of the wall's: on the rider's side of it, so neither the camera nor its line enters the building. Up at
-    // once, back down at EASE_OUT metres a second along the arc.
+    // once, back down at `easeOut` metres a second along the arc.
     const e = Math.asin(Math.max(-1, Math.min(1, _seg.dot(_up) / len)));
     // The least distance grows with the swing (the rider sits lower on the screen): a few rounds find where they meet.
     const reach = room * Math.cos(e);
@@ -283,28 +286,28 @@ export class StreetCamera {
     if (this.swing && room < keep) {
       let d = keep;
       for (let i = 0; i < 3; i++) {
-        const phi = Math.min(SWING_MOST, Math.acos(Math.max(-1, Math.min(1, reach / d))));
+        const phi = Math.min(swingMost, Math.acos(Math.max(-1, Math.min(1, reach / d))));
         d = Math.max(keep, leastDistance(camera.fov, camera.aspect, phi, LOW_AT_FULL * Math.min(1, (phi - e) / SWING_FULL)));
       }
-      goal = Math.max(0, Math.min(SWING_MOST, Math.acos(Math.max(-1, Math.min(1, reach / d)))) - e);
+      goal = Math.max(0, Math.min(swingMost, Math.acos(Math.max(-1, Math.min(1, reach / d)))) - e);
     }
-    this.swingBy = goal >= this.swingBy ? goal : Math.max(goal, this.swingBy - (EASE_OUT * dt) / keep);
+    this.swingBy = goal >= this.swingBy ? goal : Math.max(goal, this.swingBy - (easeOut * dt) / keep);
     _flat.copy(_seg).addScaledVector(_up, -_seg.dot(_up));
     const flat = _flat.length();
     if (this.swingBy > 1e-4 && flat > 1e-4) {
       _flat.divideScalar(flat);
-      let phi = Math.min(SWING_MOST, e + this.swingBy);
+      let phi = Math.min(swingMost, e + this.swingBy);
       this.low = LOW_AT_FULL * Math.min(1, this.swingBy / SWING_FULL);
       const d = Math.max(keep, leastDistance(camera.fov, camera.aspect, phi, this.low));
       // Never farther out over the ground than the wall leaves (nor than the skate camera's clear line).
       if (d * Math.cos(phi) > reach) {
-        phi = Math.min(SWING_MOST, Math.acos(Math.max(-1, Math.min(1, reach / d))));
+        phi = Math.min(swingMost, Math.acos(Math.max(-1, Math.min(1, reach / d))));
         this.swingBy = phi - e;
       }
       _cam.copy(_target).addScaledVector(_flat, d * Math.cos(phi)).addScaledVector(_up, d * Math.sin(phi));
       this.swung = this.swingBy;
       this.swungFrames++;
-      if (this.sight && this.furniture) this.underHanging();
+      if (furniture) this.underHanging();
       moved = true;
     } else if (this.pulled >= 1e-3) {
       _cam.copy(_seg).multiplyScalar(keep / len).add(_target);
@@ -385,6 +388,7 @@ export class StreetCamera {
     let cx = _cam.x, cy = _cam.y, cz = _cam.z;
     // The camera's height over the target, along the planet's up at the rider.
     const rise = _seg.dot(_up);
+    const liftMost = STREET.liftMost;
     let n = sight.near(tx, ty, tz, cx, cy, cz, FURNITURE_MARGIN, _near);
     let lift = 0;
     let duck = 0;
@@ -405,7 +409,7 @@ export class StreetCamera {
         // Over it: the line at its lowest over the footprint (where it comes over it) passes LIFT_CLEAR over its top.
         const need = top + LIFT_CLEAR;
         const at = Math.max(h.over, 0.05);
-        if (rise * at < need) lift = Math.max(lift, Math.min(LIFT_MOST, need / at - rise));
+        if (rise * at < need) lift = Math.max(lift, Math.min(liftMost, need / at - rise));
       } else {
         // In front of it.
         pull = Math.max(pull, len - Math.max(this.floor, h.at * len - FURNITURE_GAP));

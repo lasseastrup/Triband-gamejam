@@ -516,6 +516,27 @@ has the calls in the order a game makes them.
 - `dev/hud.html` shows every state without a game (`?scene=<name>`, `?autoplay=1`); its smoke module lays each one
   out on a desktop, a phone and a phone held upright, and fails on overlaps or anything off screen.
 
+## The debug menu
+
+The backquote (left of 1), or Debug on the pause screen, opens a drawer over the running game (on a phone held
+upright, a sheet over the lower half): every knob of the engine's tuning registry (`src/engine/debug/tuning.js`) with
+its value and unit, a dot on what is off its default, the round's shortcuts as buttons, Reset all and Copy changes
+(JSON). Opened from the pause screen it lets the round run on; Escape or the backquote close it. Keys a control of it
+takes never reach the board, and a touch on it never moves the stick.
+
+- `src/hud/widgets/Debug.ts` draws it from `src/hud/debugModel.ts` (rows, units, what is off and why; tested
+  headless), reading the registry through a `DebugSource`, so the HUD still imports nothing of the game.
+  `src/game/debug/menu.ts` makes that source and gives the board's knobs (`src/skate/tuning.js`) their places: the
+  group is the feature, the start of the label the section.
+- The game's own knobs are registered in `src/game/tuning.ts` (`defineTuning`) and read live where they act: the
+  street camera, the light and look, the display, the solo round. A knob that does not act on the next frame says
+  when it does in its `hint`, or is a `reload` knob (the menu offers the restart).
+- **The round's knobs and shortcuts are solo only.** `SOLO` reaches only the in-page room: the game hands it to
+  `LoopbackConnection`, which gives it to `Room` as `tuning`; without it the room plays exactly as before. The
+  server, `roomRunner` and the bots never pass it, nothing of it goes on the wire, and `src/shared/rules` is never
+  changed. Online the menu shows them greyed, saying why.
+- The registry keeps the values per browser (localStorage). `?quality=` wins over the menu's Render quality.
+
 ## Testing and debugging
 
 - `npm run typecheck`, `npm test`, `npm run build` must pass before work is called done.
@@ -553,7 +574,7 @@ has the calls in the order a game makes them.
   - `state()`: a plain JSON snapshot (phase, fps, the local skater's PM position, speed, grounded / grinding /
     airborne, combo, score, hp, level, counts of players, enemies and pickups, recent errors);
   - `input.hold(action, seconds)`, `input.stick(x, y, seconds)`, `input.tap(action)`, `input.command('pause' |
-    'mute')`: scripted input, so a browser test can ride, ollie and grind without a human;
+    'mute' | 'debug')`: scripted input, so a browser test can ride, ollie and grind without a human;
   - `debug`: the objects themselves (`game`, `app`, `hud`, `session()`, `skater()`, `tracker()`, `layer()`,
     `room()` for the solo room) and helpers for tests: `drive(dir)` (an autopilot toward a direction: its stick is
     given in the skate camera's ground basis, as the game reads one, so it steers the same wherever the camera
@@ -566,10 +587,11 @@ has the calls in the order a game makes them.
   `?server`: without either the title asks `/health`, which only the game server answers.
 - The game's own smoke modules: `title`, `game` (a whole solo round on a desktop: push, ollie, a kickflip the
   room pays for, a wave that hits an enemy, a level-up card, an orb, a sea bail, pause, leave; the same by touch on
-  a phone; frame rate with 64 enemies and two remote skaters; four rounds on four worlds with bounds on what is
-  left in memory. `GAME_PARTS=desktop,phone,load,rounds` runs some of them) and `multiplayer` (starts the real
-  server on a free port and opens two pages in one room: the same world, each sees the other ride, one's wave
-  hurts the other, and leaving is seen).
+  a phone; the debug menu over a round, and on a phone held upright; frame rate with 64 enemies and two remote
+  skaters; four rounds on four worlds with bounds on what is left in memory. `GAME_PARTS=desktop,phone,debug,load`
+  runs some of them) and `multiplayer` (starts the real server on a free port and opens two pages in one room: the
+  same world, each sees the other ride, one's wave hurts the other, and leaving is seen; the debug menu there shows
+  the round's knobs greyed).
 - `dev/yard.html` rides the board on flat ground with the upstream park pieces. If skating feels different on the
   planet than in the yard, the planet is wrong. Its `__game` also has `place(x, z, yaw)` and `debug`.
 - `dev/planet.html` (`?seed=`, `?quality=`) is one skater on a round's world with nothing else: the pattern for

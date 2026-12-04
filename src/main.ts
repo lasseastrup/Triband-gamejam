@@ -3,21 +3,24 @@ import { App } from './app/App';
 import { randomSeed } from './core/rng';
 import { detectDefaultQuality, type QualityLevel } from './render/quality';
 import { Hud } from './hud';
+import { createDebugSource } from './game/debug/menu';
 import { Game, terraformFrom } from './game/Game';
-import { GameInput } from './game/input/Input';
+import { GameInput, type Command } from './game/input/Input';
 import type { FollowLine, ScriptStep } from './game/TestDrive';
 import { collectErrors, scriptedInput } from './game/testing';
+import { DISPLAY } from './game/tuning';
 import { worldSpec } from './shared/world';
 import { PHYSICS_DT } from './world/PlanetWorld';
 import { anyTangent, planetHeading } from './shared/frame';
 import { moveAlong, normalize, scale, turnTangent, type Vec3 } from './shared/math';
 
 /**
- * The game's page. `?seed=<n>` fixes the title's world (and the solo room's), `?quality=low|medium|high` the shading,
- * `?solo` plays in the page, `?server=<url>` and `?room=<code>` name where to play online, `?name=` fills the name,
- * `?autoplay` presses Play at once. Test knobs (solo only): `?roundSeconds=<n>` short rounds, `?ghosts=<n>` test
- * players that ride as you do, `?calm` no enemies. `?terraform=1|0` pours the planet or not (the title's and the in-page
- * room's; online, the server's rounds decide).
+ * The game's page. `?seed=<n>` fixes the title's world (and the solo room's), `?quality=low|medium|high` the shading
+ * (without it: the debug menu's Render quality, else what the device can do), `?solo` plays in the page,
+ * `?server=<url>` and `?room=<code>` name where to play online, `?name=` fills the name, `?autoplay` presses Play at
+ * once. Test knobs (solo only): `?roundSeconds=<n>` short rounds, `?ghosts=<n>` test players that ride as you do,
+ * `?calm` no enemies. `?terraform=1|0` pours the planet or not (the title's and the in-page room's; online, the
+ * server's rounds decide).
  */
 const errors = collectErrors();
 const search = new URLSearchParams(location.search);
@@ -37,7 +40,9 @@ function seedFrom(text: string | null): number {
 }
 
 function qualityFrom(text: string | null): QualityLevel {
-  return text === 'low' || text === 'medium' || text === 'high' ? text : detectDefaultQuality();
+  // The address wins; then the debug menu's Render quality (read once, at load: it says so).
+  const level = text ?? DISPLAY.quality;
+  return level === 'low' || level === 'medium' || level === 'high' ? level : detectDefaultQuality();
 }
 
 if (!webgl2()) {
@@ -52,13 +57,15 @@ const app = new App(document.getElementById('viewport')!, worldSpec(seed, 0, ter
 const input = new GameInput(window, { touch: false });
 const hud = new Hud(document.body);
 const game = new Game(app, hud, input, status, { seed, params: search });
+// The debug menu (the backquote, or Debug on the pause screen): the board's knobs and the game's own.
+hud.setDebug(createDebugSource(() => (game.match ? (game.match.solo ? 'solo' : 'online') : 'title')));
 // iOS: no pinch-zoom of the page itself.
 document.addEventListener('gesturestart', (e) => e.preventDefault());
 app.start();
 
 window.__game = {
   state: () => ({ ...game.state(), errors: errors.slice(-10) }),
-  input: { ...scriptedInput(input), command: (c: 'pause' | 'mute') => input.command(c) },
+  input: { ...scriptedInput(input), command: (c: Command) => input.command(c) },
   /**
    * Runs `seconds` of game time at once, one physics tick (0.02 s) per drawn frame, whatever the machine's load (as
    * the yard's `advance`): the board, the rider's animator, scripts and the autopilot, and in solo the room too (its

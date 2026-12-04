@@ -13,6 +13,7 @@
  */
 import type { ClientMessage, ServerMessage } from '../shared/protocol';
 import { Room } from '../shared/room';
+import type { RoomTuning } from '../shared/room/Room';
 import { ROUND } from '../shared/rules';
 import { buildGameWorld, type GameWorld } from '../shared/world';
 import { CLOSE, Emitter, parseServerMessage, type Connection, type ConnectionEvents, type ConnectionState } from './Connection';
@@ -29,6 +30,8 @@ export interface LoopbackOptions {
   ticking?: 'owner' | 'timer';
   /** No enemies (the Room's `calm`): the game's `?calm`. */
   calm?: boolean;
+  /** The debug menu's round knobs, read live by the room (the Room's `tuning`; only a room in the page has them). */
+  tuning?: RoomTuning;
 }
 
 const TICK = 1 / ROUND.tickRate;
@@ -44,6 +47,7 @@ export class LoopbackRoom {
   readonly seed: number;
   private readonly buildWorld: (seed: number) => GameWorld;
   private readonly calm: boolean;
+  private readonly tuning: RoomTuning | undefined;
   private room: Room | null = null;
   private readonly members = new Map<string, LoopbackConnection>();
   /** Things for the room, in arrival order. */
@@ -61,6 +65,7 @@ export class LoopbackRoom {
     this.seed = (options.seed ?? Math.floor(Math.random() * 2 ** 32)) >>> 0;
     this.buildWorld = options.buildWorld ?? buildGameWorld;
     this.calm = options.calm ?? false;
+    this.tuning = options.tuning;
     if (options.ticking === 'timer') {
       this.lastTimer = performance.now();
       this.timer = setInterval(() => {
@@ -143,7 +148,7 @@ export class LoopbackRoom {
     this.pumpScheduled = false;
     if (this.disposed) return;
     if (!this.room) {
-      this.room = new Room({ seed: this.seed, buildWorld: this.buildWorld, calm: this.calm });
+      this.room = new Room({ seed: this.seed, buildWorld: this.buildWorld, calm: this.calm, tuning: this.tuning });
       this.lastTimer = performance.now();
     }
     const work = this.inbound;

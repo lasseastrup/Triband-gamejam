@@ -107,6 +107,27 @@ export interface RoomOptions {
   calm?: boolean;
   /** One line for the server's log (a resync); default: none. */
   log?: (event: string, fields: Record<string, unknown>) => void;
+  /**
+   * The debug menu's round knobs, for the page's own (solo) room only: read live where each acts, so a change acts on
+   * the next tick. A server room never has one, and nothing of it goes on the wire; without it the room plays the rule
+   * book exactly.
+   */
+  tuning?: RoomTuning;
+}
+
+/** The solo round's debug knobs (see `RoomOptions.tuning`): multipliers on the rule book's numbers, 1 = as written. */
+export interface RoomTuning {
+  /** × how many enemies the room keeps alive (`enemyTarget`); above 1 the waves grow with it. */
+  readonly enemies: number;
+  readonly enemySpeed: number;
+  /** × an enemy's touch and a spitter's blob. */
+  readonly enemyDamage: number;
+  /** × the points a combo or an orb pays: the score, and the XP that comes with it. */
+  readonly gain: number;
+  /** × how far orbs fly to a skater. */
+  readonly magnet: number;
+  /** Nothing hurts a skater. */
+  readonly invulnerable: boolean;
 }
 
 /** A message and who gets it. */
@@ -313,6 +334,10 @@ export class Room {
   private spawnAnchor = 0;
   private readonly calm: boolean;
   private readonly log: NonNullable<RoomOptions['log']>;
+  /** The debug menu's knobs (the page's own room only), or null: the rule book. */
+  private readonly tuning: RoomTuning | null;
+  /** The debug menu asked for a wave: it comes in whole on the next tick the walk grid allows. */
+  private waveNow = false;
   private lastScores = '';
   private nextScoresAt = 0;
 
@@ -332,6 +357,7 @@ export class Room {
     this.build = options.buildWorld ?? ((seed) => buildGameWorld(seed, { terraform }));
     this.calm = options.calm ?? false;
     this.log = options.log ?? (() => {});
+    this.tuning = options.tuning ?? null;
     this.rng = new Rng(mixSeed(this.seed, 0x400d));
     this.roundSeed = mixSeed(this.seed, this.roundIndex);
     this._world = this.build(this.roundSeed);
@@ -373,8 +399,8 @@ export class Room {
    * Until they are ready the enemies keep the rule without a field: straight at you, turning when blocked, off the lots.
    */
   private prepareWalk(): void {
-    // A calm room has no enemies (unless a test or tool puts some in).
-    if (this.calm && this.enemies.length === 0) return;
+    // A calm room has no enemies (unless a test or tool puts some in, or the debug menu asks for a wave).
+    if (this.calm && this.enemies.length === 0 && !this.waveNow) return;
     const grids = this.walkGridsOf(this._world);
     if (!grids[1].ready) grids[1].build(WALK_SLICE_CELLS);
     else if (this.upcoming && this.phaseName === 'results') {
@@ -527,6 +553,46 @@ export class Room {
     return out;
   }
 
+  // --- The debug menu ------------------------------------------------------------------------------------------
+  // The page calls these on its own (solo) room, between ticks. No message reaches them: a server room never runs one.
+
+  /** Every living skater goes up a level now, cards and all, as if they had just earned it. */
+  debugLevelUp(): void {
+    if (this.phaseName !== 'playing') return;
+    for (const p of this.admitted()) {
+      if (!p.alive) continue;
+      p.xp = Math.max(p.xp, xpToNext(p.level));
+      this.pay(p, 0);
+    }
+  }
+
+  /** A whole wave on the next tick the walk grid allows, past the aim; the next comes the usual interval after it. */
+  debugWave(): void {
+    if (this.phaseName !== 'playing') return;
+    this.waveNow = true;
+    this.nextWave = this.time;
+  }
+
+  /** Every enemy and every blob in flight gone, dropping nothing: a quiet street to try a line on. */
+  debugClearEnemies(): void {
+    this.enemies.length = 0;
+    this.shots.length = 0;
+  }
+
+  /** Every living skater back to full health. */
+  debugHeal(): void {
+    for (const p of this.admitted()) {
+      if (!p.alive || p.hp >= p.stats.maxHp) continue;
+      p.hp = p.stats.maxHp;
+      p.urgent = p.dirty = true;
+    }
+  }
+
+  /** The round ends on the next tick: the results, then the next planet. */
+  debugEndRound(): void {
+    if (this.phaseName === 'playing') this.phaseEnds = this.time;
+  }
+
   // --- The clock -----------------------------------------------------------------------------------------------
 
   tick(dt = 1 / ROUND.tickRate): void {
@@ -581,6 +647,7 @@ export class Room {
     this.setPhase('playing', ROUND.playSeconds);
     this.roundStart = this.time;
     this.nextWave = this.time + SPAWNING.firstWave;
+    this.waveNow = false;
     for (const p of this.players.values()) p.lastBankAt = this.time;
     if (announce) this.toAll({ t: 'phase', round: this.round, results: null });
   }
@@ -799,6 +866,8 @@ export class Room {
 
   /** Points earned: the score, and the same points (times XP gain) toward the next level. */
   private pay(p: Player, points: number): void {
+    const gain = this.tuning?.gain ?? 1;
+    if (gain !== 1) points = Math.round(points * gain);
     p.score += points;
     p.xp += points * p.stats.xpGain;
     while (p.xp >= xpToNext(p.level)) {
@@ -887,6 +956,7 @@ export class Room {
   /** Damage to a player. `touch`: an enemy's body, which thorns reflect. Returns what it took. */
   private hurtPlayer(p: Player, amount: number, from: { player?: Player; enemy?: Enemy; touch?: boolean }): number {
     if (!p.alive || this.time < p.shieldUntil || this.time < p.mercyUntil || p.offer || amount <= 0) return 0;
+    if (this.tuning?.invulnerable) return 0;
     const dealt = afterArmour(amount, p.stats.armour);
     p.hp -= dealt;
     p.mercyUntil = this.time + HEALTH.mercy;
@@ -1074,17 +1144,23 @@ export class Room {
   }
 
   private stepSpawning(): void {
-    if (this.calm || this.time < this.nextWave) return;
+    if ((this.calm && !this.waveNow) || this.time < this.nextWave) return;
     // The first wave waits for the walk grids (a few seconds of slices at a round's start): every enemy comes in where
     // it can reach someone.
     const grid = this.walkGridsOf(this._world)[1];
     if (!grid.ready) return;
     this.nextWave = this.time + SPAWNING.interval;
+    // A wave the debug menu asked for comes in whole, past the aim.
+    const forced = this.waveNow;
+    this.waveNow = false;
     const skaters = this.admitted().filter((p) => p.alive && p.pos);
     if (skaters.length === 0) return;
     const minute = (this.time - this.roundStart) / 60;
     const players = this.admitted().length;
-    const want = Math.min(enemyTarget(minute, players) - this.enemies.length, waveSize(players));
+    // The debug menu's enemies × scales the aim, and above 1 the waves too, so the room gets there.
+    const k = this.tuning?.enemies ?? 1;
+    const size = k > 1 ? Math.ceil(waveSize(players) * k) : waveSize(players);
+    const want = forced ? size : Math.min(Math.round(enemyTarget(minute, players) * k) - this.enemies.length, size);
     const mix = enemyMix(minute);
     const kinds = ENEMY_KINDS.filter((k) => mix[k] > 0);
     const total = kinds.reduce((s, k) => s + mix[k], 0);
@@ -1173,7 +1249,7 @@ export class Room {
           this.ram(p, e);
           if (e.hp <= 0) break;
         } else if (!stunned) {
-          this.hurtPlayer(p, e.def.touch, { enemy: e, touch: true });
+          this.hurtPlayer(p, e.def.touch * (this.tuning?.enemyDamage ?? 1), { enemy: e, touch: true });
           if (e.hp <= 0) break;
         }
       }
@@ -1213,7 +1289,7 @@ export class Room {
     const along = tangentToward(e.dir, add(e.dir, want));
     if (!along) return;
     const slow = this.time < e.slowUntil ? e.slowFactor : 1;
-    const step = (e.def.speed * slow * dt) / R;
+    const step = (e.def.speed * slow * (this.tuning?.enemySpeed ?? 1) * dt) / R;
     for (const turn of TURNS) {
       const t = turn === 0 ? along : turnTangent(e.dir, along, turn);
       if (this.stepEnemy(e, t, step)) return;
@@ -1281,9 +1357,10 @@ export class Room {
       if (this.time - s.t0 < s.duration * s.cut) continue;
       this.shots.splice(i, 1);
       if (s.cut < 1) continue; // it splats on a wall
+      const damage = SPITTER.shotDamage * (this.tuning?.enemyDamage ?? 1);
       for (const p of this.admitted()) {
         if (!p.alive || !p.pos || p.height > CONTACT.reach + 1) continue;
-        if (this.near(s.to, p.dir, SPITTER.shotRadius)) this.hurtPlayer(p, SPITTER.shotDamage, {});
+        if (this.near(s.to, p.dir, SPITTER.shotRadius)) this.hurtPlayer(p, damage, {});
       }
     }
   }
@@ -1408,7 +1485,7 @@ export class Room {
     if (this.phaseName !== 'playing') return;
     for (const p of this.admitted()) {
       if (!p.alive || !p.pos) continue;
-      const reach = p.stats.magnetRadius;
+      const reach = p.stats.magnetRadius * (this.tuning?.magnet ?? 1);
       this.take(p, this.orbs.filter((o) => this.mayTake(o, p) && this.near(p.dir, o.dir, reach)));
     }
   }

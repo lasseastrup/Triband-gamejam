@@ -131,6 +131,14 @@ describe('GameInput keys, commands and the pad', () => {
     expect(input.device).toBe('keyboard');
   });
 
+  it('turns the backquote into the debug menu, and nothing else', () => {
+    const { input, key } = keyer();
+    key('keydown', 'Backquote');
+    key('keyup', 'Backquote');
+    expect(input.takeCommands()).toEqual(['debug']);
+    expect(input.sample(0.02).action).toBe(false);
+  });
+
   it('reads the pad: X, Y and B pick the cards, A is the action and confirm, Start pauses', () => {
     const buttons = Array.from({ length: 17 }, () => ({ pressed: false, value: 0 }));
     const pad = { connected: true, axes: [0, 0, 0, 0], buttons };

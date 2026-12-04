@@ -37,6 +37,22 @@ export interface CameraRig {
 
 const FOV = 35;
 
+/**
+ * Multipliers on the planet's look, from the game's debug menu (game/tuning.ts, LOOK): 1 is the planet as its params
+ * have it. They scale what is drawn, never `params` itself (what the world was built from).
+ */
+export interface LookScale {
+  readonly sunlight: number;
+  readonly moonlight: number;
+  readonly exposure: number;
+  readonly bloom: number;
+  readonly haze: number;
+  /** The planet's spin. */
+  readonly turn: number;
+}
+
+const AS_IS: LookScale = { sunlight: 1, moonlight: 1, exposure: 1, bloom: 1, haze: 1, turn: 1 };
+
 /** Shred Planet: how the App gets its world. */
 export interface AppOptions {
   /**
@@ -63,6 +79,11 @@ export class App {
 
   private pixelRatio = 1;
   private maxPixelRatio = 2;
+  /** The debug menu's render scale on the pixel ratio the page picks (1: as picked). */
+  private renderScale = 1;
+  private look: LookScale = AS_IS;
+  /** The night side's moonlight as the planet sets it up (`uMoonlightStrength`), before the look's multiplier. */
+  private readonly moonlight: number;
   private readonly timer = new THREE.Timer();
   private time = 0;
   private fullTimer: number | undefined;
@@ -123,6 +144,7 @@ export class App {
 
     this.planet = new PlanetView(this.quality.defines);
     this.scene.add(this.planet.root);
+    this.moonlight = this.planet.uniforms.uMoonlightStrength.value;
 
     this.space = new SpaceBackground(this.planet.uniforms.uTime);
     this.scene.add(this.space.group);
@@ -141,7 +163,7 @@ export class App {
     });
     this.generator.onBusy((busy) => this.events.busy?.(busy));
 
-    this.planet.applyParams(this.params);
+    this.planet.applyParams(this.drawn(this.params));
     this.applyLook();
     this.space.build(this.renderer, this.scene, this.params.seed);
     this.regenerate({ terrain: !options.externalWorld, moons: true }, true);
@@ -319,7 +341,7 @@ export class App {
     const moons = changed.includes('moons') || changed.includes('seed') || changed.includes('lowPoly');
     const soft = changed.some((k) => SOFT_REGEN_KEYS.has(k));
 
-    this.planet.applyParams(next);
+    this.planet.applyParams(this.drawn(next));
     this.applyLook();
     if (changed.includes('seed')) this.space.build(this.renderer, this.scene, next.seed);
     if (changed.includes('rings') || changed.includes('ringOuter')) {
@@ -390,7 +412,7 @@ export class App {
     const next = sanitizeParams(params, this.params);
     const seedChanged = next.seed !== this.params.seed;
     this.params = next;
-    this.planet.applyParams(next);
+    this.planet.applyParams(this.drawn(next));
     this.applyLook();
     if (seedChanged) this.space.build(this.renderer, this.scene, next.seed);
     const shape = shapeParamsOf(next, this.quality.maxFrequency);
@@ -438,11 +460,48 @@ export class App {
     this.regenerate({ terrain: true, moons: false }, false);
   }
 
+  /** The sun's strength as drawn: the params', times the look's sunlight. */
+  get sunIntensity(): number {
+    return this.params.sunIntensity * this.look.sunlight;
+  }
+
+  /**
+   * The debug menu's multipliers on the look (pass the same object every frame: it is read, and the planet re-lit only
+   * when a number changed).
+   */
+  setLookScale(s: LookScale): void {
+    const l = this.look;
+    const same =
+      s.sunlight === l.sunlight && s.moonlight === l.moonlight && s.exposure === l.exposure && s.bloom === l.bloom &&
+      s.haze === l.haze && s.turn === l.turn;
+    if (same) return;
+    const { sunlight, moonlight, exposure, bloom, haze, turn } = s;
+    this.look = { sunlight, moonlight, exposure, bloom, haze, turn };
+    this.planet.applyParams(this.drawn(this.params));
+    this.applyLook();
+  }
+
+  /** The debug menu's render scale on the pixel ratio the page picks (and still adapts). */
+  setRenderScale(scale: number): void {
+    if (!(scale > 0) || scale === this.renderScale) return;
+    this.renderScale = scale;
+    this.onResize();
+  }
+
+  /** The params as the planet draws them: the look's multipliers on its sun, haze and spin. */
+  private drawn(p: PlanetParams): PlanetParams {
+    const s = this.look;
+    if (s.sunlight === 1 && s.haze === 1 && s.turn === 1) return p;
+    return { ...p, sunIntensity: p.sunIntensity * s.sunlight, haze: p.haze * s.haze, spinSpeed: p.spinSpeed * s.turn };
+  }
+
   private applyLook(): void {
     const p = this.params;
-    this.renderer.toneMappingExposure = p.exposure;
-    this.post.setLook(p.bloom * 0.9, 3.4);
-    this.space.setSun(this.planet.uniforms.uSunDir.value, new THREE.Color(1, 0.95, 0.88), p.sunIntensity);
+    const s = this.look;
+    this.renderer.toneMappingExposure = p.exposure * s.exposure;
+    this.post.setLook(p.bloom * 0.9 * s.bloom, 3.4);
+    this.space.setSun(this.planet.uniforms.uSunDir.value, new THREE.Color(1, 0.95, 0.88), this.sunIntensity);
+    this.planet.uniforms.uMoonlightStrength.value = this.moonlight * s.moonlight;
   }
 
   private readonly onVisibility = () => {
@@ -455,14 +514,16 @@ export class App {
     const h = this.container.clientHeight || window.innerHeight;
     this.maxPixelRatio = Math.min(window.devicePixelRatio || 1, this.quality.maxPixelRatio);
     this.pixelRatio = Math.min(this.pixelRatio, this.maxPixelRatio);
-    this.renderer.setPixelRatio(this.pixelRatio);
+    // What is drawn: the picked ratio times the debug menu's render scale.
+    const ratio = this.pixelRatio * this.renderScale;
+    this.renderer.setPixelRatio(ratio);
     this.renderer.setSize(w, h, false);
     this.renderer.domElement.style.width = `${w}px`;
     this.renderer.domElement.style.height = `${h}px`;
     this.viewW = w;
     this.viewH = h;
-    this.post.setSize(w * this.pixelRatio, h * this.pixelRatio);
-    this.space.setPixelRatio(this.pixelRatio);
+    this.post.setSize(w * ratio, h * ratio);
+    this.space.setPixelRatio(ratio);
     this.applyView();
   };
 

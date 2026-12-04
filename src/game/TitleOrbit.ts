@@ -83,7 +83,7 @@ export class TitleOrbit {
     cam.updateMatrixWorld();
     this.sun.copy(this.sunAtStart).applyQuaternion(_q.setFromAxisAngle(_y, this.angle - this.startAngle));
     app.planet.uniforms.uSunDir.value.copy(this.sun);
-    app.space.setSun(this.sun, SUN_COLOR, app.params.sunIntensity);
+    app.space.setSun(this.sun, SUN_COLOR, app.sunIntensity);
   }
 
   /** The camera's view offset off again (the title has gone: the skater's camera has the screen). */

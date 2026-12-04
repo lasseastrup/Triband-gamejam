@@ -66,6 +66,7 @@ const CONTROLS: ReadonlyArray<[string, string, string, string]> = [
   ['Grind', 'Land on a rail', 'Same', 'Same'],
   ['Pick a card', '1 / 2 / 3', 'X / Y / B', 'Tap it'],
   ['Pause', 'Esc', 'Start', 'II'],
+  ['Debug menu', '` (left of 1)', '—', 'II, then Debug'],
 ];
 
 function controlsTable(parent: HTMLElement): void {
@@ -425,8 +426,12 @@ export class Pause {
   onLeave: (() => void) | null = null;
   /** The sound button: the sound wanted on (true) or off. */
   onSound: ((on: boolean) => void) | null = null;
+  /** The Debug button (there once the game has a debug menu: `setDebug`). */
+  onDebug: (() => void) | null = null;
   private readonly tricks: HTMLDivElement;
   private readonly sound: HTMLButtonElement;
+  private readonly debug: HTMLButtonElement;
+  private readonly debugCount: TextSlot;
   private soundOn = true;
   private unlocked: readonly string[] | null = null;
   private drawnFor = '';
@@ -453,6 +458,12 @@ export class Pause {
     this.sound.type = 'button';
     this.sound.addEventListener('click', () => this.onSound?.(!this.soundOn));
     this.setSound(true);
+    // The debug menu (the backquote on a keyboard): it opens over the game, which runs on.
+    this.debug = el('button', 'sp-btn sp-pause-debug', buttons, 'Debug');
+    this.debug.type = 'button';
+    this.debugCount = new TextSlot(el('i', 'sp-pause-debug-n', this.debug));
+    this.debug.addEventListener('click', () => this.onDebug?.());
+    show(this.debug, false);
     const body = el('div', 'sp-pause-body', panel);
     const tcol = el('div', 'sp-pause-col', body);
     el('h2', 'sp-h2 sp-txt', tcol, 'Your tricks');
@@ -472,6 +483,12 @@ export class Pause {
     this.soundOn = on;
     this.sound.textContent = on ? 'Sound: on' : 'Sound: off';
     this.sound.setAttribute('aria-pressed', String(on));
+  }
+
+  /** Shows the Debug button (the game has a debug menu), with how many knobs are off their defaults. */
+  setDebug(on: boolean, changed = 0): void {
+    show(this.debug, on);
+    this.debugCount.set(changed > 0 ? String(changed) : '');
   }
 
   /** The tricks the player may land (`PrivateState.stats.tricks`), or null for the starting set. */

@@ -15,6 +15,7 @@ import { SteerInput } from './TestDrive';
 import type { Buildings } from '../buildings/Buildings';
 import { TitleCity } from './TitleCity';
 import { TitleOrbit } from './TitleOrbit';
+import { DISPLAY, LOOK, setSoloRoom, SOLO } from './tuning';
 
 /**
  * The game's composition root. It owns the App (Tinyplanet's renderer and render loop), the Hud, the input and the
@@ -126,6 +127,8 @@ export class Game implements CameraRig, MatchHost {
     };
     hud.setSound(!this.sfx.muted);
     app.setCameraRig(this);
+    // The debug menu's round shortcuts act on the solo room (online there is none in the page).
+    setSoloRoom(() => this.loopbackRoom()?.authority ?? null);
   }
 
   /** Builds the title's world, loads what Play needs and finds out where to play. */
@@ -238,6 +241,8 @@ export class Game implements CameraRig, MatchHost {
           buildWorld: worlds,
           // ?calm: no enemies (practising lines, tests).
           calm: this.options.params.has('calm'),
+          // The debug menu's round knobs: read live by this room only (a server's room never sees them).
+          tuning: SOLO,
         });
       } else {
         const url = new URL((target as Extract<Target, { kind: 'server' }>).url);
@@ -301,7 +306,9 @@ export class Game implements CameraRig, MatchHost {
     for (const c of input.takeCommands(this.commandBuf)) {
       if (c === 'mute') this.setMuted(!this.sfx.muted);
       else if (c === 'pause' && this.match && this.match.session.round?.phase !== 'results') this.setPaused(!this.paused);
+      else if (c === 'debug') hud.toggleDebug();
     }
+    this.debugKnobs();
     // Menus: with the cards open while riding, only the card keys; everything only while a real menu is up.
     const realMenu = this.phase === 'title' || this.paused;
     const actions = input.takeMenu(this.menuBuf);
@@ -329,6 +336,15 @@ export class Game implements CameraRig, MatchHost {
     const phase = m?.session.round?.phase;
     input.render(!!m && phase === 'playing' && !this.paused && m.alive);
     hud.update(now);
+  }
+
+  /** The debug menu's look and display knobs (tuning.ts), read every frame: a change shows on this one. */
+  private debugKnobs(): void {
+    this.app.setLookScale(LOOK);
+    this.app.setRenderScale(DISPLAY.renderScale);
+    this.hud.setHudHidden(DISPLAY.hideHud);
+    const ms = Math.round(this.worstFrame * 1000);
+    this.hud.setFrameText(DISPLAY.frameTime ? `${Math.round(this.fps)} fps · slowest frame ${ms} ms` : null);
   }
 
   setMuted(muted: boolean): void {

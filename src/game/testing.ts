@@ -12,7 +12,7 @@ export interface GameTestApi {
     hold(action: HoldAction, seconds: number): void;
     stick(x: number, y: number, seconds: number): void;
     tap(action: InputAction): void;
-    /** The game's page: a command as if its key was pressed (pause: Escape, mute: M). */
+    /** The game's page: a command as if its key was pressed (pause: Escape, mute: M, debug: the backquote). */
     command?(c: Command): void;
   };
   [key: string]: unknown;

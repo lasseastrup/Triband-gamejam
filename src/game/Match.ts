@@ -26,6 +26,7 @@ import { ComboTracker, type TrackerBoard, type TrackerEvent } from './skater/Com
 import { cancelOllieCharge, GatedInput, type ChargingBoard } from './skater/GatedInput';
 import { StreetCamera } from './StreetCamera';
 import { TitleOrbit } from './TitleOrbit';
+import { STREET } from './tuning';
 import { WorldLabels } from './WorldLabels';
 
 /** The board's fixed tick (the physics step), and the most ticks one frame may run. */
@@ -701,9 +702,10 @@ export class Match {
       }
       view.skater.render(this.acc / TICK, step);
       this.localPM(view, _pm);
-      // Never inside a wall, never a wall between it and you.
+      // Never inside a wall, never a wall between it and you (unless the debug menu turned that off).
       view.buildings.group.updateWorldMatrix(true, false);
-      view.street.apply(this.host.app.camera, view.buildings.group.matrixWorld, _pm, step);
+      if (STREET.on) view.street.apply(this.host.app.camera, view.buildings.group.matrixWorld, _pm, step);
+      else view.street.reset();
       _near[0] = _pm.x;
       _near[1] = _pm.y;
       _near[2] = _pm.z;

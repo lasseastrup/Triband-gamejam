@@ -1,7 +1,8 @@
 // Two players in one room on the real server (`tsx server/main.ts` on a free port with CALM=1, so no enemies; stopped
 // by PID afterwards, also on a failure): the same world; each sees the other as a moving RemoteSkater (not the layer's
 // stand-in); a combo banked next to the other player reaches them (a wave: their hp goes down, by the 40% rule for
-// players); and when one leaves, the other sees them go.
+// players); and when one leaves, the other sees them go. On the classic pass B's debug menu (the backquote) shows the
+// round's knobs and shortcuts greyed, saying why: the server's room takes no tuning from a page.
 //
 // Twice: on the classic planet (TERRAFORM=0) and on the poured one (TERRAFORM=1, the pages asking for ?terraform=0:
 // a page joined to a server plays what the server's rounds say). The poured pass also checks that both pages built
@@ -105,6 +106,28 @@ export default {
   },
 };
 
+/** A page's debug menu in an online round: the round's knobs and its shortcuts are off, and say why. */
+async function debugOnline(page, c) {
+  const menu = () => page.evaluate(() => window.__game.debug.hudState().debug);
+  await page.keyboard.press('Backquote');
+  await page.waitForTimeout(300);
+  const home = await menu();
+  const why = (await page.textContent('.sp-debug-why'))?.trim() ?? '';
+  await page.click('.sp-debug-feature[data-feature="Round"]');
+  const round = await menu();
+  const hints = await page.$$eval('.sp-debug-row .sp-debug-hint', (es) => es.map((e) => e.textContent));
+  const inputs = await page.$$eval('.sp-debug-row input', (es) => es.map((e) => e.disabled));
+  await page.keyboard.press('Backquote');
+  await page.waitForTimeout(300);
+  const closed = !(await menu()).shown;
+  const says = (t) => /room decides/.test(t);
+  const off = home?.mode === 'online' && home.rows > 0 && home.disabled === home.rows && round.disabled === 5;
+  if (off && inputs.length === 5 && inputs.every(Boolean) && hints.every(says) && says(why) && closed) {
+    c.pass(`the debug menu online: the round's ${round.rows} knobs and ${home.rows} shortcuts greyed ("${why}");`
+      + ' the backquote closes it');
+  } else c.fail(`the debug menu online: ${JSON.stringify({ home, round, why, hints, inputs, closed })}`);
+}
+
 async function pass(browser, base, terraform) {
   const tag = terraform ? 'multiplayer-poured' : 'multiplayer';
   const c = checks(tag);
@@ -140,6 +163,7 @@ async function pass(browser, base, terraform) {
     }
     if (sa.connection?.kind === 'server' && sb.connection?.kind === 'server' && sa.solo === false) c.pass(`online (${sa.you} and ${sb.you})`);
     else c.fail(`not online: ${JSON.stringify(sa.connection)}`);
+    if (!terraform) await debugOnline(b.page, c);
 
     // B rides; A sees a RemoteSkater (not a stand-in) that moves.
     await b.page.evaluate(() => window.__game.input.hold('forward', 4));

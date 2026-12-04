@@ -11,9 +11,9 @@ import {
   type SnapshotMsg,
   type WireTrick,
 } from '../protocol';
-import { ENEMIES, ENEMY_KINDS, ORBS, ROUND, SPAWNING, SPITTER, computeStats } from '../rules';
+import { ENEMIES, ENEMY_KINDS, ORBS, ROUND, SPAWNING, SPITTER, computeStats, waveSize } from '../rules';
 import { buildGameWorld, type GameWorld } from '../world';
-import { Room } from './Room';
+import { Room, type RoomTuning } from './Room';
 import { WalkField, WalkGrid } from './walkField';
 
 const worlds = new Map<number, GameWorld>();
@@ -32,9 +32,16 @@ class Harness {
   readonly inbox = new Map<string, ServerMessage[]>();
   readonly dirs = new Map<string, Vec3>();
 
-  constructor(seed = 7, calm = false, terraform?: boolean, log?: (event: string, fields: Record<string, unknown>) => void) {
+  constructor(
+    seed = 7,
+    calm = false,
+    terraform?: boolean,
+    log?: (event: string, fields: Record<string, unknown>) => void,
+    tuning?: RoomTuning,
+  ) {
     // A poured room builds its own worlds (the cache holds classic ones).
-    this.room = terraform === undefined ? new Room({ seed, buildWorld: cachedWorld, calm, log }) : new Room({ seed, calm, terraform, log });
+    const options = { seed, calm, log, tuning };
+    this.room = new Room(terraform === undefined ? { ...options, buildWorld: cachedWorld } : { ...options, terraform });
   }
 
   get world() {
@@ -1168,5 +1175,123 @@ describe('Room orb drops', () => {
     }
     expect(drops).toBe(40);
     expect(bad).toEqual([]);
+  });
+});
+
+describe("Room with the debug menu's knobs (the page's own room)", () => {
+  /** Knobs that can change between ticks, as the debug menu's live values do. */
+  type Knobs = { -readonly [K in keyof RoomTuning]: RoomTuning[K] };
+  const neutral = (): Knobs => ({ enemies: 1, enemySpeed: 1, enemyDamage: 1, gain: 1, magnet: 1, invulnerable: false });
+  const hurt = (h: Harness, id: string) => h.all(id, 'hits').flatMap((m) => m.h).filter((x) => x[0] === 1);
+
+  it('plays the rule book exactly with every knob at its neutral value', () => {
+    // Two skaters stand in the street for 70 s: waves come and bite (spitters from 45 s), combos pay and level up,
+    // shockwaves kill and orbs fly in. Every message and the end state are the same with the knobs and without.
+    const run = (tuning?: RoomTuning) => {
+      const h = new Harness(21, false, undefined, undefined, tuning);
+      h.join('a');
+      h.join('b');
+      h.step(70, () => {
+        h.hold('a');
+        h.hold('b');
+        const tick = Math.round(h.room.time / DT);
+        if (tick % 80 === 0) h.combo('a', SMALL);
+        if (tick % 240 === 0) h.combo('b', BIG);
+      });
+      const log: string[] = [];
+      for (const [id, inbox] of h.inbox) log.push(id, ...inbox.map((m) => JSON.stringify(m)));
+      log.push(JSON.stringify([h.me('a'), h.me('b'), h.room.counts()]));
+      return { h, log };
+    };
+    const plain = run();
+    const tuned = run(neutral());
+    expect(tuned.log.length).toBe(plain.log.length);
+    expect(tuned.log.findIndex((line, i) => line !== plain.log[i])).toBe(-1);
+    // The run reached everything the knobs act on.
+    const h = plain.h;
+    expect(hurt(h, 'a').length).toBeGreaterThan(0);
+    expect(h.all('a', 'took').some((t) => t.by !== '' && t.value > 0)).toBe(true);
+    expect(h.all('a', 'snap').some((s) => s.e.some((e) => ENEMY_KINDS[e[1]] === 'spitter'))).toBe(true);
+    expect(h.me('b').level).toBeGreaterThan(1);
+  });
+
+  it('reads its knobs live: the aim, the bite, invulnerable, the speed, the pay and the pull', () => {
+    const knobs = { ...neutral(), enemies: 0 };
+    const h = new Harness(11, false, undefined, undefined, knobs);
+    h.join('a');
+    const stand = () => h.hold('a');
+    // None at 0; at 2, twice the rule's aim, in waves twice the size.
+    h.step(SPAWNING.firstWave + 4, stand);
+    expect(h.room.counts().enemies).toBe(0);
+    knobs.enemies = 2;
+    h.step(SPAWNING.interval + DT, stand);
+    expect(h.room.counts().enemies).toBeGreaterThan(waveSize(1));
+    // Twice the bite: the first touch takes twice a grub's.
+    knobs.enemyDamage = 2;
+    for (let i = 0; i < 800 && hurt(h, 'a').length === 0; i++) h.step(DT, stand);
+    expect(hurt(h, 'a')[0][2]).toBe(ENEMIES.grub.touch * 2);
+    knobs.enemyDamage = 1;
+    // Invulnerable with the swarm on the skater: nothing lands.
+    knobs.invulnerable = true;
+    h.room.debugHeal();
+    const bites = hurt(h, 'a').length;
+    h.step(3, stand);
+    expect(hurt(h, 'a').length).toBe(bites);
+    expect(h.me('a').hp).toBe(h.me('a').maxHp);
+    // Speed 0: they stand where they are (a new wave may come in meanwhile).
+    knobs.enemySpeed = 0;
+    h.step(2 * DT, stand);
+    const where = new Map(h.snap('a').e.map((e) => [e[0], JSON.stringify(enemyDir(e))]));
+    h.step(1, stand);
+    const now = h.snap('a').e.filter((e) => where.has(e[0]));
+    expect(now.length).toBe(where.size);
+    for (const e of now) expect(JSON.stringify(enemyDir(e))).toBe(where.get(e[0]));
+    knobs.enemySpeed = 1;
+    // And off again: they bite.
+    knobs.invulnerable = false;
+    for (let i = 0; i < 100 && hurt(h, 'a').length === bites; i++) h.step(DT, stand);
+    expect(hurt(h, 'a').length).toBeGreaterThan(bites);
+    // Twice the pay, and the pull 20 times as far: every orb the big combo's kills drop comes in at once.
+    knobs.gain = 2;
+    knobs.magnet = 20;
+    const score = h.me('a').score;
+    h.combo('a', BIG);
+    h.step(2 * DT, stand);
+    expect(h.all('a', 'took').some((t) => t.by === 'a')).toBe(true);
+    expect(h.room.counts().orbs).toBe(0);
+    expect(h.me('a').score).toBeGreaterThanOrEqual(score + 2 * 11200);
+  });
+
+  it('runs the debug shortcuts: a level, a wave now, a clear street, full health and the end of the round', () => {
+    const h = new Harness(11);
+    h.join('a');
+    const stand = () => h.hold('a');
+    h.step(1, stand);
+    expect(h.me('a').level).toBe(1);
+    h.room.debugLevelUp();
+    h.step(DT, stand);
+    expect(h.me('a').level).toBe(2);
+    const offer = h.last('a', 'offer')!;
+    h.room.receive('a', { t: 'pick', n: offer.n, card: 0 });
+    h.pump();
+    // A wave on the next tick, not the rule's interval after the first one.
+    for (let i = 0; i < 400 && h.room.counts().enemies === 0; i++) h.step(DT, stand);
+    const first = h.room.counts().enemies;
+    expect(first).toBeGreaterThan(0);
+    h.room.debugWave();
+    h.step(DT, stand);
+    expect(h.room.counts().enemies).toBeGreaterThan(first);
+    // Bitten, then whole again.
+    for (let i = 0; i < 800 && h.me('a').hp === h.me('a').maxHp; i++) h.step(DT, stand);
+    expect(h.me('a').hp).toBeLessThan(h.me('a').maxHp);
+    h.room.debugHeal();
+    expect(h.me('a').hp).toBe(h.me('a').maxHp);
+    h.room.debugClearEnemies();
+    h.step(ROUND.snapshotEvery * DT, stand);
+    expect(h.room.counts().enemies).toBe(0);
+    expect(h.snap('a').e).toEqual([]);
+    h.room.debugEndRound();
+    h.step(DT, stand);
+    expect(h.room.phase).toBe('results');
   });
 });

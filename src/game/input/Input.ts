@@ -12,7 +12,7 @@ import { TouchControls } from './TouchControls';
  * ones skating does not use (1 / 2 / 3 and the numpad's, the pad's X / Y / B: its left, top and right face buttons for
  * the left, middle and right card); left / right / confirm (arrows and A D, Space and Enter, the d-pad and A) are
  * for real menus, and the game passes them on only while one is up. Commands the game handles itself (pause: Escape,
- * P or the pad's Start; mute: M) are drained by `takeCommands()`.
+ * P or the pad's Start; mute: M; the debug menu: the backquote, left of 1) are drained by `takeCommands()`.
  *
  * Key events aimed at a text field (the title's name) are left entirely alone: not prevented, not read.
  */
@@ -23,7 +23,7 @@ export type HoldAction = 'action' | 'forward' | 'back' | 'left' | 'right';
 export type MenuAction = 'menu1' | 'menu2' | 'menu3' | 'menuLeft' | 'menuRight' | 'confirm';
 export type InputAction = HoldAction | MenuAction;
 /** One-off presses the game itself handles. */
-export type Command = 'pause' | 'mute';
+export type Command = 'pause' | 'mute' | 'debug';
 /** The kind of device the player last used (for the hints and card caps the interface shows). */
 export type InputDevice = 'keyboard' | 'gamepad' | 'touch';
 
@@ -80,6 +80,7 @@ const COMMAND_KEYS: Record<string, Command> = {
   Escape: 'pause',
   KeyP: 'pause',
   KeyM: 'mute',
+  Backquote: 'debug',
 };
 const GAME_KEYS = new Set([...Object.values(KEYS).flat(), ...Object.keys(MENU_KEYS)]);
 
@@ -222,7 +223,7 @@ export class GameInput implements InputSource {
     else this.hold(action, 0);
   }
 
-  /** A scripted command (pause, mute), as if its key was pressed. */
+  /** A scripted command (pause, mute, debug), as if its key was pressed. */
   command(c: Command): void {
     this.commands.push(c);
   }

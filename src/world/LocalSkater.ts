@@ -4,6 +4,7 @@ import { packBoard } from '../skate/mirror.js';
 import { GRIND } from '../skate/tuning.js';
 import type { App } from '../app/App';
 import type { InputSource } from '../game/input/Input';
+import { LOOK, SUN_FLAT } from '../game/tuning';
 import { SkaterRig, type BoardEvent } from '../rider/SkaterRig';
 import { anyTangent, planetDirUnder, planetHeading, rollFrame, spawnFrame, toPlanet, type Frame } from '../shared/frame';
 import { isFiniteVec, length, normalize, type Vec3 } from '../shared/math';
@@ -20,8 +21,13 @@ const SIDE_PROBE = 1.5;
 /** leaveGrind pops the board this far off a kerb (radians): clear of it, not across the street onto the far kerb. */
 const KERB_POP_ANGLE = (20 * Math.PI) / 180;
 
-/** The sun in the skater's flat frame: high, behind and a little left of where the skater first faces (+Z). */
-const SUN_F = new THREE.Vector3(-0.35, 0.82, -0.46).normalize();
+/**
+ * The sun in the skater's flat frame (+Y up): SUN_FLAT's bearing, high, behind and a little left of where the skater
+ * first faces (+Z), at the height the debug menu's Look knobs give it (SUN_FLAT's own by default). With a day length
+ * it goes round the axis across its bearing, over the top and under the ground: night, by the moon, and day again.
+ */
+const SUN_BEARING = new THREE.Vector3(SUN_FLAT[0], 0, SUN_FLAT[2]).normalize();
+const SUN_AXIS = new THREE.Vector3(0, 1, 0).cross(SUN_BEARING).normalize();
 const SUN_COLOR = new THREE.Color(1, 0.95, 0.88);
 
 /** The scene camera's near plane, metres (the skate camera sits a few metres behind the board). */
@@ -98,6 +104,8 @@ export class LocalSkater {
   private readonly bailListeners = new Set<(e: BailEvent) => void>();
   private readonly app: App;
   private readonly sunWorld = new THREE.Vector3();
+  /** Radians the sun has gone round since the round began (a day length in the Look knobs). */
+  private dayAngle = 0;
 
   static async create(options: LocalSkaterOptions): Promise<LocalSkater> {
     const group = new FrameGroup();
@@ -307,11 +315,14 @@ export class LocalSkater {
     }
     cam.updateMatrixWorld();
 
-    // The sun stands still in the flat frame: sun_P = q⁻¹ · sun_F, then into the world through the spin.
+    // The sun stands in the flat frame: sun_P = q⁻¹ · sun_F, then into the world through the spin.
     const planet = app.planet;
-    this.sunWorld.copy(SUN_F).applyQuaternion(_q).applyQuaternion(_qs);
+    // A day length turns it once in that many minutes of play (a paused round's frames are 0 s).
+    const day = LOOK.dayMinutes * 60;
+    if (day > 0) this.dayAngle = (this.dayAngle + (frameDt / day) * Math.PI * 2) % (Math.PI * 2);
+    this.flatSun(this.sunWorld).applyQuaternion(_q).applyQuaternion(_qs);
     planet.uniforms.uSunDir.value.copy(this.sunWorld);
-    app.space.setSun(this.sunWorld, SUN_COLOR, app.params.sunIntensity);
+    app.space.setSun(this.sunWorld, SUN_COLOR, app.sunIntensity);
     planet.setCloudNearFade(CLOUD_FADE_METRES / R);
     // The ground's detail near the camera (facets, grain) and the planet's own close-up detail (snow glitter): the App
     // turns its close-up on only under its globe controls.
@@ -326,6 +337,14 @@ export class LocalSkater {
     _v.set(board.x, board.y, board.z).applyMatrix4(toScene);
     _up.copy(_v).sub(planet.uniforms.uPlanetCenter.value).normalize();
     this.light.update(_v, _up);
+  }
+
+  /** The sun in the flat frame now (see SUN_BEARING), into `out`. */
+  private flatSun(out: THREE.Vector3): THREE.Vector3 {
+    const h = THREE.MathUtils.degToRad(LOOK.sunHeight);
+    out.copy(SUN_BEARING).multiplyScalar(Math.cos(h));
+    out.y = Math.sin(h);
+    return LOOK.dayMinutes > 0 ? out.applyAxisAngle(SUN_AXIS, this.dayAngle) : out;
   }
 
   // ---- What the game reads ----------------------------------------------------------------------------------------
