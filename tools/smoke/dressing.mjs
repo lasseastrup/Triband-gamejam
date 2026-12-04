@@ -225,8 +225,14 @@ async function planet(browser, base, c, seed, quality, shots, cold = false, pour
 const MOON = {
   /** Open ground at midnight against the same ground at noon, as seen on screen (a quarter to a third, roughly). */
   groundRatio: [0.2, 0.45],
-  /** A lamp's pool at midnight against the moonlit ground beside it: the lamps stay the brightest. */
+  /**
+   * The lamps stay the brightest thing at night: a lamp's pool at midnight with its lamp lit against the same place
+   * with every lamp dark (only the moon on it). The same ground both times, so it holds whatever the lamp stands on
+   * (moonlit snow is nearly as bright as a lit pad).
+   */
   poolRatio: 1.4,
+  /** The check is a real one: with the moon this many times as strong the lamps drown, and it must say so. */
+  drown: 4,
 };
 
 async function moonNight(browser, base, c) {
@@ -245,6 +251,16 @@ async function moonNight(browser, base, c) {
         shots[`${label} ${view}`] = { png, probe: await page.evaluate(() => window.__dressing.probe()) };
       }
     }
+    // Midnight with every lamp dark, under the moon and under a moon strong enough to drown them (lit and dark).
+    await page.evaluate((v) => window.__dressing.view(v), 'midnight');
+    for (const [label, strength, lit] of [['dark', moon, false], ['drowned', moon * MOON.drown, true], ['drowned-dark', moon * MOON.drown, false]]) {
+      await page.evaluate((m) => window.__dressing.moon(m), strength);
+      await page.evaluate((on) => window.__dressing.lamps(on), lit);
+      await page.waitForTimeout(1500);
+      shots[`${label} midnight`] = { png: await shoot(page, `dressing/moon-${label}-midnight.png`) };
+    }
+    await page.evaluate((m) => window.__dressing.moon(m), moon);
+    await page.evaluate(() => window.__dressing.lamps(true));
     const ground = [0.05, 0.5, 0.95, 0.97];
     const mean = (k) => pixelStats(shots[k].png, ground).mean;
     const { probe } = shots['after midnight'];
@@ -252,14 +268,17 @@ async function moonNight(browser, base, c) {
     const besideNight = around(shots['after midnight'].png, probe.beside);
     const besideBefore = around(shots['before midnight'].png, probe.beside);
     const pool = around(shots['after midnight'].png, probe.pool);
+    const poolDark = around(shots['dark midnight'].png, probe.pool);
+    const drowned = around(shots['drowned midnight'].png, probe.pool) / Math.max(1, around(shots['drowned-dark midnight'].png, probe.pool));
     const ratio = besideNight / besideNoon;
     log(`  ground on screen (lower half): noon ${mean('after noon').toFixed(1)}, midnight ${mean('before midnight').toFixed(1)} before -> ${mean('after midnight').toFixed(1)} with the moon, terminator ${mean('before terminator').toFixed(1)} -> ${mean('after terminator').toFixed(1)}`);
     log(`  orbit, night side (whole frame): ${pixelStats(shots['before orbit-night'].png, [0, 0, 1, 1]).mean.toFixed(1)} -> ${pixelStats(shots['after orbit-night'].png, [0, 0, 1, 1]).mean.toFixed(1)}`);
-    const line = `full moon (strength ${moon}): open ground at midnight ${besideNight.toFixed(1)} against ${besideNoon.toFixed(1)} at noon (${(ratio * 100).toFixed(0)} %, was ${besideBefore.toFixed(1)}); a lamp's pool ${pool.toFixed(1)}, ${(pool / besideNight).toFixed(1)}x the ground beside it`;
+    const line = `full moon (strength ${moon}): open ground at midnight ${besideNight.toFixed(1)} against ${besideNoon.toFixed(1)} at noon (${(ratio * 100).toFixed(0)} %, was ${besideBefore.toFixed(1)}); a lamp's pool ${pool.toFixed(1)} lit, ${poolDark.toFixed(1)} with every lamp dark (${(pool / Math.max(1, poolDark)).toFixed(2)}x; the ground beside it ${besideNight.toFixed(1)}); under a moon ${MOON.drown}x as strong ${drowned.toFixed(2)}x`;
     if (ratio < MOON.groundRatio[0] || ratio > MOON.groundRatio[1]) c.fail(`${line}: wanted ${MOON.groundRatio.map((r) => r * 100).join(' to ')} % of noon`);
-    else if (pool < besideNight * MOON.poolRatio) c.fail(`${line}: the pool should be at least ${MOON.poolRatio}x`);
+    else if (pool < Math.max(1, poolDark) * MOON.poolRatio) c.fail(`${line}: the lamps should stay the brightest: the pool lit at least ${MOON.poolRatio}x itself dark`);
+    else if (drowned >= MOON.poolRatio) c.fail(`${line}: under a moon ${MOON.drown}x as strong the lamps should drown (the check would not see it)`);
     else c.pass(line);
-    c.pass('before and after: tmp/smoke/dressing/moon-{before,after}-{noon,midnight,terminator,spot,village-night,orbit-night,orbit-terminator}.png');
+    c.pass('before and after: tmp/smoke/dressing/moon-{before,after}-{noon,midnight,terminator,spot,village-night,orbit-night,orbit-terminator}.png, moon-{dark,drowned,drowned-dark}-midnight.png');
     const s = await st(page);
     if (s.errors.length) c.fail(`the moon: page errors: ${s.errors.join(' | ')}`);
   } finally {

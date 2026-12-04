@@ -531,6 +531,11 @@ async function planetPage(): Promise<void> {
     lightsOff: (on: boolean) => {
       lightsOff = on;
     },
+    /** Every lamp dark or lit again: the point lights and the halos and pools of light (the glow mesh). */
+    lamps: (on: boolean) => {
+      lightsOff = !on;
+      dressing.meshes.glow.visible = on && (dressing.meshes.glow.geometry.getAttribute('position')?.count ?? 0) > 0;
+    },
     /** The full moon's strength (PlanetView's uMoonlightStrength; 0: the night as it was before the moon). Returns the old one. */
     moon: (strength?: number) => {
       const u = app.planet.uniforms.uMoonlightStrength;
