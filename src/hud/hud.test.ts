@@ -5,6 +5,7 @@ import { CHAR_EM, ComboModel, fitNewest, gradeOf, GRADES, GRIND_WARNING_SECONDS,
 import { countdownNumber, formatClock, formatCompact, formatMult, formatPoints, ordinal, shortName } from './format';
 import { OfferModel } from './offerModel';
 import { KeyedPool, RingPool } from './pool';
+import { firstSteps, TitleHelpModel } from './widgets/Menus';
 import { MAX_ROLLOVERS, XpModel } from './xpModel';
 
 const tr = (id: string, spin = 0, seconds = 0, metres = 0): ComboTrick => ({ id, spin, seconds, metres });
@@ -398,5 +399,57 @@ describe('pools', () => {
     expect(p.created).toBe(16);
     p.clear();
     expect(p.size).toBe(0);
+  });
+});
+
+describe('title: How to play', () => {
+  it('is closed at first; its button opens and closes it', () => {
+    const m = new TitleHelpModel();
+    expect(m.open).toBe(false);
+    expect(m.press('button')).toBe(true);
+    expect(m.open).toBe(true);
+    expect(m.press('button')).toBe(true);
+    expect(m.open).toBe(false);
+  });
+
+  it('closes by its close button, Esc and a press outside it; a press inside keeps it open', () => {
+    for (const how of ['close', 'escape', 'outside'] as const) {
+      const m = new TitleHelpModel();
+      m.press('button');
+      expect(m.press('inside')).toBe(false);
+      expect(m.open).toBe(true);
+      expect(m.press(how)).toBe(true);
+      expect(m.open, how).toBe(false);
+      expect(m.press(how), `${how} when closed changes nothing`).toBe(false);
+    }
+  });
+
+  it('takes Esc only while open (closed, Esc is the game’s)', () => {
+    const m = new TitleHelpModel();
+    expect(m.takesKey('Escape')).toBe(false);
+    m.press('button');
+    expect(m.takesKey('Escape')).toBe(true);
+    expect(m.takesKey('Enter')).toBe(false);
+    expect(m.takesKey(' ')).toBe(false);
+  });
+
+  it('plays while open: confirm plays, open or not, and the panel goes', () => {
+    const m = new TitleHelpModel();
+    expect(m.menu('confirm')).toBe('play');
+    m.press('button');
+    expect(m.menu('menuLeft')).toBe(null);
+    expect(m.open).toBe(true);
+    expect(m.menu('confirm')).toBe('play');
+    expect(m.open).toBe(false);
+  });
+
+  it('says the first three things in the words of the input in use', () => {
+    expect(firstSteps('keyboard')).toBe('WASD to push and steer · hold Space, let go to ollie · draw on WASD as you let go to flip');
+    expect(firstSteps('gamepad')).toBe('Left stick to push and steer · hold A, let go to ollie · draw on the stick as you let go to flip');
+    expect(firstSteps('touch')).toBe('Drag on the left to push and steer · hold Action, let go to ollie · draw on the stick as you let go to flip');
+    for (const d of ['keyboard', 'gamepad', 'touch'] as const) {
+      const words = firstSteps(d);
+      for (const need of ['steer', 'ollie', 'flip']) expect(words, d).toContain(need);
+    }
   });
 });

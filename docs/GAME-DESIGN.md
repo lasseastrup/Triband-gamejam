@@ -234,3 +234,11 @@ All of it is ground in the shared world: the room puts players, orbs and enemies
 - **Level-up cards**: three across, name, family colour, one line of what it does, the level it would be.
 - **In the world**: damage numbers on what you hit, orbs, the wave as an expanding ring, names over other skaters.
 - **Round end**: the scoreboard, best combo, kills, then the next planet.
+- **The title** is the logo, the planet and Play: the column on the left (logo, tagline, name, room code, Solo,
+  Play, the connection line) and the planet, slowly orbited, framed whole in the room to its right with nothing over
+  it (on a phone held upright the column stands at the foot and the planet above it). Under Play a "How to play"
+  button and one line of the three things to know first, in the words of the input in use (keyboard: "WASD to push
+  and steer · hold Space, let go to ollie · draw on WASD as you let go to flip"; a gamepad and touch name the stick,
+  A and the Action button). The button opens the full help (the paragraph, the controls table, the flips) over the
+  planet's side, or over the whole screen when the title is one column; it closes by the button, its Close button,
+  Esc or a press outside it, and Play works while it is open.

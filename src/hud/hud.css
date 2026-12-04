@@ -1305,20 +1305,34 @@
 
 /* ---- Title ------------------------------------------------------------------------------------------------------- */
 
+/* The title is the logo, the planet and Play: the column on the left, under a veil that fades out before the planet's
+   side (the planet is framed in the room right of it, see TitleOrbit). One column (upright, narrow): the column at
+   the foot under the veil, the planet above it clear. */
 .sp-title {
   background:
-    radial-gradient(ellipse at 20% 30%, rgba(255, 61, 139, 0.35), transparent 60%),
-    linear-gradient(160deg, rgba(23, 15, 51, 0.55) 0%, rgba(23, 15, 51, 0.88) 60%);
+    radial-gradient(ellipse at 12% 30%, rgba(255, 61, 139, 0.32), transparent 50%),
+    linear-gradient(90deg, rgba(23, 15, 51, 0.88) 0%, rgba(23, 15, 51, 0.62) 36%, rgba(23, 15, 51, 0) 54%);
   display: flex;
 }
+.sp-narrow .sp-title,
+.sp-portrait .sp-title {
+  background:
+    radial-gradient(ellipse at 20% 75%, rgba(255, 61, 139, 0.3), transparent 55%),
+    linear-gradient(180deg, rgba(23, 15, 51, 0) 0%, rgba(23, 15, 51, 0.15) 30%, rgba(23, 15, 51, 0.88) 50%);
+}
 .sp-title-wrap {
-  margin: auto;
-  width: min(1180px, 100%);
+  margin: auto 0 auto clamp(0px, 4vw, 96px);
+  width: min(100%, clamp(330px, 40vw, 560px));
   display: grid;
-  grid-template-columns: minmax(300px, 0.9fr) minmax(320px, 1.1fr);
-  gap: clamp(16px, 4vw, 56px);
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   padding: 16px 0;
+}
+/* One column: it stands at the foot of the screen, and the planet is framed in the room above it. */
+.sp-narrow .sp-title-wrap,
+.sp-portrait .sp-title-wrap {
+  margin: auto auto 0;
+  width: 100%;
 }
 .sp-logo {
   margin: 0;
@@ -1467,11 +1481,63 @@
 .sp-conn-checking .sp-conn-dot {
   animation: sp-blink 0.8s ease-in-out infinite;
 }
+/* How to play: a button under Play, and the first three things to know in the words of the input in use. */
+.sp-title-howto-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 440px;
+  margin-top: 16px;
+}
+.sp-title-steps {
+  margin: 0;
+  font: 700 14px/1.35 var(--sp-font-ui);
+  color: var(--sp-dim);
+}
+/* The panel opens over the planet's side (over the whole screen when the title is one column); presses beside it
+   reach the title under it (and close it). */
+.sp-title-help-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  padding: var(--sp-t) var(--sp-r) var(--sp-b) var(--sp-l);
+  pointer-events: none;
+}
 .sp-title-help {
+  width: min(680px, 52vw);
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
   padding: 16px 18px 18px;
   border-radius: 14px;
   background: var(--sp-panel);
   box-shadow: 0 0 0 3px var(--sp-ink);
+  pointer-events: auto;
+  user-select: none;
+}
+.sp-title-help-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.sp-title-help-head .sp-h2 {
+  margin: 0;
+}
+.sp-narrow .sp-title-help-layer,
+.sp-portrait .sp-title-help-layer {
+  justify-content: center;
+  background: rgba(16, 10, 36, 0.6);
+}
+.sp-narrow .sp-title-help,
+.sp-portrait .sp-title-help {
+  width: 100%;
+  background: var(--sp-panel-2);
 }
 .sp-help-p {
   margin: 0 0 12px;
@@ -2115,17 +2181,30 @@
 .sp-results {
   overflow-x: hidden;
 }
-/* A phone in landscape: the form fits the screen without scrolling; the help scrolls on its own beside it. */
+/* A phone in landscape: the column fits the screen without scrolling (the How to play button with its line beside
+   it); the help, open, scrolls on its own beside it. */
 .sp-short:not(.sp-portrait) .sp-title-wrap {
   align-items: start;
   height: 100%;
   padding: 6px 0;
 }
 .sp-short:not(.sp-portrait) .sp-title-help {
-  max-height: 100%;
-  overflow: auto;
-  overscroll-behavior: contain;
   padding: 12px 14px;
+}
+.sp-short:not(.sp-portrait) .sp-title-howto-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.sp-short:not(.sp-portrait) .sp-title-howto {
+  flex: none;
+  padding: 0 14px;
+  font-size: 15px;
+}
+.sp-short:not(.sp-portrait) .sp-title-steps {
+  font-size: 12px;
+  line-height: 1.25;
 }
 .sp-short:not(.sp-portrait) .sp-logo {
   font-size: 44px;

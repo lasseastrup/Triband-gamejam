@@ -264,7 +264,10 @@ and the room build the same one, because a rail has to be in the same place on e
   for a player): there the heap is read after a collection, and it must be flat from round to round. The title
   shows its planet's city without physics: its ground is `buildTitleGround` (the city coarse, drawn only), built
   whole in one go before the title shows, so the title's first frame has the whole city and the title builds
-  nothing after. In a street the camera is pulled in short of the first building between it and the rider
+  nothing after. Its ground takes three.js lights (toon materials) and the planet sets up none, so while the
+  title city shows it has a `PlanetLight` of its own (`TitleSun`, `TitleSky`, `TitleMoon`: the round's class and
+  numbers, aimed at the point under the camera each frame, no shadows), gone while a round's world shows.
+  In a street the camera is pulled in short of the first building between it and the rider
   (`world.lotAt` and the buildings' heights), at once, and eased back out, but never nearer to the chest than the
   least distance that keeps the rider and the board whole on screen (`leastDistance`: the corners of the rider's box,
   measured on the bear riding, 0.2 m under the board to 1.85 m over it, reaching 0.5 m round it at the board and the
@@ -501,6 +504,14 @@ has the calls in the order a game makes them.
   `damageNumber` calls); its animations run on the page's, so a jump of the room's clock never freezes them.
 - **Input goes through the game's input**: `wantsMenu()` says the interface takes menu presses now (pass them to
   `menu(action)`), `wantsKeyboard()` that a text field has the keys.
+- **The title** (`widgets/Menus.ts`, `Title`) is a column on the left with Play and a "How to play" button over a
+  veil that fades out before the planet's side; the help panel (the same builders as the pause's help) opens over
+  that side on the button, and `TitleHelpModel` (tested headless) holds how it opens and closes (the button, Close,
+  Esc, a press outside; confirm plays while it is open). Its buttons keep Enter and Space from the game's key
+  handler, which would take them as Play. `hud.titleFrame()` is the room the title leaves the planet (right of the
+  column, or above it when the title is one column); the game hands it to `TitleOrbit` each frame, which frames the
+  planet whole in it with a camera view offset, eased, and the game takes the offset off at Play
+  (`orbit.release()`). The panel does not change the frame: open, it covers the planet, which does not move.
 - `dev/hud.html` shows every state without a game (`?scene=<name>`, `?autoplay=1`); its smoke module lays each one
   out on a desktop, a phone and a phone held upright, and fails on overlaps or anything off screen.
 

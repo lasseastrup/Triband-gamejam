@@ -184,10 +184,43 @@ async function scenePass(c, browser, base, size, scenes) {
       const all = [...problems, ...issues, ...(typeof expect === 'string' ? [expect] : [])];
       if (all.length === 0) c.pass(`${scene} @ ${size.name}`);
       for (const p of all) c.fail(`${scene} @ ${size.name}: ${p}`);
+      if (scene === 'title') {
+        const help = await titleHelp(page, size);
+        if (help.problems.length === 0) c.pass(`title @ ${size.name}: How to play opens (${help.how}), reads "${help.read}", closes (${help.closed})`);
+        for (const p of help.problems) c.fail(`title @ ${size.name}: How to play: ${p}`);
+      }
     } finally {
       await context.close();
     }
   }
+}
+
+/**
+ * The title's How to play: closed at first; its button (a click, a tap on a touch screen) opens the panel, a control is
+ * read from it, the layout rules hold with it open (tmp/smoke/hud/title-help-<size>.png), and it closes: Esc on a
+ * desktop, its close button by a tap on a phone.
+ */
+async function titleHelp(page, size) {
+  const problems = [];
+  const touch = !!size.options.hasTouch;
+  const help = () => page.evaluate(() => window.__hud.state().title.help);
+  if (await help()) problems.push('open before its button was pressed');
+  if (touch) await page.tap('.sp-title-howto');
+  else await page.click('.sp-title-howto');
+  await page.waitForTimeout(400);
+  if (!(await help())) problems.push('its button did not open it');
+  const read = await page.evaluate(() => {
+    const row = [...document.querySelectorAll('.sp-title-help .sp-ctl-row')].find((r) => r.textContent.includes('Crouch'));
+    return row && row.checkVisibility() ? row.innerText.replace(/\s+/g, ' ').trim() : null;
+  });
+  if (!read) problems.push('no Crouch row to read in the open panel');
+  problems.push(...(await page.evaluate(inspect, { groups: GROUPS, read: READ })));
+  await shoot(page, join('hud', `title-help-${size.name}.png`));
+  if (touch) await page.tap('.sp-title-help-close');
+  else await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+  if (await help()) problems.push(`still open after ${touch ? 'a tap on its close button' : 'Esc'}`);
+  return { problems, read, how: touch ? 'a tap' : 'a click', closed: touch ? 'a tap on Close' : 'Esc' };
 }
 
 /** The demo round at speed, sampled: every beat of a round seen, and the layout rules held all the way. */

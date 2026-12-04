@@ -85,6 +85,15 @@ async function until(page, pred, timeout, every = 100) {
   }
 }
 
+/** The three.js lights in the scene by rig: the title city's (Title…) and the round's skater's (Planet…). */
+async function lightRigs(page) {
+  return page.evaluate(() => {
+    const names = [];
+    window.__game.debug.app.scene.traverse((o) => o.isLight && names.push(o.name));
+    return { title: names.filter((n) => n.startsWith('Title')).length, round: names.filter((n) => n.startsWith('Planet')).length };
+  });
+}
+
 async function waitPlaying(page, timeout = 30000) {
   return until(page, (s) => s.phase === 'playing' && s.spawned && s.alive, timeout);
 }
@@ -275,7 +284,18 @@ async function desktop(browser, base) {
     else c.fail(`typing in the name field: "${typed}", phase ${s.phase}`);
     await page.fill('.sp-title .sp-input', 'Smoke');
 
-    // Play.
+    // How to play: its button opens the panel over the planet's side, a control is read from it; Play works while it
+    // is open (the click on Play closes it and plays).
+    await page.click('.sp-title-howto');
+    await tick(page, 300);
+    const helpRead = await page.evaluate(() => {
+      const row = [...document.querySelectorAll('.sp-title-help .sp-ctl-row')].find((r) => r.textContent.includes('Push'));
+      return window.__game.debug.hudState().title.help && row?.checkVisibility() ? row.innerText.replace(/\s+/g, ' ').trim() : null;
+    });
+    if (helpRead) c.pass(`How to play opens on the title: "${helpRead}"`);
+    else c.fail('How to play did not open on the title, or shows no Push row');
+
+    // Play (with How to play open).
     const t0 = Date.now();
     await page.click('.sp-play');
     s = await waitPlaying(page);
@@ -286,6 +306,10 @@ async function desktop(browser, base) {
     if (s.unlocked === 7 && s.level === 1) c.pass('a fresh start: level 1, the starting tricks');
     else c.fail(`not a fresh start: level ${s.level}, ${s.unlocked} tricks`);
     await shoot(page, 'game-play.png');
+    // The title city's lights went with it: the round's skater's light the round alone.
+    const inRound = await lightRigs(page);
+    if (inRound.title === 0 && inRound.round === 3) c.pass('in the round: the skater’s 3 lights, none of the title’s');
+    else c.fail(`lights in the round: ${inRound.title} of the title's, ${inRound.round} of the round's (want 0 and 3)`);
     // From here the round runs on the game's fixed clock (see fixedClock).
     await fixedClock(page);
 
@@ -408,6 +432,10 @@ async function desktop(browser, base) {
     s = await until(page, (x) => x.phase === 'title', 5000);
     if (s && (await debug(page, () => window.__game.debug.hudState().title.shown))) c.pass('Leave: back on the title');
     else c.fail('Leave did not go back to the title');
+    await tick(page, 300);
+    const back = await lightRigs(page);
+    if (back.title === 3 && back.round === 0) c.pass('back on the title: the title city’s 3 lights again, the round’s gone');
+    else c.fail(`lights back on the title: ${back.title} of the title's, ${back.round} of the round's (want 3 and 0)`);
     if (s?.errors.length) c.fail(`state().errors: ${s.errors.join(' | ')}`);
   } finally {
     c.report(problems);
@@ -1992,6 +2020,19 @@ async function phone(browser, base) {
   try {
     if (!(await waitFor(page, () => window.__game?.state().phase === 'title' && !!window.__game.state().connection, null, 60000))) return c.fail('never reached the title');
     if (await page.locator('.touch-action').count()) c.fail('touch controls on the title');
+    // How to play by touch: a tap opens it, a control is read from it, a tap on Close closes it.
+    const steps = (await page.evaluate(() => window.__game.debug.hudState().title.steps)) ?? '';
+    await page.tap('.sp-title-howto');
+    await tick(page, 300);
+    const helpRead = await page.evaluate(() => {
+      const row = [...document.querySelectorAll('.sp-title-help .sp-ctl-row')].find((r) => r.textContent.includes('Crouch'));
+      return window.__game.debug.hudState().title.help && row?.checkVisibility() ? row.innerText.replace(/\s+/g, ' ').trim() : null;
+    });
+    await page.tap('.sp-title-help-close');
+    await tick(page, 200);
+    const helpOpen = await page.evaluate(() => window.__game.debug.hudState().title.help);
+    if (helpRead && !helpOpen && steps.startsWith('Drag on the left')) c.pass(`How to play by touch: a tap opens it ("${helpRead}"), a tap on Close closes it; the line says "${steps}"`);
+    else c.fail(`How to play by touch: read "${helpRead}", open after Close ${helpOpen}, line "${steps}"`);
     await page.tap('.sp-play');
     let s = await waitPlaying(page);
     if (!s) return c.fail('a tap on Play never reached a round');

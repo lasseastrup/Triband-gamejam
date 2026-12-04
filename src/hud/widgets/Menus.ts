@@ -6,8 +6,10 @@
 import { cleanName, NAME_MAX } from '../../shared/protocol';
 import { AIR_POINTS_PER_METRE, GRIND_POINTS_PER_SECOND, SPIN_POINTS_PER_180 } from '../../shared/rules';
 import { GESTURES, gestureText, trickRows, type Gesture } from '../catalog';
-import { animate, ARROW_PATH, EASE_BACK, el, show, svg, TextSlot } from '../dom';
+import type { MenuAction } from '../../game/input/Input';
+import { animate, ARROW_PATH, EASE_BACK, EASE_OUT, el, show, svg, TextSlot } from '../dom';
 import { graphemes } from '../format';
+import type { Device } from './Cards';
 
 export interface PlayRequest {
   name: string;
@@ -87,6 +89,60 @@ function flipGrid(parent: HTMLElement, unlocked: readonly string[] | null): void
   }
 }
 
+/**
+ * The three things a first-time player needs before the round starts (push and steer, crouch and ollie, flips), in
+ * the words of the input in use: the line under the title's "How to play" button.
+ */
+const FIRST_STEPS: Readonly<Record<Device, string>> = {
+  keyboard: 'WASD to push and steer · hold Space, let go to ollie · draw on WASD as you let go to flip',
+  gamepad: 'Left stick to push and steer · hold A, let go to ollie · draw on the stick as you let go to flip',
+  touch: 'Drag on the left to push and steer · hold Action, let go to ollie · draw on the stick as you let go to flip',
+};
+
+export function firstSteps(device: Device): string {
+  return FIRST_STEPS[device];
+}
+
+/** What can happen to the title's "How to play" panel: its button, its close button, Esc, a press inside or outside it. */
+export type HelpPress = 'button' | 'close' | 'escape' | 'inside' | 'outside';
+
+/**
+ * The title's "How to play" panel: closed at first; the button opens and closes it, the close button, Esc and a press
+ * outside it close it. A press outside is not swallowed (it goes on to what it hit: Play plays). Play (the confirm
+ * action, Enter) works while it is open, and closes it.
+ */
+export class TitleHelpModel {
+  open = false;
+
+  /** True when the panel opened or closed. */
+  press(p: HelpPress): boolean {
+    const was = this.open;
+    if (p === 'button') this.open = !this.open;
+    else if (p !== 'inside') this.open = false;
+    return was !== this.open;
+  }
+
+  /** The key is the panel's (kept from the game): Esc while it is open. */
+  takesKey(key: string): boolean {
+    return this.open && key === 'Escape';
+  }
+
+  /** A menu action on the title: confirm plays, open or not (and the panel goes with the title). */
+  menu(action: MenuAction): 'play' | null {
+    if (action !== 'confirm') return null;
+    this.open = false;
+    return 'play';
+  }
+}
+
+/** The room the title leaves the planet (px, the page's coordinates), or null when it does not keep it clear. */
+export interface TitleFrame {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 export class Title {
   readonly root: HTMLDivElement;
   onPlay: ((req: PlayRequest) => void) | null = null;
@@ -97,6 +153,13 @@ export class Title {
   private readonly statusEl: HTMLDivElement;
   private readonly play: HTMLButtonElement;
   private readonly roomRow: HTMLDivElement;
+  private readonly main: HTMLDivElement;
+  private readonly howto: HTMLButtonElement;
+  private readonly steps: TextSlot;
+  private readonly helpLayer: HTMLDivElement;
+  private readonly help: HTMLDivElement;
+  private readonly helpClose: HTMLButtonElement;
+  private readonly helpModel = new TitleHelpModel();
   private soloOnly = false;
 
   constructor(parent: HTMLElement, private readonly storage: Storage | null) {
@@ -105,6 +168,7 @@ export class Title {
     parent.append(this.root);
     const wrap = el('div', 'sp-title-wrap', this.root);
     const left = el('div', 'sp-title-main', wrap);
+    this.main = left;
     const logo = el('h1', 'sp-logo', left);
     el('span', 'sp-logo-1 sp-txt', logo, 'SHRED');
     el('span', 'sp-logo-2 sp-txt', logo, 'PLANET');
@@ -157,18 +221,117 @@ export class Title {
       this.submit();
     });
 
-    const help = el('div', 'sp-title-help', wrap);
-    el('h2', 'sp-h2 sp-txt', help, 'How to play');
-    el('p', 'sp-help-p', help, 'Land tricks back to back to build a combo. When the link runs out it banks: points × multiplier, and a shockwave that hits everything near you. Grab the orbs that drop. Points are XP: level up, pick a card.');
+    // How to play: a button under Play and the first three things to know; the panel opens over the planet's side.
+    const howtoRow = el('div', 'sp-title-howto-row', left);
+    this.howto = el('button', 'sp-btn sp-title-howto', howtoRow, 'How to play');
+    this.howto.type = 'button';
+    this.howto.setAttribute('aria-expanded', 'false');
+    this.howto.setAttribute('aria-controls', 'sp-title-help');
+    this.steps = new TextSlot(el('p', 'sp-title-steps', howtoRow, firstSteps('keyboard')));
+
+    this.helpLayer = el('div', 'sp-title-help-layer', this.root);
+    const help = el('div', 'sp-title-help', this.helpLayer);
+    this.help = help;
+    help.id = 'sp-title-help';
+    help.setAttribute('role', 'dialog');
+    help.setAttribute('aria-label', 'How to play');
+    const head = el('div', 'sp-title-help-head', help);
+    el('h2', 'sp-h2 sp-txt', head, 'How to play');
+    this.helpClose = el('button', 'sp-btn sp-title-help-close', head, 'Close');
+    this.helpClose.type = 'button';
+    el('p', 'sp-help-p', help,'Land tricks back to back to build a combo. When the link runs out it banks: points × multiplier, and a shockwave that hits everything near you. Grab the orbs that drop. Points are XP: level up, pick a card.');
     controlsTable(help);
     el('h3', 'sp-h3', help, 'Flips: draw on the stick, then release. Cards unlock the dim ones');
     flipGrid(help, null);
+    show(this.helpLayer, false);
 
+    this.howto.addEventListener('click', () => this.pressHelp('button'));
+    this.helpClose.addEventListener('click', () => this.pressHelp('close'));
     // The game's key handler sits on the window and would swallow WASD and Space typed into a name.
     for (const input of [this.name, this.room]) {
       input.addEventListener('keydown', (e) => e.stopPropagation());
     }
+    // ... and takes Enter and Space as Play (keeping the page from pressing the focused button): these two press
+    // themselves.
+    for (const button of [this.howto, this.helpClose]) {
+      button.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') e.stopPropagation();
+      });
+    }
     show(this.root, false);
+  }
+
+  /** Esc closes the panel (and the game does not see it). */
+  private readonly onHelpKey = (e: KeyboardEvent): void => {
+    if (!this.helpModel.takesKey(e.key)) return;
+    e.stopPropagation();
+    e.preventDefault();
+    this.pressHelp('escape');
+  };
+
+  /** A press outside the panel closes it and goes on to what it hit (Play plays); its button toggles it itself. */
+  private readonly onHelpPointer = (e: PointerEvent): void => {
+    const t = e.target as Node | null;
+    if (t && (this.howto.contains(t) || this.help.contains(t))) return;
+    this.pressHelp('outside');
+  };
+
+  private pressHelp(p: HelpPress): void {
+    if (!this.helpModel.press(p)) return;
+    this.showHelp(this.helpModel.open, p !== 'outside');
+  }
+
+  /** Shows or hides the panel; `moveFocus`: into it on opening, back to its button on closing (keyboard users). */
+  private showHelp(on: boolean, moveFocus: boolean): void {
+    show(this.helpLayer, on);
+    this.howto.setAttribute('aria-expanded', String(on));
+    this.root.classList.toggle('sp-title-help-open', on);
+    if (on) {
+      document.addEventListener('keydown', this.onHelpKey, true);
+      document.addEventListener('pointerdown', this.onHelpPointer, true);
+      this.help.scrollTop = 0;
+      if (moveFocus) this.helpClose.focus({ preventScroll: true });
+      animate(this.help, [
+        { transform: 'translateY(14px)', opacity: 0 },
+        { transform: 'none', opacity: 1 },
+      ], { duration: 220, easing: EASE_OUT });
+    } else {
+      document.removeEventListener('keydown', this.onHelpKey, true);
+      document.removeEventListener('pointerdown', this.onHelpPointer, true);
+      if (this.help.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+      if (moveFocus && this.shown) this.howto.focus({ preventScroll: true });
+    }
+  }
+
+  /** The "How to play" panel is open. */
+  get helpOpen(): boolean {
+    return this.helpModel.open;
+  }
+
+  /** The device the player uses: the line under "How to play" names its controls. */
+  setDevice(device: Device): void {
+    this.steps.set(firstSteps(device));
+  }
+
+  /**
+   * The room the title leaves the planet, inside the safe edges: right of the left column; above it when the title
+   * is one column (upright, narrow) and stands at the foot of the screen; null when there is too little room there
+   * (the planet stays centred, behind the column) or the title is hidden. The panel does not count: open, it may
+   * cover the planet.
+   */
+  frame(): TitleFrame | null {
+    if (!this.shown) return null;
+    const w = innerWidth;
+    const h = innerHeight;
+    const col = this.main.getBoundingClientRect();
+    if (col.width <= 0) return null;
+    if (h > w || w < 720) {
+      const bottom = col.top - 8;
+      return bottom > h * 0.3 ? { left: 12, top: 8, right: w - 12, bottom } : null;
+    }
+    const left = col.right + 12;
+    if (w - left < w * 0.3) return null;
+    return { left, top: 8, right: w - 12, bottom: h - 10 };
   }
 
   get shown(): boolean {
@@ -184,8 +347,21 @@ export class Title {
   }
 
   close(): void {
+    if (this.helpModel.press('close')) this.showHelp(false, false);
     if (this.root.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
     show(this.root, false);
+  }
+
+  /** A menu action from the game (Enter, Space, the pad's A): confirm plays, with the panel open or not. */
+  menu(action: MenuAction): boolean {
+    if (action !== 'confirm' || this.typing) return false;
+    if (this.play.disabled) return true;
+    const wasOpen = this.helpModel.open;
+    if (this.helpModel.menu(action) === 'play') {
+      if (wasOpen) this.showHelp(false, false);
+      this.submit();
+    }
+    return true;
   }
 
   setConnection(kind: ConnectionKind, text: string): void {
@@ -221,8 +397,16 @@ export class Title {
     return this.shown && (a === this.name || a === this.room);
   }
 
-  snapshot(): { shown: boolean; name: string; room: string; solo: boolean; status: string } {
-    return { shown: this.shown, name: this.name.value, room: this.room.value, solo: this.solo.checked, status: this.statusEl.textContent ?? '' };
+  snapshot(): { shown: boolean; name: string; room: string; solo: boolean; status: string; help: boolean; steps: string } {
+    return {
+      shown: this.shown,
+      name: this.name.value,
+      room: this.room.value,
+      solo: this.solo.checked,
+      status: this.statusEl.textContent ?? '',
+      help: this.helpModel.open,
+      steps: this.steps.node.textContent ?? '',
+    };
   }
 
   /** For tests and the demo. */

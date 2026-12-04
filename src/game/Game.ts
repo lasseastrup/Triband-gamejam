@@ -246,6 +246,7 @@ export class Game implements CameraRig, MatchHost {
         connect = connectorFor({ kind: 'server', url: url.toString(), room, why: target.why });
       }
       this.hud.hideTitle();
+      this.orbit.release();
       this.input.enableTouch();
       this.paused = false;
       this.lastEnd = null;
@@ -319,6 +320,8 @@ export class Game implements CameraRig, MatchHost {
       now = m.session.ready ? m.session.roomTime() : now;
       this.ghosts?.update(dt);
     } else {
+      // The title's orbit frames the planet in the room the title leaves it.
+      this.orbit.frame = this.phase === 'title' ? hud.titleFrame() : null;
       this.orbit.update(dt);
     }
     this.showTitleCity();

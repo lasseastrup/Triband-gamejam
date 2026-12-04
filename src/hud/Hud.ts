@@ -19,13 +19,13 @@ import { Cards, type Device } from './widgets/Cards';
 import { ComboWidget } from './widgets/ComboWidget';
 import { Health } from './widgets/Health';
 import { Labels, type DamageKind, type TagOptions } from './widgets/Labels';
-import { gestureNode, Pause, Title, type ConnectionKind, type PlayRequest } from './widgets/Menus';
+import { gestureNode, Pause, Title, type ConnectionKind, type PlayRequest, type TitleFrame } from './widgets/Menus';
 import { Feed, Notices, type FeedKind, type FeedPart, type LinkState, type NoticeKind } from './widgets/Messages';
 import { Countdown, Death, Results } from './widgets/Round';
 import { XpBar } from './widgets/XpBar';
 
 export type { ComboInput } from './comboModel';
-export type { ConnectionKind, PlayRequest } from './widgets/Menus';
+export type { ConnectionKind, PlayRequest, TitleFrame } from './widgets/Menus';
 export type { DamageKind, TagOptions } from './widgets/Labels';
 export type { FeedKind, FeedPart, LinkState, NoticeKind } from './widgets/Messages';
 export type { Device } from './widgets/Cards';
@@ -183,6 +183,16 @@ export class Hud {
   setDevice(kind: Device | null): void {
     this.device = kind;
     this.cards.setDevice(kind ?? (this.touch ? 'touch' : 'keyboard'));
+    this.title.setDevice(this.titleDevice());
+  }
+
+  /**
+   * The input the title's first line speaks of: a gamepad once one is used; else touch on a touch layout (the game
+   * names the keyboard before anything is pressed, and a phone has none); else the keyboard.
+   */
+  private titleDevice(): Device {
+    if (this.device === 'gamepad') return 'gamepad';
+    return this.touch ? 'touch' : 'keyboard';
   }
 
   /**
@@ -229,13 +239,7 @@ export class Hud {
 
   /** A menu action from the game's input; true when the interface used it. */
   menu(action: MenuAction): boolean {
-    if (this.title.shown) {
-      if (action === 'confirm' && !this.title.typing) {
-        this.title.submit();
-        return true;
-      }
-      return false;
-    }
+    if (this.title.shown) return this.title.menu(action);
     if (this.pauseW.shown) {
       if (action === 'confirm') {
         this.setPaused(false);
@@ -258,6 +262,11 @@ export class Hud {
   hideTitle(): void {
     this.title.close();
     this.updateHudVisibility();
+  }
+
+  /** The room the title leaves the planet (px), or null: the title's orbit frames the planet in it. */
+  titleFrame(): TitleFrame | null {
+    return this.title.frame();
   }
 
   /** A build that only plays solo: the title offers no room (the name and Play only). */
@@ -599,6 +608,7 @@ export class Hud {
     this.touch = touch;
     this.setLayoutClass('sp-touch', touch);
     if (!this.device) this.cards.setDevice(touch ? 'touch' : 'keyboard');
+    this.title.setDevice(this.titleDevice());
     const w = this.width;
     const h = this.height;
     const font = Math.max(22, Math.min(60, Math.min(w * 0.034, h * 0.062)));
