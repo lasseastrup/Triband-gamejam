@@ -86,7 +86,10 @@ export interface Roof {
   pitch: number;
   /** Which way the ridge runs: along x (the street) or along z. A shed rises toward −z (the back) along z. */
   ridge: 'x' | 'z';
-  /** How far the roof reaches past the walls on open sides (metres); never over a joined side. */
+  /**
+   * How far the roof reaches past the walls on open sides (metres); never over a joined side, and less beside a close
+   * neighbour (row.ts findEaveRoom).
+   */
   eave: number;
   /** Parapet height above the roof deck (flat roofs; 0: none). */
   parapet: number;

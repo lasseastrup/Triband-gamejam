@@ -48,6 +48,8 @@ export interface BuildOptions {
   neighbours?: Partial<Record<Side, NeighbourProfile[]>>;
   /** Walls across the gaps beside it that a board could wedge in (city.ts findGaps): ends in its own metres (x, z). */
   gaps?: readonly { a: readonly [number, number]; b: readonly [number, number]; bFront?: readonly [number, number] }[];
+  /** How far the roof may reach past the top tier's walls on each side (row.ts findEaveRoom): less than its eave where a neighbour stands close. */
+  eaves?: Partial<Record<Side, number>>;
 }
 
 /** Parapet thickness; how high a lower tier's terrace parapet stands; where the plinth stops. */
@@ -232,7 +234,7 @@ export function buildBuildingGeometry(lot: Lot, opts: BuildOptions = {}): BuiltB
 export function buildInto(mesher: Mesher, d: BuildingDesign, axes: LotAxes, opts: BuildOptions = {}): ColliderArrays {
   mesher.setAxes(axes);
   mesher.beginCollider();
-  const b = new Builder(mesher, d, opts.quality ?? 'medium', opts.neighbours ?? {});
+  const b = new Builder(mesher, d, opts.quality ?? 'medium', opts.neighbours ?? {}, opts.eaves ?? {});
   b.build();
   for (const g of opts.gaps ?? []) b.gapWall(g.a, g.b, g.bFront);
   return mesher.endCollider();
@@ -251,6 +253,7 @@ class Builder {
     private readonly d: BuildingDesign,
     quality: BuildQuality,
     private readonly nbs: Partial<Record<Side, NeighbourProfile[]>>,
+    private readonly room: Partial<Record<Side, number>> = {},
   ) {
     this.hi = quality !== 'low';
     this.R0 = d.tiers[0];
@@ -423,15 +426,17 @@ class Builder {
     const roofPaint = this.plain(d.roof.colour);
     const trimPaint = this.plain(d.use === 'works' ? TRIM.darkSteel : d.trim);
     const open = (s: Side) => d.sides[s] !== 'joined';
+    // A side's overhang: none over a joined side, and no more than the room a close neighbour leaves.
+    const over = (s: Side, e: number) => (open(s) ? Math.max(0, Math.min(e, this.room[s] ?? e)) : 0);
     const m = this.m;
     const y1 = R.y1;
     const FT = 0.18;
     if (d.roof.kind === 'shed') {
       const e = d.roof.eave;
-      const ef = open('front') ? e : 0;
-      const eb = open('back') ? e : 0;
-      const el = open('left') ? 0.2 : 0;
-      const er = open('right') ? 0.2 : 0;
+      const ef = over('front', e);
+      const eb = over('back', e);
+      const el = over('left', 0.2);
+      const er = over('right', 0.2);
       const yf = y1 - ef * tan;
       const yb = y1 + (R.z1 - R.z0 + eb) * tan;
       const X0 = R.x0 - el, X1 = R.x1 + er, Z0 = R.z0 - eb, Z1 = R.z1 + ef;
@@ -459,10 +464,10 @@ class Builder {
     const sP1: Side = rx ? 'right' : 'back';
     const hip = d.roof.kind === 'hip';
     const e = d.roof.eave;
-    const eq1 = open(sQ1) ? e : 0;
-    const eq0 = open(sQ0) ? e : 0;
-    const ep0 = open(sP0) ? (hip ? e : 0.25) : 0;
-    const ep1 = open(sP1) ? (hip ? e : 0.25) : 0;
+    const eq1 = over(sQ1, e);
+    const eq0 = over(sQ0, e);
+    const ep0 = over(sP0, hip ? e : 0.25);
+    const ep1 = over(sP1, hip ? e : 0.25);
     const qc = (Q0 + Q1) / 2;
     const yR = y1 + ((Q1 - Q0) / 2) * tan;
     const yq1 = y1 - eq1 * tan;
@@ -472,25 +477,56 @@ class Builder {
       const h = (Q1 - Q0) / 2;
       const r0 = Math.min(P0 + h, (P0 + P1) / 2);
       const r1 = Math.max(P1 - h, (P0 + P1) / 2);
-      const yE = y1 - e * tan;
-      m.quad(quad(fp(EP0, yE, EQ1), fp(EP1, yE, EQ1), fp(r1, yR, qc), fp(r0, yR, qc)), roofPaint, null, true);
-      m.quad(quad(fp(EP1, yE, EQ0), fp(EP0, yE, EQ0), fp(r0, yR, qc), fp(r1, yR, qc)), roofPaint, null, true);
-      m.tri([...fp(EP0, yE, EQ0), ...fp(EP0, yE, EQ1), ...fp(r0, yR, qc)], roofPaint, null, true);
-      m.tri([...fp(EP1, yE, EQ1), ...fp(EP1, yE, EQ0), ...fp(r1, yR, qc)], roofPaint, null, true);
-      if (this.hi) {
-        // Fascia and soffit all round.
-        const ring: [number, number, number, number][] = [
-          [EP0, EQ1, EP1, EQ1],
-          [EP1, EQ1, EP1, EQ0],
-          [EP1, EQ0, EP0, EQ0],
-          [EP0, EQ0, EP0, EQ1],
-        ];
-        for (const [pa, qa, pb, qb] of ring) m.quad(quad(fp(pa, yE - FT, qa), fp(pb, yE - FT, qb), fp(pb, yE, qb), fp(pa, yE, qa)), trimPaint);
-        const ys = yE - FT;
-        m.quad(quad(fp(EP1, ys, EQ1), fp(EP0, ys, EQ1), fp(EP0, ys, Q1), fp(EP1, ys, Q1)), trimPaint);
-        m.quad(quad(fp(EP0, ys, EQ0), fp(EP1, ys, EQ0), fp(EP1, ys, Q0), fp(EP0, ys, Q0)), trimPaint);
-        m.quad(quad(fp(P0, ys, Q1), fp(EP0, ys, Q1), fp(EP0, ys, Q0), fp(P0, ys, Q0)), trimPaint);
-        m.quad(quad(fp(EP1, ys, Q1), fp(P1, ys, Q1), fp(P1, ys, Q0), fp(EP1, ys, Q0)), trimPaint);
+      // Faces in turn round the roof (the q1 side, p1, q0, p0), each a plane at the pitch through its wall's top: where
+      // two sides overhang differently, the corner past the hip belongs to the face that reaches farther (it is lower
+      // there), so every face stays flat and meets its neighbours along the hips.
+      const E = [eq1, ep1, eq0, ep0];
+      const W: [number, number][] = [
+        [P0, Q1],
+        [P1, Q1],
+        [P1, Q0],
+        [P0, Q0],
+      ];
+      const C: [number, number][] = [
+        [EP0, EQ1],
+        [EP1, EQ1],
+        [EP1, EQ0],
+        [EP0, EQ0],
+      ];
+      const D: [number, number][] = [
+        [-1, 1],
+        [1, 1],
+        [1, -1],
+        [-1, -1],
+      ];
+      const yAt = (k: number, p: number, q: number) => y1 + tan * (k === 0 ? Q1 - q : k === 1 ? P1 - p : k === 2 ? q - Q0 : p - P0);
+      const R0: P3 = fp(r0, yR, qc);
+      const R1: P3 = fp(r1, yR, qc);
+      const tops: P3[][] = [[R1, R0], [R1], [R0, R1], [R0]];
+      // A flat convex polygon as quads (and a triangle) fanned from its first corner.
+      const fan = (pts: P3[], paint: typeof roofPaint, solid: boolean) => {
+        let t = 1;
+        for (; t + 2 < pts.length; t += 2) m.quad(quad(pts[0], pts[t], pts[t + 1], pts[t + 2]), paint, null, solid);
+        if (t + 1 < pts.length) m.tri([...pts[0], ...pts[t], ...pts[t + 1]], paint, null, solid);
+      };
+      for (let k = 0; k < 4; k++) {
+        const n = (k + 1) % 4;
+        const a = Math.min(E[(k + 3) % 4], E[k]);
+        const b = Math.min(E[k], E[n]);
+        // Along the eave: the hip's foot at this face's first corner, the outer corner if this face owns it, the same at
+        // the far corner.
+        const edge: [number, number][] = [[W[k][0] + D[k][0] * a, W[k][1] + D[k][1] * a]];
+        if (E[k] > E[(k + 3) % 4] + EPS) edge.push(C[k]);
+        if (E[k] > E[n] + EPS) edge.push(C[n]);
+        edge.push([W[n][0] + D[n][0] * b, W[n][1] + D[n][1] * b]);
+        const at = (pq: [number, number], dy = 0): P3 => fp(pq[0], yAt(k, pq[0], pq[1]) + dy, pq[1]);
+        const face = [...edge.map((pq) => at(pq)), ...tops[k]];
+        fan(face, roofPaint, true);
+        if (!this.hi || E[k] < EPS) continue;
+        // Fascia along the eave, and the soffit under the overhang (parallel to the face).
+        for (let t = 0; t + 1 < edge.length; t++) m.quad(quad(at(edge[t], -FT), at(edge[t + 1], -FT), at(edge[t + 1]), at(edge[t])), trimPaint);
+        const under = [at(W[n], -FT), ...edge.slice().reverse().map((pq) => at(pq, -FT)), at(W[k], -FT)];
+        fan(under, trimPaint, false);
       }
       return;
     }

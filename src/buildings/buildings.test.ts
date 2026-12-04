@@ -219,3 +219,36 @@ describe('a terrace on a slope', () => {
     expect(r.cornerGap).toBeLessThan(0.02);
   });
 });
+
+describe('neighbours 10 cm apart', () => {
+  it('cut their eaves back so neither roof reaches over the other lot', () => {
+    const dir = normalize([0.3, 0.8, -0.52]);
+    const front = normalize(cross(dir, [0, 0, 1]));
+    let pitched = 0;
+    for (let seed = 1; seed <= 8; seed++) {
+      // Two lots on one street line, not joined, 10 cm apart (a garden wall closes the gap below 2.3 m: above it, the roofs).
+      const a = lotRow({ frame: { dir, front, radius: R }, start: -8.1, lots: [{ width: 8, depth: 9, level: R, use: 'home', storeys: 1 }], district: 1, firstId: 0, seed });
+      const b = lotRow({ frame: { dir, front, radius: R }, start: 0, lots: [{ width: 7, depth: 9, level: R, use: 'home', storeys: 1 }], district: 1, firstId: 1, seed: seed + 50 });
+      const baked = bakeBuildings([...a, ...b], 'medium');
+      if (baked.designs.some((d) => d.roof.kind === 'flat')) continue;
+      pitched++;
+      for (const [i, j] of [
+        [0, 1],
+        [1, 0],
+      ]) {
+        const other = baked.lots[j];
+        const ax = lotAxes(other);
+        const p = baked.colliders[i].position;
+        let into = 0;
+        for (let v = 0; v < p.length; v += 3) {
+          const l = Math.hypot(p[v], p[v + 1], p[v + 2]);
+          if (l - other.level < 2.4) continue;
+          const q = lotLocal(ax, [p[v] / l, p[v + 1] / l, p[v + 2] / l]);
+          into = Math.max(into, Math.min(other.width / 2 - Math.abs(q[0]), other.depth / 2 - Math.abs(q[2])));
+        }
+        expect(into).toBeLessThan(0.01);
+      }
+    }
+    expect(pitched).toBeGreaterThan(0);
+  });
+});

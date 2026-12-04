@@ -543,6 +543,14 @@ async function planetPage(): Promise<void> {
       return v.what;
     },
     looks: LOOKS,
+    /** The look camera at an eye and a target of your own (planet metres), by day or night. */
+    eye: (C: Vec3, T: Vec3, night = false) => {
+      cam.night = night;
+      cam.view = 'eye';
+      cam.mode = 'look';
+      cam.lookC = C;
+      cam.lookT = T;
+    },
     /**
      * What a frame of this view costs the GPU: the scene drawn  times in a row, each finished (a one-pixel read)
      * inside the timing; the least and the median, in ms.

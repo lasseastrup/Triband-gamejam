@@ -11,7 +11,7 @@ import { buildInto, type BuildQuality, type NeighbourProfile } from './geometry'
 import { cityContexts, findGaps, worldPlan, type BuildingsPlan, type GapWall } from './city';
 import { createBuildingMaterial, type BuildingUniforms } from './material';
 import { Mesher, type ColliderArrays, type MeshArrays } from './mesher';
-import { findNeighbours, type Placed } from './row';
+import { findEaveRoom, findNeighbours, nearLots, type Placed } from './row';
 
 type Rapier = typeof RAPIER_NS;
 
@@ -98,7 +98,8 @@ const MESH_SLICE = 6;
 /**
  * A bake in slices: `step(ms)` works for about that long and says whether it is done, so a loading screen can bake a
  * planet's buildings over several frames without holding any of them (`Buildings.prewarmAsync`, `Buildings.create`).
- * Stages: the designs (with the plan's contexts), the neighbours on joined sides, the gaps to close, the meshes (one
+ * Stages: the designs (with the plan's contexts), the neighbours on joined sides and the room each eave has, the gaps
+ * to close, the meshes (one
  * mesher kept between slices), the arrays. The result is the same, to the byte, however it is sliced.
  */
 export class BuildingBake {
@@ -111,6 +112,8 @@ export class BuildingBake {
   private neighbours: Partial<Record<Side, NeighbourProfile[]>>[] = [];
   private gaps: GapWall[] = [];
   private gapsBy: { a: [number, number]; b: [number, number]; bFront: [number, number] }[][] = [];
+  private eaves: Partial<Record<Side, number>>[] = [];
+  private near: number[][] = [];
   private readonly colliders: ColliderArrays[] = [];
   private readonly mesher = new Mesher();
   private mesh: MeshArrays | null = null;
@@ -165,9 +168,14 @@ export class BuildingBake {
         break;
       }
       case 1: {
-        if (this.i === 0) this.neighbours = this.placed.map(() => ({}));
+        if (this.i === 0) {
+          this.neighbours = this.placed.map(() => ({}));
+          this.eaves = this.placed.map(() => ({}));
+          this.near = nearLots(this.placed);
+        }
         const end = Math.min(n, this.i + NEIGHBOUR_SLICE);
-        findNeighbours(this.placed, this.i, end, this.neighbours);
+        findNeighbours(this.placed, this.i, end, this.neighbours, this.near);
+        findEaveRoom(this.placed, this.i, end, this.eaves, this.near);
         this.i = end;
         if (this.i >= n) this.next();
         break;
@@ -183,7 +191,7 @@ export class BuildingBake {
         const end = Math.min(n, this.i + MESH_SLICE);
         for (; this.i < end; this.i++) {
           const p = this.placed[this.i];
-          this.colliders.push(buildInto(this.mesher, p.design, p.axes, { quality: this.quality, neighbours: this.neighbours[this.i], gaps: this.gapsBy[this.i] }));
+          this.colliders.push(buildInto(this.mesher, p.design, p.axes, { quality: this.quality, neighbours: this.neighbours[this.i], gaps: this.gapsBy[this.i], eaves: this.eaves[this.i] }));
         }
         if (this.i >= n) this.next();
         break;

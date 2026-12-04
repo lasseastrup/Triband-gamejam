@@ -253,7 +253,10 @@ and the room build the same one, because a rail has to be in the same place on e
   corners (`chainChords`), not as rectangles in a neat row. `src/buildings` builds what stands on them; where two
   buildings leave a wedge a board could stick in, a wall closes it (`findGaps`, `gapWall`), running on into each
   building by up to 15 cm but never out past the front it meets, so where a row turns it does not stand proud of
-  the facade.
+  the facade. A pitched roof's eaves keep to the room beside a close neighbour, side by side (`findEaveRoom` in
+  `row.ts`: the gap to the nearest tier that stands as high as the eave, half of it if that neighbour has eaves
+  too, less 3 cm), so no roof runs into the house next door; `nearLots` gives it and `findNeighbours` each lot's
+  near lots from one pass.
 - **The renderer does not make a world of its own.** The game creates the `App` with `externalWorld` and hands it
   the GameWorld's terrain and props with `app.showWorld`; only the moons still come from the App's generator.
 - **What is solid** (`world/propColliders.ts`): the terrain, rocks, cacti, houses and towers (their hulls), the foot
