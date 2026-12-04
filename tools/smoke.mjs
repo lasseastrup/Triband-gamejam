@@ -70,7 +70,8 @@ async function startVite(port) {
 }
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.fbx': 'application/octet-stream',
-  '.mp3': 'audio/mpeg', '.glb': 'model/gltf-binary', '.png': 'image/png', '.wasm': 'application/wasm', '.svg': 'image/svg+xml' };
+  '.mp3': 'audio/mpeg', '.glb': 'model/gltf-binary', '.png': 'image/png', '.wasm': 'application/wasm', '.svg': 'image/svg+xml',
+  '.webmanifest': 'application/manifest+json' };
 
 /** dist/ under SUB_PATH, as a static host serves it; anything outside the sub-path is a 404. */
 async function startDist(port) {

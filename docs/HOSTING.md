@@ -54,3 +54,19 @@ protocol version is refused at the door and falls back to solo.
 
 The build uses relative paths, so it runs under `https://<user>.github.io/<repo>/` as it is. `npm run smoke -- --dist`
 checks exactly that: the built site served from a sub-folder.
+
+The workflow `.github/workflows/pages.yml` builds the game and publishes `dist/` on every push to `main`, or by hand
+(Actions, Deploy to GitHub Pages, Run workflow). It needs the repository's Pages source set to **GitHub Actions**
+(Settings, Pages, Build and deployment, Source). With a branch as the source, Pages serves the repository's unbuilt
+files instead: the page asks for `src/main.ts`, which no browser runs, and stays on "Loading…".
+
+### On a phone's home screen
+
+The page has a web app manifest (`public/manifest.webmanifest`) and icons (`public/icons/`, drawn from the favicon by
+`node tools/icons.mjs`), so a phone can keep the game on its home screen and open it full screen, without the
+browser's bars:
+
+- iPhone and iPad (Safari): Share, then Add to Home Screen.
+- Android (Chrome): the menu, then Add to Home screen (or Install app).
+
+Opened from there it plays solo, as the site does.
